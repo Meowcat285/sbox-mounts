@@ -157,6 +157,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>Whether players are stopped by what's made of a material.</summary>
+	/// <remarks>
+	/// Trigger materials stay solid: the game's polygons take their material's contents, which start solid, and
+	/// <c>trigger</c> only adds to them. So the few trigger polygons left in the world (cpu, mc_underground) stop players
+	/// in the game too. Trigger entities aren't solid because of what their classes do, not their materials.
+	/// </remarks>
 	bool IsSolid( string material ) => Decls.FindMaterial( material ) is not { } decl || !decl.IsNonSolid || decl.IsPlayerClip;
 
 	/// <summary>Add bodies for the polygons that players collide with, by what they're made of. Gives whether there were any.</summary>
@@ -225,7 +230,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var key = model.ToLowerInvariant();
 		if ( proc.Models.ContainsKey( key ) || collision?.Models.ContainsKey( key ) == true )
-			AddBrushEntity( entity, key );
+			AddBrushEntity( entity, key, Value( "spawnclass" ) ?? "" );
 		else
 			AddModelEntity( entity, model, Value );
 	}
@@ -240,9 +245,23 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	readonly Dictionary<string, Model> brushModels = [];
 
-	void AddBrushEntity( MapEntity entity, string key )
+	/// <summary>
+	/// Whether an entity's brushes only mark out where something happens to what enters them, so they're walked
+	/// through whatever they're made of. In the game, triggers set their contents to just the trigger bit (or the
+	/// flashlight one), which players don't collide with; idTrigger_Touch and force fields take their clip model out
+	/// of their physics altogether.
+	/// </summary>
+	static bool IsVolume( string spawnClass ) => spawnClass.StartsWith( "idTrigger", StringComparison.Ordinal ) || spawnClass == "idForceField";
+
+	/// <summary>
+	/// Whether an entity's <c>solid</c> key is read by its class. Lights don't read it: one with a brush model keeps
+	/// the clip model every entity gets from it (a breakable one reads <c>nonsolid</c> instead, which no map sets).
+	/// </summary>
+	static bool ReadsSolidKey( string spawnClass ) => spawnClass != "idLight";
+
+	void AddBrushEntity( MapEntity entity, string key, string spawnClass )
 	{
-		bool isSolid = !entity.Bool( "noclipmodel" ) && entity.Get( "solid" ) != "0";
+		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
 		bool isStatic = staticClasses.Contains( entity.ClassName );
 		var surfaces = proc.Models.GetValueOrDefault( key );
 		// Every copy batches the same surfaces, so the rest is the same model.
