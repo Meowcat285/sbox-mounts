@@ -224,15 +224,151 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( entity.Bool( "hide" ) )
 			return;
 
+		var spawnClass = Value( "spawnclass" ) ?? "";
 		var model = Value( "model" );
-		if ( string.IsNullOrWhiteSpace( model ) )
+		string key = null;
+		GameObject go = null;
+		if ( !string.IsNullOrWhiteSpace( model ) )
+		{
+			key = model.ToLowerInvariant();
+			if ( proc.Models.ContainsKey( key ) || collision?.Models.ContainsKey( key ) == true )
+				go = AddBrushEntity( entity, key, spawnClass );
+			else
+			{
+				key = null;
+				go = AddModelEntity( entity, model, Value );
+			}
+		}
+		AddBehavior( entity, spawnClass, go, key, Value );
+	}
+
+	/// <summary>Those that move, whose colliders follow them.</summary>
+	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater";
+
+	/// <summary>
+	/// What an entity does: doors, triggers and what's activated by them. Others stay as they're placed.
+	/// <paramref name="go"/> is what's made of its model, or null; <paramref name="brushModel"/> names its brush
+	/// model, if it has one.
+	/// </summary>
+	void AddBehavior( MapEntity entity, string spawnClass, GameObject go, string brushModel, Func<string, string> value )
+	{
+		Component behavior;
+		switch ( spawnClass )
+		{
+			case "idDoor" when go is not null:
+				behavior = AddDoor( entity, go, value );
+				break;
+			case "idRotater" when go is not null:
+				behavior = AddRotater( go, value );
+				break;
+			case "idTrigger_Multi":
+				go ??= Place( entity, false );
+				behavior = AddTrigger( go, brushModel, value );
+				break;
+			case "idTrigger_Count":
+				go ??= Place( entity, false );
+				behavior = go.AddComponent<Doom3CountTrigger>();
+				var counter = (Doom3CountTrigger)behavior;
+				counter.Count = (int)Number( value( "count" ), 1 );
+				counter.Repeat = Number( value( "repeat" ), 0 ) != 0;
+				counter.Delay = Number( value( "delay" ), 0 );
+				break;
+			default:
+				return;
+		}
+		if ( behavior is null )
 			return;
 
-		var key = model.ToLowerInvariant();
-		if ( proc.Models.ContainsKey( key ) || collision?.Models.ContainsKey( key ) == true )
-			AddBrushEntity( entity, key, Value( "spawnclass" ) ?? "" );
+		var info = go.AddComponent<Doom3Entity>();
+		info.EntityName = entity.Name;
+		// The game's targets are the keys that start with "target".
+		info.Targets = entity.Values.Where( x => x.Key.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) && x.Key[6..].All( char.IsAsciiDigit ) )
+			.Select( x => x.Value ).Where( x => !string.IsNullOrWhiteSpace( x ) ).ToList();
+	}
+
+	static float Number( string text, float fallback ) => text is not null && Lexer.TryParse( text.Trim(), out float value ) ? value : fallback;
+
+	static bool Flag( string text ) => Number( text, 0 ) != 0;
+
+	readonly HashSet<string> doorTeams = new( StringComparer.Ordinal );
+
+	/// <summary>
+	/// From <c>gamex86.dll</c>: <c>movedir</c> (else <c>angle</c>) is a yaw in the world, or -1 up and -2 down. It
+	/// moves as far as its box in the world is across that way, less <c>lip</c>. <c>time</c> overrides
+	/// <c>speed</c>. Both start and stop at once (no acceleration).
+	/// </summary>
+	Doom3Door AddDoor( MapEntity entity, GameObject go, Func<string, string> value )
+	{
+		var model = go.Components.Get<ModelRenderer>()?.Model ?? go.Components.Get<ModelCollider>()?.Model;
+		if ( model is null )
+			return null;
+		var local = model.Physics is not null ? model.PhysicsBounds : model.Bounds;
+		var bounds = local.Transform( go.WorldTransform );
+
+		float angle = Number( value( "movedir" ) ?? value( "angle" ), 0 );
+		var direction = angle == -1 ? Vector3.Up : angle == -2 ? Vector3.Down : Rotation.FromYaw( angle ).Forward;
+		var size = bounds.Size;
+		float distance = MathF.Abs( direction.x ) * size.x + MathF.Abs( direction.y ) * size.y + MathF.Abs( direction.z ) * size.z - Number( value( "lip" ), 8 );
+		var move = direction * distance;
+
+		float duration = value( "time" ) is { } time
+			? Number( time, 1 )
+			: distance / MathF.Max( Number( value( "speed" ), 100 ), 0.001f );
+
+		var team = entity.Get( "team" );
+		var door = go.AddComponent<Doom3Door>();
+		door.Team = team;
+		door.IsTeamMaster = string.IsNullOrEmpty( team ) || doorTeams.Add( team );
+		door.Move = move;
+		door.Duration = MathF.Abs( duration );
+		door.Wait = Number( value( "wait" ), 3 );
+		door.Toggle = Flag( value( "toggle" ) );
+		door.Crusher = Flag( value( "crusher" ) );
+		door.NoTouch = Flag( value( "no_touch" ) );
+		door.StartOpen = Flag( value( "start_open" ) );
+		door.ShootToOpen = Number( value( "health" ), 0 ) != 0;
+		door.Locked = (int)Number( value( "locked" ), 0 );
+		door.TriggerSize = Number( value( "triggersize" ), 60 );
+		door.Bounds = bounds;
+		return door;
+	}
+
+	/// <summary>From <c>gamex86.dll</c>: <c>x_axis</c> turns roll, <c>y_axis</c> pitch, otherwise yaw.</summary>
+	Doom3Rotating AddRotater( GameObject go, Func<string, string> value )
+	{
+		float speed = Number( value( "speed" ), 100 );
+		var rotating = go.AddComponent<Doom3Rotating>();
+		rotating.Speed = Flag( value( "x_axis" ) ) ? new Angles( 0, 0, speed ) : Flag( value( "y_axis" ) ) ? new Angles( speed, 0, 0 ) : new Angles( 0, speed, 0 );
+		rotating.StartOn = Flag( value( "start_on" ) );
+		return rotating;
+	}
+
+	/// <summary>
+	/// A trigger, which players touch if it has brushes. They're the box around its brushes' polygons, not their
+	/// shape.
+	/// </summary>
+	Doom3Trigger AddTrigger( GameObject go, string brushModel, Func<string, string> value )
+	{
+		var trigger = go.AddComponent<Doom3Trigger>();
+		trigger.Wait = Number( value( "wait" ), 0.5f );
+		trigger.Random = Number( value( "random" ), 0 );
+		trigger.Delay = Number( value( "delay" ), 0 );
+		trigger.RandomDelay = Number( value( "random_delay" ), 0 );
+		// Players can't touch noClient ones; nothing else touches triggers in the mount.
+		trigger.NoTouch = Flag( value( "noTouch" ) ) || Flag( value( "noClient" ) ) || brushModel is null;
+		trigger.TriggerFirst = Flag( value( "triggerFirst" ) );
+
+		if ( brushModel is not null && collision?.Models.GetValueOrDefault( brushModel ) is { Count: > 0 } polygons )
+		{
+			var box = BBox.FromPoints( polygons.SelectMany( x => x.Points ) );
+			var collider = go.AddComponent<BoxCollider>();
+			collider.Center = box.Center;
+			collider.Scale = box.Size;
+			collider.IsTrigger = true;
+		}
 		else
-			AddModelEntity( entity, model, Value );
+			trigger.NoTouch = true;
+		return trigger;
 	}
 
 	GameObject Place( MapEntity entity, bool isStatic )
@@ -259,7 +395,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// </summary>
 	static bool ReadsSolidKey( string spawnClass ) => spawnClass != "idLight";
 
-	void AddBrushEntity( MapEntity entity, string key, string spawnClass )
+	GameObject AddBrushEntity( MapEntity entity, string key, string spawnClass )
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
 		bool isStatic = staticClasses.Contains( entity.ClassName );
@@ -272,7 +408,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( !brushModels.TryGetValue( name, out var model ) )
 			brushModels[name] = model = BuildModel( $"{prefix}/{name}", surfaces, isSolid ? collision?.Models.GetValueOrDefault( key ) : null );
 		if ( model is null )
-			return;
+			return null;
 
 		var go = Place( entity, isStatic );
 		if ( model.MeshCount > 0 )
@@ -281,8 +417,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		{
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = model;
-			collider.Static = true;
+			collider.Static = !Moves( spawnClass );
 		}
+		return go;
 	}
 
 	/// <summary>The path of a model that's named by an entity, whether it has a skeleton, and how far it's moved.</summary>
@@ -317,13 +454,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return modelSurfaces[path] = surfaces;
 	}
 
-	void AddModelEntity( MapEntity entity, string name, Func<string, string> value )
+	GameObject AddModelEntity( MapEntity entity, string name, Func<string, string> value )
 	{
 		if ( FindModel( name ) is not { } found )
-			return;
+			return null;
 		var model = Model.Load( $"mount://{mount.Ident}/{found.Path}.vmdl" );
 		if ( model is null || model.IsError )
-			return;
+			return null;
 
 		var spawnClass = value( "spawnclass" ) ?? "";
 		bool isPhysics = physicsClasses.Contains( spawnClass );
@@ -366,14 +503,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		// Characters and items don't collide with players in a way that the engine's models could.
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
-			return;
+			return go;
 
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = model;
 		if ( isPhysics )
 			go.AddComponent<Rigidbody>().StartAsleep = true;
 		else
-			collider.Static = true;
+			collider.Static = !Moves( spawnClass );
+		return go;
 	}
 
 	void AddLight( MapEntity entity )
