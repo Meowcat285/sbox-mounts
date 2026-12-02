@@ -1,0 +1,398 @@
+namespace IdTech4.Formats;
+
+public enum StageKind { Ambient, Bump, Diffuse, Specular }
+
+public enum BlendFactor { Zero, One, SourceColor, InverseSourceColor, SourceAlpha, InverseSourceAlpha, DestColor, InverseDestColor, DestAlpha, InverseDestAlpha, SourceAlphaSaturate }
+
+public enum VertexColorMode { None, Modulate, Inverse }
+
+public enum TexGen { Explicit, Normal, Reflect, Skybox, WobbleSky, Screen }
+
+public enum TextureRepeat { Wrap, Clamp, ZeroClamp, AlphaZeroClamp }
+
+[Flags]
+public enum ColorMask { None = 0, Red = 1, Green = 2, Blue = 4, Alpha = 8, Depth = 16, Color = Red | Green | Blue }
+
+public enum DeformKind { None, Sprite, Tube, Flare, Expand, Move, Turbulence, EyeBall, Particle }
+
+/// <summary>
+/// The first two rows of what texture coordinates are transformed by.
+/// </summary>
+public sealed record TextureMatrix( Expression M00, Expression M01, Expression M02, Expression M10, Expression M11, Expression M12 )
+{
+	public static readonly TextureMatrix Identity = new( 1, 0, 0, 0, 1, 0 );
+
+	public static TextureMatrix Translate( Expression x, Expression y ) => new( 1, 0, x, 0, 1, y );
+	public static TextureMatrix Scale( Expression x, Expression y ) => new( x, 0, 0, 0, y, 0 );
+	public static TextureMatrix CenterScale( Expression x, Expression y ) => new( x, 0, Expression.Half - Expression.Half * x, 0, y, Expression.Half - Expression.Half * y );
+	public static TextureMatrix Shear( Expression x, Expression y ) => new( 1, x, x * -0.5f, y, 1, y * -0.5f );
+
+	public static TextureMatrix Rotate( Expression sin, Expression cos ) => new(
+		cos, Expression.Zero - sin, Expression.Half + (Expression.Half * sin - Expression.Half * cos),
+		sin, cos, Expression.Half - (Expression.Half * sin + Expression.Half * cos) );
+
+	/// <summary>With something done before it.</summary>
+	public TextureMatrix After( TextureMatrix other ) => new(
+		M00 * other.M00 + M01 * other.M10, M00 * other.M01 + M01 * other.M11, M00 * other.M02 + M01 * other.M12 + M02,
+		M10 * other.M00 + M11 * other.M10, M10 * other.M01 + M11 * other.M11, M10 * other.M02 + M11 * other.M12 + M12 );
+
+	public IReadOnlyList<Expression> Rows => [M00, M01, M02, M10, M11, M12];
+
+	public bool IsIdentity => M00.Is( 1 ) && M01.Is( 0 ) && M02.Is( 0 ) && M10.Is( 0 ) && M11.Is( 1 ) && M12.Is( 0 );
+}
+
+/// <summary>
+/// One of the times that a material is drawn.
+/// </summary>
+public sealed class MaterialStage
+{
+	public StageKind Kind;
+	public ImageProgram Image;
+	/// <summary>What the paths of the faces of a cube start with.</summary>
+	public string Cube;
+	/// <summary>Whether the cube's faces are named by where a camera points, rather than by their axes.</summary>
+	public bool IsCameraCube;
+	public bool IsVideo;
+	public bool IsRenderMap;
+	/// <summary>The name of the fragment program that draws it, if it has one of its own.</summary>
+	public string Program;
+	public readonly Dictionary<int, ImageProgram> FragmentMaps = [];
+	public readonly Dictionary<int, Expression[]> VertexParms = [];
+	public BlendFactor Source = BlendFactor.One, Dest = BlendFactor.Zero;
+	public bool IsIgnoringAlphaTest;
+	public Expression[] Color = [Expression.One, Expression.One, Expression.One, Expression.One];
+	public VertexColorMode VertexColor;
+	public Expression AlphaTest;
+	public Expression Condition = Expression.One;
+	public TextureMatrix Matrix = TextureMatrix.Identity;
+	public TexGen TexGen;
+	public TextureRepeat? Repeat;
+	public ColorMask Mask;
+	public bool HasPolygonOffset;
+
+	public bool IsOpaque => Source == BlendFactor.One && Dest == BlendFactor.Zero;
+
+	/// <summary>Whether it's never drawn.</summary>
+	public bool IsOff => Condition.Is( 0 ) || Source == BlendFactor.Zero && Dest == BlendFactor.One && AlphaTest is null;
+}
+
+/// <summary>
+/// A material, as it's declared.
+/// </summary>
+public sealed class MaterialDecl
+{
+	/// <summary>Those that surfaces are made of, for impacts and footsteps.</summary>
+	static readonly HashSet<string> surfaceTypes = ["metal", "stone", "flesh", "wood", "cardboard", "liquid", "glass", "plastic", "ricochet"];
+
+	public string Name { get; }
+	public readonly List<MaterialStage> Stages = [];
+
+	public bool IsTranslucentKeyword { get; private set; }
+	public bool IsForcedOpaque { get; private set; }
+	public bool IsTwoSided { get; private set; }
+	public bool IsBackSided { get; private set; }
+	public bool IsNonSolid { get; private set; }
+	public bool IsCollisionOnly { get; private set; }
+	public bool IsGui { get; private set; }
+	public bool IsLight { get; private set; }
+	public bool IsDecal { get; private set; }
+	public bool HasPolygonOffset { get; private set; }
+	public bool HasUnsmoothedTangents { get; private set; }
+	public bool CastsShadows { get; private set; } = true;
+	public TextureRepeat Repeat { get; private set; }
+	public DeformKind Deform { get; private set; }
+	public Expression[] DeformValues { get; private set; } = [];
+	public string SurfaceType { get; private set; }
+	public string Sort { get; private set; }
+	public string EditorImage { get; private set; }
+
+	/// <summary>Whether it's lit.</summary>
+	public bool IsLit => Stages.Any( x => x.Kind != StageKind.Ambient );
+
+	public bool IsSky => Stages.Any( x => x.TexGen is TexGen.Skybox or TexGen.WobbleSky );
+
+	/// <summary>Whether there's nothing to be seen of it.</summary>
+	public bool IsInvisible => Stages.Count == 0;
+
+	MaterialDecl( string name ) => Name = name;
+
+	/// <summary>What images that no material was declared for are drawn with.</summary>
+	public static MaterialDecl Implicit( string name )
+	{
+		var material = new MaterialDecl( name );
+		material.Stages.Add( new MaterialStage { Kind = StageKind.Diffuse, Image = ImageProgram.Of( name ) } );
+		material.AddImplicitStages();
+		return material;
+	}
+
+	/// <summary>Parse a material, whose name has been read.</summary>
+	public static MaterialDecl Parse( string name, Lexer lexer, Func<string, Table> findTable )
+	{
+		var material = new MaterialDecl( name );
+		lexer.Expect( "{" );
+		while ( !lexer.TryTake( "}" ) )
+		{
+			if ( lexer.TryTake( "{" ) )
+				material.Stages.Add( ParseStage( lexer, findTable ) );
+			else
+				material.ParseKeyword( lexer, findTable );
+		}
+		material.AddImplicitStages();
+		return material;
+	}
+
+	void ParseKeyword( Lexer lexer, Func<string, Table> findTable )
+	{
+		var token = lexer.Next();
+		var keyword = token.Text.ToLowerInvariant();
+		switch ( keyword )
+		{
+			case "translucent": IsTranslucentKeyword = true; break;
+			case "forceopaque": IsForcedOpaque = true; break;
+			case "twosided": IsTwoSided = true; CastsShadows = false; break;
+			case "backsided": IsBackSided = true; CastsShadows = false; break;
+			case "nonsolid": IsNonSolid = true; break;
+			case "collision": IsCollisionOnly = true; break;
+			case "noshadows": CastsShadows = false; break;
+			case "unsmoothedtangents": HasUnsmoothedTangents = true; break;
+			case "clamp": Repeat = TextureRepeat.Clamp; break;
+			case "zeroclamp": Repeat = TextureRepeat.ZeroClamp; break;
+			case "alphazeroclamp": Repeat = TextureRepeat.AlphaZeroClamp; break;
+			case "lightfalloffimage": IsLight = true; ImageProgram.Parse( lexer ); break;
+			case "foglight" or "blendlight" or "ambientlight": IsLight = true; break;
+			case "guisurf": IsGui = true; lexer.SkipLine(); break;
+			case "diffusemap": Stages.Add( new MaterialStage { Kind = StageKind.Diffuse, Image = ImageProgram.Parse( lexer ) } ); break;
+			case "specularmap": Stages.Add( new MaterialStage { Kind = StageKind.Specular, Image = ImageProgram.Parse( lexer ) } ); break;
+			case "bumpmap": Stages.Add( new MaterialStage { Kind = StageKind.Bump, Image = ImageProgram.Parse( lexer ) } ); break;
+			case "decal_macro":
+				IsDecal = HasPolygonOffset = IsNonSolid = true;
+				CastsShadows = false;
+				break;
+			case "polygonoffset": HasPolygonOffset = true; lexer.SkipLine(); break;
+			case "sort": Sort = lexer.Next().Text.ToLowerInvariant(); lexer.SkipLine(); break;
+			case "deform": ParseDeform( lexer, findTable ); break;
+			case "qer_editorimage": EditorImage = lexer.IsSameLine ? lexer.Next().Text : null; lexer.SkipLine(); break;
+			default:
+				if ( surfaceTypes.Contains( keyword ) ) SurfaceType = keyword;
+				// Nothing else makes a difference to how it looks.
+				else if ( !token.Is( "{" ) && keyword is "renderbump" or "description" or "decalinfo" or "spectrum" ) lexer.SkipLine();
+				break;
+		}
+	}
+
+	void ParseDeform( Lexer lexer, Func<string, Table> findTable )
+	{
+		Deform = lexer.Next().Text.ToLowerInvariant() switch
+		{
+			"sprite" => DeformKind.Sprite,
+			"tube" => DeformKind.Tube,
+			"flare" => DeformKind.Flare,
+			"expand" => DeformKind.Expand,
+			"move" => DeformKind.Move,
+			"turbulent" => DeformKind.Turbulence,
+			"eyeball" => DeformKind.EyeBall,
+			"particle" or "particle2" => DeformKind.Particle,
+			_ => DeformKind.None
+		};
+		if ( Deform is DeformKind.Flare or DeformKind.Expand or DeformKind.Move )
+			DeformValues = [Expression.Parse( lexer, findTable )];
+		else
+			lexer.SkipLine();
+	}
+
+	static MaterialStage ParseStage( Lexer lexer, Func<string, Table> findTable )
+	{
+		var stage = new MaterialStage();
+		Expression Read() => Expression.Parse( lexer, findTable );
+		(Expression, Expression) ReadPair()
+		{
+			var first = Read();
+			lexer.Expect( "," );
+			return (first, Read());
+		}
+		void Transform( TextureMatrix matrix ) => stage.Matrix = stage.Matrix.After( matrix );
+
+		while ( !lexer.TryTake( "}" ) )
+		{
+			var token = lexer.Next();
+			switch ( token.Text.ToLowerInvariant() )
+			{
+				case "{": lexer.SkipBlock(); break;
+				case "map":
+					stage.Image = ParseImage( stage, lexer );
+					break;
+				case "cubemap" or "cameracubemap":
+					stage.IsCameraCube = token.Is( "cameracubemap" );
+					stage.Cube = ParseImage( stage, lexer ).Name;
+					break;
+				case "videomap":
+					stage.IsVideo = true;
+					lexer.SkipLine();
+					break;
+				case "soundmap" or "remoterendermap" or "mirrorrendermap" or "xrayrendermap":
+					stage.IsRenderMap = true;
+					lexer.SkipLine();
+					break;
+				case "blend": ParseBlend( stage, lexer ); break;
+				case "ignorealphatest": stage.IsIgnoringAlphaTest = true; break;
+				case "alphatest": stage.AlphaTest = Read(); break;
+				case "if": stage.Condition = Read(); break;
+				case "red": stage.Color[0] = Read(); break;
+				case "green": stage.Color[1] = Read(); break;
+				case "blue": stage.Color[2] = Read(); break;
+				case "alpha": stage.Color[3] = Read(); break;
+				case "rgb": stage.Color[0] = stage.Color[1] = stage.Color[2] = Read(); break;
+				case "rgba": stage.Color[0] = stage.Color[1] = stage.Color[2] = stage.Color[3] = Read(); break;
+				case "color":
+					for ( int i = 0; i < 4; i++ )
+					{
+						if ( i > 0 ) lexer.TryTake( "," );
+						stage.Color[i] = Read();
+					}
+					break;
+				// That of whatever it's on, which is white.
+				case "colored": break;
+				case "vertexcolor": stage.VertexColor = VertexColorMode.Modulate; break;
+				case "inversevertexcolor": stage.VertexColor = VertexColorMode.Inverse; break;
+				case "clamp": stage.Repeat = TextureRepeat.Clamp; break;
+				case "noclamp": stage.Repeat = TextureRepeat.Wrap; break;
+				case "zeroclamp": stage.Repeat = TextureRepeat.ZeroClamp; break;
+				case "alphazeroclamp": stage.Repeat = TextureRepeat.AlphaZeroClamp; break;
+				case "maskred": stage.Mask |= ColorMask.Red; break;
+				case "maskgreen": stage.Mask |= ColorMask.Green; break;
+				case "maskblue": stage.Mask |= ColorMask.Blue; break;
+				case "maskcolor": stage.Mask |= ColorMask.Color; break;
+				case "maskalpha": stage.Mask |= ColorMask.Alpha; break;
+				case "maskdepth": stage.Mask |= ColorMask.Depth; break;
+				case "privatepolygonoffset": stage.HasPolygonOffset = true; lexer.SkipLine(); break;
+				case "program" or "fragmentprogram": stage.Program = lexer.Next().Text.ToLowerInvariant(); break;
+				case "vertexprogram" or "megatexture": lexer.Next(); break;
+				case "fragmentmap":
+				{
+					int index = lexer.ReadInt();
+					stage.FragmentMaps[index] = ParseImage( stage, lexer );
+					break;
+				}
+				case "vertexparm":
+				{
+					int index = lexer.ReadInt();
+					var values = new List<Expression> { Read() };
+					while ( lexer.TryTake( "," ) )
+						values.Add( Read() );
+					stage.VertexParms[index] = values.ToArray();
+					break;
+				}
+				case "screen": stage.TexGen = TexGen.Screen; break;
+				case "texgen":
+					stage.TexGen = lexer.Next().Text.ToLowerInvariant() switch
+					{
+						"normal" => TexGen.Normal,
+						"reflect" => TexGen.Reflect,
+						"skybox" => TexGen.Skybox,
+						"wobblesky" => TexGen.WobbleSky,
+						"screen" => TexGen.Screen,
+						_ => TexGen.Explicit
+					};
+					// How the sky wobbles.
+					lexer.SkipLine();
+					break;
+				case "scroll" or "translate":
+				{
+					var (x, y) = ReadPair();
+					Transform( TextureMatrix.Translate( x, y ) );
+					break;
+				}
+				case "scale":
+				{
+					var (x, y) = ReadPair();
+					Transform( TextureMatrix.Scale( x, y ) );
+					break;
+				}
+				case "centerscale":
+				{
+					var (x, y) = ReadPair();
+					Transform( TextureMatrix.CenterScale( x, y ) );
+					break;
+				}
+				case "shear":
+				{
+					var (x, y) = ReadPair();
+					Transform( TextureMatrix.Shear( x, y ) );
+					break;
+				}
+				case "rotate":
+				{
+					var turns = Read();
+					if ( findTable( "sintable" ) is { } sin && findTable( "costable" ) is { } cos )
+						Transform( TextureMatrix.Rotate( Expression.Find( sin, turns ), Expression.Find( cos, turns ) ) );
+					break;
+				}
+				case "name": lexer.SkipLine(); break;
+			}
+		}
+		return stage;
+	}
+
+	/// <summary>Parse an image, whose settings can come before it.</summary>
+	static ImageProgram ParseImage( MaterialStage stage, Lexer lexer )
+	{
+		while ( true )
+		{
+			var token = lexer.Peek;
+			if ( token.Is( "clamp" ) ) stage.Repeat = TextureRepeat.Clamp;
+			else if ( token.Is( "noclamp" ) ) stage.Repeat = TextureRepeat.Wrap;
+			else if ( token.Is( "zeroclamp" ) ) stage.Repeat = TextureRepeat.ZeroClamp;
+			else if ( token.Is( "alphazeroclamp" ) ) stage.Repeat = TextureRepeat.AlphaZeroClamp;
+			else if ( token.Is( "cubemap" ) || token.Is( "cameracubemap" ) ) stage.IsCameraCube = token.Is( "cameracubemap" );
+			else if ( !new[] { "nearest", "linear", "forcehighquality", "highquality", "uncompressed", "nopicmip" }.Any( x => token.Is( x ) ) ) break;
+			lexer.Next();
+		}
+		return ImageProgram.Parse( lexer );
+	}
+
+	static void ParseBlend( MaterialStage stage, Lexer lexer )
+	{
+		var name = lexer.Next().Text.ToLowerInvariant();
+		switch ( name )
+		{
+			case "blend": (stage.Source, stage.Dest) = (BlendFactor.SourceAlpha, BlendFactor.InverseSourceAlpha); return;
+			case "add": (stage.Source, stage.Dest) = (BlendFactor.One, BlendFactor.One); return;
+			case "filter" or "modulate": (stage.Source, stage.Dest) = (BlendFactor.DestColor, BlendFactor.Zero); return;
+			case "none": (stage.Source, stage.Dest) = (BlendFactor.Zero, BlendFactor.One); return;
+			case "bumpmap": stage.Kind = StageKind.Bump; return;
+			case "diffusemap": stage.Kind = StageKind.Diffuse; return;
+			case "specularmap": stage.Kind = StageKind.Specular; return;
+		}
+
+		stage.Source = Factor( name );
+		lexer.Expect( "," );
+		stage.Dest = Factor( lexer.Next().Text.ToLowerInvariant() );
+
+		static BlendFactor Factor( string name ) => name switch
+		{
+			"gl_zero" => BlendFactor.Zero,
+			"gl_one" => BlendFactor.One,
+			"gl_src_color" => BlendFactor.SourceColor,
+			"gl_one_minus_src_color" => BlendFactor.InverseSourceColor,
+			"gl_src_alpha" => BlendFactor.SourceAlpha,
+			"gl_one_minus_src_alpha" => BlendFactor.InverseSourceAlpha,
+			"gl_dst_color" => BlendFactor.DestColor,
+			"gl_one_minus_dst_color" => BlendFactor.InverseDestColor,
+			"gl_dst_alpha" => BlendFactor.DestAlpha,
+			"gl_one_minus_dst_alpha" => BlendFactor.InverseDestAlpha,
+			"gl_src_alpha_saturate" => BlendFactor.SourceAlphaSaturate,
+			_ => throw new InvalidDataException( $"Unknown blend {name}" )
+		};
+	}
+
+	/// <summary>What's lit needs normals, and some color unless it has highlights or reflections instead.</summary>
+	void AddImplicitStages()
+	{
+		if ( !IsLit )
+			return;
+		if ( Stages.All( x => x.Kind != StageKind.Bump ) )
+			Stages.Add( new MaterialStage { Kind = StageKind.Bump, Image = ImageProgram.Of( "_flat" ) } );
+		if ( Stages.All( x => x.Kind is not (StageKind.Diffuse or StageKind.Specular) && x.TexGen != TexGen.Reflect ) )
+			Stages.Add( new MaterialStage { Kind = StageKind.Diffuse, Image = ImageProgram.Of( "_white" ) } );
+	}
+}
