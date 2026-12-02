@@ -6,7 +6,8 @@ namespace IdTech4;
 /// <summary>
 /// Adds surfaces to a model, along with the skins that it has.
 /// </summary>
-sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder )
+/// <param name="hasTraces">Whether traces hit what's seen, which they needn't for what collides with something else.</param>
+sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTraces = true )
 {
 	[StructLayout( LayoutKind.Sequential )]
 	struct Vertex
@@ -96,7 +97,7 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder )
 		mesh.CreateIndexBuffer( indices.Length, indices );
 		builder.AddMesh( mesh );
 
-		if ( decl is null || !decl.IsNonSolid )
+		if ( hasTraces && (decl is null || !decl.IsNonSolid) )
 			builder.AddTraceMesh( surface.Positions, surface.Indices );
 	}
 

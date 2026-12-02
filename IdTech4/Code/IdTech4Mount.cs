@@ -57,6 +57,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		AddTextures( context );
 		AddMaterials( context );
 		AddModels( context );
+		AddMaps( context );
 
 		IsMounted = true;
 		return Task.CompletedTask;
@@ -86,9 +87,8 @@ public abstract class IdTech4Mount : BaseGameMount
 				continue;
 			if ( decl.IsSky )
 			{
-				var sky = decl.Stages.First( x => x.TexGen is TexGen.Skybox or TexGen.WobbleSky );
-				if ( sky.Cube is not null && sky.IsCameraCube )
-					context.Add( ResourceType.Material, decl.Name, new SkyLoader( sky.Cube ) );
+				if ( SkyCube( decl ) is not null )
+					context.Add( ResourceType.Material, decl.Name, new SkyLoader( decl ) );
 				continue;
 			}
 			AddMaterial( context, decl.Name );
@@ -114,6 +114,38 @@ public abstract class IdTech4Mount : BaseGameMount
 		var skeletons = Decls.Models.Values.Select( x => (Decl: x, Decls.Resolve( x ).Mesh) ).Where( x => x.Mesh is not null ).ToLookup( x => x.Mesh, x => x.Decl );
 		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".md5mesh" ) ) )
 			context.Add( ResourceType.Model, path, new SkinnedModelLoader( path, skins, skeletons[path].ToArray() ) );
+	}
+
+	/// <summary>The game's text in English, by the names that stand in for it.</summary>
+	Dictionary<string, string> ReadStrings()
+	{
+		var strings = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		if ( !Files.Has( "strings/english.lang" ) )
+			return strings;
+		var scanner = new Scanner( Files.Read( "strings/english.lang" ) );
+		scanner.Expect( '{' );
+		while ( !scanner.AtEnd && !scanner.TryTake( '}' ) )
+			strings.TryAdd( scanner.Next(), scanner.Next() );
+		return strings;
+	}
+
+	void AddMaps( MountContext context )
+	{
+		Dictionary<string, string> strings = null;
+		foreach ( var path in Files.Paths.Where( x => x.StartsWith( "maps/" ) && x.EndsWith( ".proc" ) ) )
+		{
+			var name = path["maps/".Length..^".proc".Length];
+			if ( !Files.Has( $"maps/{name}.map" ) )
+				continue;
+
+			var decl = Decls.Maps.GetValueOrDefault( name );
+			var title = decl is null ? null : Decls.ValueOf( decl, "devname" ) ?? Decls.ValueOf( decl, "name" );
+			if ( title?.StartsWith( '#' ) == true )
+				title = (strings ??= ReadStrings()).GetValueOrDefault( title, title );
+			// Those that aren't played: tests, and what holds the model of the PDA.
+			var flags = decl is null ? ResourceFlags.DeveloperOnly : default;
+			context.Add( ResourceType.Scene, $"maps/{name}", new MapLoader( name, title ) { Flags = flags } );
+		}
 	}
 
 	/// <summary>The texture of an image, or null if the game doesn't have it.</summary>
@@ -176,6 +208,27 @@ public abstract class IdTech4Mount : BaseGameMount
 		if ( builtMaterials.TryGetValue( decl.Name, out var weak ) && weak.TryGetTarget( out var found ) && found.IsValid() )
 			return found;
 		var material = new MaterialBuilder( this, decl ).Build( $"mount://{Ident}/{decl.Name}.vmat" );
+		builtMaterials[decl.Name] = new WeakReference<Material>( material );
+		return material;
+	}
+
+	/// <summary>The cube that a sky is drawn with, or null if it isn't one that the engine can draw.</summary>
+	static string SkyCube( MaterialDecl decl ) =>
+		decl.Stages.FirstOrDefault( x => x.TexGen is TexGen.Skybox or TexGen.WobbleSky ) is { Cube: { } cube, IsCameraCube: true } ? cube : null;
+
+	/// <summary>The material for a sky, or null if it isn't one that the engine can draw.</summary>
+	internal Material BuildSky( MaterialDecl decl )
+	{
+		if ( builtMaterials.TryGetValue( decl.Name, out var weak ) && weak.TryGetTarget( out var found ) && found.IsValid() )
+			return found;
+		if ( SkyCube( decl ) is not { } cube || FindCube( cube, true ) is not { } texture )
+			return null;
+
+		// By the shader's path: by its name alone it's the error shader until something else has loaded it.
+		var material = Material.Create( $"mount://{Ident}/{decl.Name}.vmat", "shaders/sky.shader" );
+		material.Set( "g_tSkyTexture", texture );
+		material.Set( "SkyTexture", texture );
+		Dependencies.Keep( material, [texture] );
 		builtMaterials[decl.Name] = new WeakReference<Material>( material );
 		return material;
 	}

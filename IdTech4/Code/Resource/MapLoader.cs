@@ -1,0 +1,496 @@
+using IdTech4.Formats;
+using Sandbox.Mounting;
+
+namespace IdTech4;
+
+/// <summary>
+/// A map as a scene, out of the files that it's compiled to: what's drawn of it, what it collides with, and its
+/// entities.
+/// </summary>
+/// <param name="name">Its path without <c>maps/</c> or an extension.</param>
+/// <param name="title">What the game calls it, if anything.</param>
+sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
+{
+	// The scene finds what's made for it by name, so it has to be kept for as long as the scene is.
+	readonly List<Resource> kept = [];
+
+	public override string Title => title;
+
+	protected override Texture GetThumbnail() =>
+		Host.CreateTexture( $"{Host.Ident}/maps/{name}/thumbnail", ImageProgram.Of( $"guis/assets/splash/{System.IO.Path.GetFileName( name )}" ) );
+
+	protected override void BuildScene()
+	{
+		kept.Clear();
+		var files = Host.Files;
+		var proc = new Proc( files.Read( $"maps/{name}.proc" ) );
+		var collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
+		var map = new MapFile( files.Read( $"maps/{name}.map" ) );
+		new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept ).Build();
+	}
+
+	protected override void OnSceneUnloaded() => kept.Clear();
+}
+
+/// <summary>
+/// Makes the objects of a map's scene.
+/// </summary>
+/// <param name="prefix">What the names of what's made start with.</param>
+/// <param name="kept">Where what's made goes, so that it lasts.</param>
+sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, CollisionMap collision, MapFile map, List<Resource> kept )
+{
+	/// <summary>Those that fall over and roll around.</summary>
+	static readonly HashSet<string> physicsClasses = new( StringComparer.OrdinalIgnoreCase ) { "idMoveable", "idBarrel", "idExplodingBarrel", "idMoveableItem", "idMoveablePDAItem" };
+
+	/// <summary>Those that never move, which are static in the scene.</summary>
+	static readonly HashSet<string> staticClasses = new( StringComparer.OrdinalIgnoreCase ) { "func_static", "worldspawn" };
+
+	static readonly HashSet<string> spawnClasses = new( StringComparer.OrdinalIgnoreCase ) { "info_player_start", "info_player_deathmatch" };
+
+	/// <summary>Light that's added up in gamma space is in that space.</summary>
+	const float Gamma = 2.2f;
+
+	/// <summary>How far out lights whose images can't be read stay bright, as a fraction of their radius.</summary>
+	const float DefaultHalfWay = 0.6f;
+
+	/// <summary>What point lights fade by along their vertical if their material doesn't say.</summary>
+	static readonly ImageProgram defaultFalloff = ImageProgram.Of( "lights/squarelight1a" );
+
+	readonly Dictionary<(string, bool), (float Sideways, float Along)> lightShapes = [];
+
+	/// <summary>The game multiplies every light by this (<c>r_lightScale</c>, 2 by default in <c>Doom3.exe</c>).</summary>
+	const float LightScale = 2;
+
+	// What lights' records are: their four planes, then their images, whether they're ambient, and a mark that it's one.
+	// Keep in step with the mount's surface shader.
+	const int RecordTexels = 5;
+	const float RecordMark = 1234.5f;
+	const int RecordTag = 5;
+
+	static Texture noFalloff, black;
+	int lightCount;
+
+	Decls Decls => mount.Decls;
+
+	public void Build()
+	{
+		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
+		AddWorld( world );
+		AddSky( world );
+
+		foreach ( var entity in map.Entities )
+		{
+			if ( entity.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			try
+			{
+				AddEntity( entity );
+			}
+			catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException or ArgumentException )
+			{
+				Log.Warning( $"{prefix}: can't add {entity}: {ex.Message}" );
+			}
+		}
+	}
+
+	/// <summary>Each area is a model of its own, so that the engine can leave out those that aren't seen.</summary>
+	void AddWorld( GameObject world )
+	{
+		foreach ( var (area, surfaces) in proc.Areas )
+		{
+			var model = BuildModel( $"{prefix}/area{area}", surfaces, null );
+			if ( model is null )
+				continue;
+			var go = new GameObject( world, true, $"area {area}" );
+			go.AddComponent<ModelRenderer>().Model = model;
+		}
+
+		if ( collision?.Models.GetValueOrDefault( CollisionMap.World ) is { } polygons && BuildModel( $"{prefix}/collision", null, polygons ) is { } solid )
+		{
+			var collider = world.AddComponent<ModelCollider>();
+			collider.Model = solid;
+			collider.Static = true;
+		}
+	}
+
+	void AddSky( GameObject world )
+	{
+		var sky = proc.Models.Values.SelectMany( x => x ).Select( x => x.Material ).Distinct()
+			.Select( Decls.FindMaterial ).Where( x => x is { IsSky: true } ).Select( mount.BuildSky ).FirstOrDefault( x => x is not null );
+		if ( sky is null )
+			return;
+
+		kept.Add( sky );
+		var skybox = world.AddComponent<SkyBox2D>();
+		skybox.SkyMaterial = sky;		// What's lit by it is lit by the map's lights in the game.
+		skybox.SkyIndirectLighting = false;
+	}
+
+	/// <summary>
+	/// A model of surfaces that are drawn and polygons that are collided with, either of which can be left out. Null
+	/// if there's nothing to it.
+	/// </summary>
+	Model BuildModel( string name, IReadOnlyList<Surface3D> surfaces, IReadOnlyList<CollisionPolygon> polygons )
+	{
+		var builder = Model.Builder.WithName( name );
+		// What's collided with is in the polygons.
+		var meshes = new MeshBuilder( mount, builder, hasTraces: false );
+		if ( surfaces is { Count: > 0 } )
+			meshes.Add( surfaces, _ => [] );
+		bool hasMeshes = meshes.Materials.Any();
+		bool hasBodies = polygons is not null && AddCollision( builder, polygons );
+		if ( !hasMeshes && !hasBodies )
+			return null;
+
+		var model = builder.Create();
+		Dependencies.Keep( model, meshes.Materials );
+		kept.Add( model );
+		return model;
+	}
+
+	/// <summary>Whether players are stopped by what's made of a material.</summary>
+	bool IsSolid( string material ) => Decls.FindMaterial( material ) is not { } decl || !decl.IsNonSolid || decl.IsPlayerClip;
+
+	/// <summary>Add bodies for the polygons that players collide with, by what they're made of. Gives whether there were any.</summary>
+	bool AddCollision( ModelBuilder builder, IReadOnlyList<CollisionPolygon> polygons )
+	{
+		bool any = false;
+		foreach ( var group in polygons.Where( x => x.Points.Length >= 3 && IsSolid( x.Material ) ).GroupBy( x => IdTech4Mount.SurfaceFor( Decls.FindMaterial( x.Material ) ) ) )
+		{
+			var positions = new List<Vector3>();
+			var welded = new Dictionary<Vector3, uint>();
+			var indices = new List<uint>();
+			foreach ( var polygon in group )
+			{
+				var corners = polygon.Points.Select( IndexOf ).ToArray();
+				for ( int i = 1; i + 1 < corners.Length; i++ )
+				{
+					indices.Add( corners[0] );
+					indices.Add( corners[i] );
+					indices.Add( corners[i + 1] );
+				}
+			}
+
+			uint IndexOf( Vector3 position )
+			{
+				if ( !welded.TryGetValue( position, out uint index ) )
+				{
+					welded[position] = index = (uint)positions.Count;
+					positions.Add( position );
+				}
+				return index;
+			}
+
+			if ( indices.Count == 0 )
+				continue;
+			builder.AddBody( 0, Surface.FindByName( group.Key ) ).AddMesh( positions.ToArray(), indices.ToArray(), default );
+			any = true;
+		}
+		return any;
+	}
+
+	void AddEntity( MapEntity entity )
+	{
+		var className = entity.ClassName;
+		var def = Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() );
+		string Value( string key ) => entity.Get( key ) ?? (def is null ? null : Decls.ValueOf( def, key ));
+
+		if ( spawnClasses.Contains( className ) )
+		{
+			var spawn = new GameObject( true, entity.ToString() );
+			spawn.WorldPosition = entity.Origin;
+			spawn.WorldRotation = Rotation.FromYaw( entity.Float( "angle" ) );
+			spawn.AddComponent<SpawnPoint>();
+			return;
+		}
+
+		if ( className.Equals( "light", StringComparison.OrdinalIgnoreCase ) )
+			AddLight( entity );
+
+		// Those that are hidden until something shows them.
+		if ( entity.Bool( "hide" ) )
+			return;
+
+		var model = Value( "model" );
+		if ( string.IsNullOrWhiteSpace( model ) )
+			return;
+
+		var key = model.ToLowerInvariant();
+		if ( proc.Models.ContainsKey( key ) || collision?.Models.ContainsKey( key ) == true )
+			AddBrushEntity( entity, key );
+		else
+			AddModelEntity( entity, model, Value );
+	}
+
+	GameObject Place( MapEntity entity, bool isStatic )
+	{
+		var go = new GameObject( true, entity.ToString() ) { IsStatic = isStatic };
+		go.WorldPosition = entity.Origin;
+		go.WorldRotation = entity.Rotation;
+		return go;
+	}
+
+	readonly Dictionary<string, Model> brushModels = [];
+
+	void AddBrushEntity( MapEntity entity, string key )
+	{
+		bool isSolid = !entity.Bool( "noclipmodel" ) && entity.Get( "solid" ) != "0";
+		var name = isSolid ? key : $"{key}_nonsolid";
+		if ( !brushModels.TryGetValue( name, out var model ) )
+			brushModels[name] = model = BuildModel( $"{prefix}/{name}", proc.Models.GetValueOrDefault( key ), isSolid ? collision?.Models.GetValueOrDefault( key ) : null );
+		if ( model is null )
+			return;
+
+		var go = Place( entity, staticClasses.Contains( entity.ClassName ) );
+		if ( model.MeshCount > 0 )
+			go.AddComponent<ModelRenderer>().Model = model;
+		if ( model.Physics is not null )
+		{
+			var collider = go.AddComponent<ModelCollider>();
+			collider.Model = model;
+			collider.Static = true;
+		}
+	}
+
+	/// <summary>The path of a model that's named by an entity, whether it has a skeleton, and how far it's moved.</summary>
+	(string Path, bool IsSkinned, Vector3 Offset)? FindModel( string model )
+	{
+		var path = GameFiles.Normalize( model );
+		if ( (path.EndsWith( ".lwo" ) || path.EndsWith( ".ase" )) && mount.Files.Has( path ) )
+			return (path, false, default);
+		if ( path.EndsWith( ".md5mesh" ) && mount.Files.Has( path ) )
+			return (path, true, default);
+		if ( Decls.Models.TryGetValue( model.ToLowerInvariant(), out var decl ) && Decls.Resolve( decl ) is { Mesh: { } mesh } resolved && mount.Files.Has( mesh ) )
+			return (mesh, true, resolved.Offset);
+		// Particles and what isn't there.
+		return null;
+	}
+
+	void AddModelEntity( MapEntity entity, string name, Func<string, string> value )
+	{
+		if ( FindModel( name ) is not { } found )
+			return;
+		var model = Model.Load( $"mount://{mount.Ident}/{found.Path}.vmdl" );
+		if ( model is null || model.IsError )
+			return;
+
+		var spawnClass = value( "spawnclass" ) ?? "";
+		bool isPhysics = physicsClasses.Contains( spawnClass );
+		var go = Place( entity, !isPhysics && staticClasses.Contains( entity.ClassName ) );
+		go.WorldPosition += go.WorldRotation * found.Offset;
+
+		ModelRenderer renderer;
+		if ( found.IsSkinned )
+		{
+			var skinned = go.AddComponent<SkinnedModelRenderer>();
+			skinned.Model = model;
+			skinned.UseAnimGraph = false;
+			if ( model.AnimationNames.FirstOrDefault( x => x.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ) is { } idle )
+				skinned.Sequence.Name = idle;
+			renderer = skinned;
+		}
+		else
+		{
+			renderer = go.AddComponent<ModelRenderer>();
+			renderer.Model = model;
+		}
+
+		if ( value( "skin" ) is { Length: > 0 } skin )
+		{
+			var group = DeclName.Normalize( skin );
+			renderer.MaterialGroup = group.StartsWith( "skins/" ) ? group["skins/".Length..] : group;
+		}
+
+		// Characters and items don't collide with players in a way that the engine's models could.
+		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
+			return;
+
+		var collider = go.AddComponent<ModelCollider>();
+		collider.Model = model;
+		if ( isPhysics )
+			go.AddComponent<Rigidbody>().StartAsleep = true;
+		else
+			collider.Static = true;
+	}
+
+	void AddLight( MapEntity entity )
+	{
+		var rotation = entity.Rotation;
+		var target = entity.Vector( "light_target" );
+		bool isProjected = target is { } t && !t.IsNearlyZero();
+
+		var material = Decls.FindMaterial( entity.Get( "texture" ) ?? (isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight") );
+		var kind = material?.LightKind ?? LightKind.Normal;
+		// Those that fog or darken what's in them aren't lights in the engine.
+		if ( kind is LightKind.Fog or LightKind.Blend )
+			return;
+
+		// The game lights from the origin: the center is only where shadows are cast from.
+		var go = new GameObject( true, entity.ToString() );
+		go.WorldPosition = entity.Origin;
+
+		Light light;
+		LightPlanes planes;
+		if ( isProjected )
+		{
+			var up = entity.Vector( "light_up" ) ?? Vector3.Up;
+			var right = entity.Vector( "light_right" ) ?? Vector3.Right;
+			var start = entity.Vector( "light_start" ) ?? Vector3.Zero;
+			var end = entity.Vector( "light_end" ) is { } e && !e.IsNearlyZero() ? e : target.Value;
+			planes = LightPlanes.Projected( target.Value, right, up, start, end );
+
+			var direction = rotation * target.Value;
+			go.WorldRotation = Rotation.LookAt( direction.Normal, (rotation * up).Normal );
+
+			// Wide and long enough for the engine to find everything in it, which is all it's used for in the mount's
+			// own shader. The rest get a cone and falloff like it.
+			var (sideways, along) = ShapeOf( material, true );
+			float reach = MathF.Max( Vector3.Dot( end, planes.Facing ), Vector3.Dot( target.Value, planes.Facing ) ) / planes.Distance;
+			float radius = 1, cone = 1;
+			foreach ( var corner in new[] { target.Value + right + up, target.Value + right - up, target.Value - right + up, target.Value - right - up } )
+			{
+				radius = MathF.Max( radius, corner.Length * MathF.Max( reach, 1 ) );
+				cone = MathF.Max( cone, Vector3.GetAngle( corner, target.Value ) );
+			}
+			var spot = go.AddComponent<SpotLight>();
+			spot.Radius = radius;
+			spot.ConeOuter = Math.Clamp( cone, 1, 89 );
+			spot.ConeInner = Math.Clamp( cone * sideways, 0.5f, spot.ConeOuter );
+			spot.Attenuation = AttenuationFor( radius, along );
+			light = spot;
+		}
+		else
+		{
+			var size = entity.Vector( "light_radius" ) ?? new Vector3( 300 );
+			size = new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) );
+			planes = LightPlanes.Point( size );
+
+			var (sideways, along) = ShapeOf( material, false );
+			var point = go.AddComponent<PointLight>();
+			// To the corners of its box.
+			point.Radius = size.Length;
+			// The image is across two of the three ways out of it.
+			point.Attenuation = AttenuationFor( MathF.Max( size.x, MathF.Max( size.y, size.z ) ), (sideways * 2 + along) / 3 );
+			light = point;
+		}
+
+		var color = entity.Vector( "_color" ) ?? Vector3.One;
+		light.LightColor = new Color( Linear( color.x ), Linear( color.y ), Linear( color.z ) );
+		// Ambient lights cast none in the game, as fog and blend lights don't.
+		light.Shadows = kind == LightKind.Normal && !entity.Bool( "noshadows" );
+		if ( AddRecord( material, isProjected, kind, planes.ToWorld( rotation, entity.Origin ) ) is { } record )
+			light.FogStrength = record;
+
+		var contribution = Light.LightContribution.Diffuse | Light.LightContribution.Specular;
+		if ( entity.Bool( "nospecular" ) )
+			contribution &= ~Light.LightContribution.Specular;
+		if ( entity.Bool( "nodiffuse" ) )
+			contribution &= ~Light.LightContribution.Diffuse;
+		light.Contribution = contribution;
+		light.Enabled = !entity.Bool( "start_off" );
+	}
+
+	/// <summary>A light's color as the engine takes it, which the game doubles by default (<c>r_lightScale 2</c>).</summary>
+	static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );
+
+	/// <summary>
+	/// Makes a light's record for the mount's shader, and gives what the light's fog strength is set to so that the
+	/// shader finds it: one and a little more, which is as strong as fog is by default.
+	/// </summary>
+	float? AddRecord( MaterialDecl material, bool isProjected, LightKind kind, LightPlanes planes )
+	{
+		var image = LightImage( material?.Stages.FirstOrDefault( x => x.Image is not null )?.Image );
+		// What has none falls off as the default light of its kind does.
+		var falloffProgram = material?.FalloffImage
+			?? Decls.FindMaterial( isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" )?.FalloffImage;
+		var falloff = LightImage( falloffProgram );
+
+		float[] data =
+		[
+			planes.S.x, planes.S.y, planes.S.z, planes.S.w,
+			planes.T.x, planes.T.y, planes.T.z, planes.T.w,
+			planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w,
+			planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
+			image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient ? 1 : 0, RecordMark,
+		];
+		var record = Texture.Create( RecordTexels, 1, ImageFormat.RGBA32323232F ).WithName( $"{prefix}/light{lightCount++}" ).WithData( data ).Finish();
+		if ( record is null || record.Index <= 0 || record.Index >= 1 << 17 )
+			return null;
+		kept.Add( record );
+		return 1 + ((record.Index << 3) | RecordTag) / (float)(1 << 20);
+	}
+
+	/// <summary>The texture of a light's image, kept for as long as the map is, or null to light as if it were white.</summary>
+	Texture LightImage( ImageProgram program )
+	{
+		if ( program is null )
+			return null;
+		var texture = program.IsBuiltIn ? BuiltInLightImage( program.Name ) : mount.FindTexture( program );
+		if ( texture is not null )
+			kept.Add( texture );
+		return texture;
+	}
+
+	/// <summary>
+	/// The few images that the game makes for lights, or null for those that are white enough. <c>_noFalloff</c> is
+	/// 64 by 16 and white but for its edges (from <c>Doom3.exe</c>).
+	/// </summary>
+	Texture BuiltInLightImage( string name )
+	{
+		if ( name.Equals( "_noFalloff", StringComparison.OrdinalIgnoreCase ) )
+		{
+			if ( noFalloff.IsValid() )
+				return noFalloff;
+			var pixels = new byte[64 * 16 * 4];
+			for ( int y = 1; y < 15; y++ )
+				for ( int x = 1; x < 63; x++ )
+					pixels.AsSpan( (y * 64 + x) * 4, 4 ).Fill( 255 );
+			return noFalloff = Texture.Create( 64, 16 ).WithName( $"{mount.Ident}/_noFalloff" ).WithData( pixels ).Finish();
+		}
+		if ( name.Equals( "_black", StringComparison.OrdinalIgnoreCase ) )
+			return black.IsValid() ? black : black = Texture.Create( 1, 1 ).WithName( $"{mount.Ident}/_black" ).WithData( new byte[] { 0, 0, 0, 255 } ).Finish();
+		return null;
+	}
+
+	/// <summary>
+	/// The engine's falloff for a light that's half as bright at a fraction of its radius. The engine's falloff is
+	/// <c>1 / (q d²) - 1 / (q r²)</c> with <c>q</c> a ten thousandth of this, and the shader brings it into gamma space.
+	/// </summary>
+	static float AttenuationFor( float radius, float halfWay )
+	{
+		halfWay = Math.Clamp( halfWay, 0.2f, 0.95f );
+		float half = MathF.Pow( 0.5f, Gamma );
+		return 10000 * (1 / (halfWay * halfWay) - 1) / (half * radius * radius);
+	}
+
+	/// <summary>
+	/// How far out a light's material stays bright: across its image, and along its falloff, as fractions of the way
+	/// from the middle to the edges.
+	/// </summary>
+	(float Sideways, float Along) ShapeOf( MaterialDecl material, bool isProjected )
+	{
+		var key = (material?.Name ?? "", isProjected);
+		if ( lightShapes.TryGetValue( key, out var shape ) )
+			return shape;
+
+		float sideways = HalfWay( material?.Stages.FirstOrDefault( x => x.Image is not null )?.Image, true ) ?? DefaultHalfWay;
+		// Projected lights mostly don't fade toward their ends.
+		var falloff = material?.FalloffImage ?? (isProjected ? null : defaultFalloff);
+		float along = falloff is null || falloff.IsBuiltIn ? 1 : HalfWay( falloff, false ) ?? DefaultHalfWay;
+		return lightShapes[key] = (sideways, along);
+	}
+
+	float? HalfWay( ImageProgram program, bool hasColumn )
+	{
+		if ( program is null || program.IsBuiltIn )
+			return null;
+		try
+		{
+			return program.Run( x => TextureBuilder.Read( mount.Files, x ) ) is { } image ? LightShape.HalfWay( image, hasColumn ) : null;
+		}
+		catch ( InvalidDataException )
+		{
+			return null;
+		}
+	}
+}

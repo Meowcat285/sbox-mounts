@@ -114,7 +114,11 @@ public sealed class Decls
 	readonly Dictionary<string, ModelDecl> models = [];
 	readonly Dictionary<string, EntityDecl> entities = [];
 	readonly Dictionary<string, ArticulatedFigure> figures = [];
+	readonly Dictionary<string, EntityDecl> maps = [];
 	readonly List<string> errors = [];
+
+	/// <summary>What the game says of its maps, by their paths without <c>maps/</c> or an extension.</summary>
+	public IReadOnlyDictionary<string, EntityDecl> Maps => maps;
 
 	public IReadOnlyDictionary<string, SkinDecl> Skins => skins;
 	public IReadOnlyDictionary<string, ModelDecl> Models => models;
@@ -157,6 +161,7 @@ public sealed class Decls
 			{
 				if ( type == "model" && !Has( models, name ) ) models[name] = ModelDecl.Parse( name, lexer );
 				else if ( type == "entitydef" && !Has( entities, name ) ) entities[name] = EntityDecl.Parse( name, lexer );
+				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "af", ".af" ) )

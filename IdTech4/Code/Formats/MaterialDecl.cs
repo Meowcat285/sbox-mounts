@@ -13,6 +13,9 @@ public enum TextureRepeat { Wrap, Clamp, ZeroClamp, AlphaZeroClamp }
 [Flags]
 public enum ColorMask { None = 0, Red = 1, Green = 2, Blue = 4, Alpha = 8, Depth = 16, Color = Red | Green | Blue }
 
+/// <summary>How a light that's drawn with a material lights what's around it.</summary>
+public enum LightKind { Normal, Ambient, Fog, Blend }
+
 public enum DeformKind { None, Sprite, Tube, Flare, Expand, Move, Turbulence, EyeBall, Particle }
 
 /// <summary>
@@ -95,6 +98,13 @@ public sealed class MaterialDecl
 	public bool IsCollisionOnly { get; private set; }
 	public bool IsGui { get; private set; }
 	public bool IsLight { get; private set; }
+	public LightKind LightKind { get; private set; }
+
+	/// <summary>How a light fades along its own vertical, or toward its end if it's projected. Null for the default.</summary>
+	public ImageProgram FalloffImage { get; private set; }
+
+	/// <summary>Whether players collide with it, even if nothing else does.</summary>
+	public bool IsPlayerClip { get; private set; }
 	public bool IsDecal { get; private set; }
 	public bool HasPolygonOffset { get; private set; }
 	public bool HasUnsmoothedTangents { get; private set; }
@@ -158,8 +168,11 @@ public sealed class MaterialDecl
 			case "clamp": Repeat = TextureRepeat.Clamp; break;
 			case "zeroclamp": Repeat = TextureRepeat.ZeroClamp; break;
 			case "alphazeroclamp": Repeat = TextureRepeat.AlphaZeroClamp; break;
-			case "lightfalloffimage": IsLight = true; ImageProgram.Parse( lexer ); break;
-			case "foglight" or "blendlight" or "ambientlight": IsLight = true; break;
+			case "lightfalloffimage": IsLight = true; FalloffImage = ImageProgram.Parse( lexer ); break;
+			case "foglight": IsLight = true; LightKind = LightKind.Fog; break;
+			case "blendlight": IsLight = true; LightKind = LightKind.Blend; break;
+			case "ambientlight": IsLight = true; LightKind = LightKind.Ambient; break;
+			case "playerclip": IsPlayerClip = true; break;
 			case "guisurf": IsGui = true; lexer.SkipLine(); break;
 			case "diffusemap": Stages.Add( new MaterialStage { Kind = StageKind.Diffuse, Image = ImageProgram.Parse( lexer ) } ); break;
 			case "specularmap": Stages.Add( new MaterialStage { Kind = StageKind.Specular, Image = ImageProgram.Parse( lexer ) } ); break;
