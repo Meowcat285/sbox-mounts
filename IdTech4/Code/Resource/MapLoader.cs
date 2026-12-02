@@ -72,8 +72,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	Decls Decls => mount.Decls;
 
+	MapBatches batches;
+
 	public void Build()
 	{
+		batches = new MapBatches( mount, prefix, kept );
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
 		AddSky( world );
@@ -91,14 +94,19 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				Log.Warning( $"{prefix}: can't add {entity}: {ex.Message}" );
 			}
 		}
+
+		batches.Build( world );
 	}
 
-	/// <summary>Each area is a model of its own, so that the engine can leave out those that aren't seen.</summary>
+	/// <summary>
+	/// What can be batched by material is. The rest of each area is a model of its own, so that the engine can leave
+	/// out those that aren't seen.
+	/// </summary>
 	void AddWorld( GameObject world )
 	{
 		foreach ( var (area, surfaces) in proc.Areas )
 		{
-			var model = BuildModel( $"{prefix}/area{area}", surfaces, null );
+			var model = BuildModel( $"{prefix}/area{area}", batches.Add( surfaces, surfaces, Transform.Zero ), null );
 			if ( model is null )
 				continue;
 			var go = new GameObject( world, true, $"area {area}" );
@@ -235,13 +243,19 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	void AddBrushEntity( MapEntity entity, string key )
 	{
 		bool isSolid = !entity.Bool( "noclipmodel" ) && entity.Get( "solid" ) != "0";
-		var name = isSolid ? key : $"{key}_nonsolid";
+		bool isStatic = staticClasses.Contains( entity.ClassName );
+		var surfaces = proc.Models.GetValueOrDefault( key );
+		// Every copy batches the same surfaces, so the rest is the same model.
+		if ( isStatic )
+			surfaces = batches.Add( key, surfaces, new Transform( entity.Origin, entity.Rotation ) );
+
+		var name = (isSolid ? key : $"{key}_nonsolid") + (isStatic ? "_rest" : "");
 		if ( !brushModels.TryGetValue( name, out var model ) )
-			brushModels[name] = model = BuildModel( $"{prefix}/{name}", proc.Models.GetValueOrDefault( key ), isSolid ? collision?.Models.GetValueOrDefault( key ) : null );
+			brushModels[name] = model = BuildModel( $"{prefix}/{name}", surfaces, isSolid ? collision?.Models.GetValueOrDefault( key ) : null );
 		if ( model is null )
 			return;
 
-		var go = Place( entity, staticClasses.Contains( entity.ClassName ) );
+		var go = Place( entity, isStatic );
 		if ( model.MeshCount > 0 )
 			go.AddComponent<ModelRenderer>().Model = model;
 		if ( model.Physics is not null )
@@ -266,6 +280,24 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return null;
 	}
 
+	readonly Dictionary<string, List<Surface3D>> modelSurfaces = [];
+
+	/// <summary>The surfaces of a model without a skeleton, read once for all of its copies, or null if they can't be.</summary>
+	List<Surface3D> SurfacesOf( string path )
+	{
+		if ( modelSurfaces.TryGetValue( path, out var surfaces ) )
+			return surfaces;
+		try
+		{
+			surfaces = ModelLoader.Read( mount.Files, path );
+		}
+		catch ( InvalidDataException )
+		{
+			surfaces = null;
+		}
+		return modelSurfaces[path] = surfaces;
+	}
+
 	void AddModelEntity( MapEntity entity, string name, Func<string, string> value )
 	{
 		if ( FindModel( name ) is not { } found )
@@ -276,11 +308,23 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var spawnClass = value( "spawnclass" ) ?? "";
 		bool isPhysics = physicsClasses.Contains( spawnClass );
-		var go = Place( entity, !isPhysics && staticClasses.Contains( entity.ClassName ) );
+		bool isStatic = !isPhysics && staticClasses.Contains( entity.ClassName );
+		var go = Place( entity, isStatic );
 		go.WorldPosition += go.WorldRotation * found.Offset;
 
-		ModelRenderer renderer;
-		if ( found.IsSkinned )
+		var skin = value( "skin" );
+		ModelRenderer renderer = null;
+		if ( isStatic && !found.IsSkinned && string.IsNullOrEmpty( skin ) && SurfacesOf( found.Path ) is { } surfaces )
+		{
+			// What can't be batched is drawn by a model of its own, which every copy shares.
+			var rest = batches.Add( found.Path, surfaces, go.WorldTransform );
+			var restName = $"{found.Path}_rest";
+			if ( !brushModels.TryGetValue( restName, out var restModel ) )
+				brushModels[restName] = restModel = BuildModel( $"{prefix}/{restName}", rest, null );
+			if ( restModel is not null )
+				go.AddComponent<ModelRenderer>().Model = restModel;
+		}
+		else if ( found.IsSkinned )
 		{
 			var skinned = go.AddComponent<SkinnedModelRenderer>();
 			skinned.Model = model;
@@ -295,7 +339,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			renderer.Model = model;
 		}
 
-		if ( value( "skin" ) is { Length: > 0 } skin )
+		if ( renderer is not null && skin is { Length: > 0 } )
 		{
 			var group = DeclName.Normalize( skin );
 			renderer.MaterialGroup = group.StartsWith( "skins/" ) ? group["skins/".Length..] : group;
