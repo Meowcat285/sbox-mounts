@@ -16,6 +16,9 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 
 	readonly Dictionary<(Material Material, bool Shadows), List<Placed>> batches = [];
 
+	/// <summary>What's drawn after everything else, by material: see <see cref="BuildPostProcess"/>.</summary>
+	readonly Dictionary<string, List<Placed>> postProcess = [];
+
 	/// <summary>Parts of models that are placed more than once, by the model and material.</summary>
 	readonly Dictionary<(object Source, string Material), Part> parts = [];
 
@@ -46,16 +49,24 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 
 		foreach ( var group in surfaces.GroupBy( x => x.Material ) )
 		{
+			if ( IsPostProcess( group.Key ) )
+			{
+				if ( PartOf( source, group ) is { } drawn )
+				{
+					if ( !postProcess.TryGetValue( group.Key, out var placedLast ) )
+						postProcess[group.Key] = placedLast = [];
+					placedLast.Add( new Placed( drawn, transform ) );
+				}
+				continue;
+			}
+
 			if ( !CanBatch( group.Key ) )
 			{
 				rest.AddRange( group );
 				continue;
 			}
 
-			var key = (source, group.Key);
-			if ( !parts.TryGetValue( key, out var part ) )
-				parts[key] = part = Build( group.ToArray(), Decls.FindMaterial( group.Key ) );
-			if ( part is null )
+			if ( PartOf( source, group ) is not { } part )
 				continue;
 
 			var decl = Decls.FindMaterial( group.Key );
@@ -66,6 +77,34 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		}
 		return rest;
 	}
+
+	/// <summary>
+	/// Splits what moves into what's drawn as usual and what's drawn after everything else, which needs a model of its
+	/// own with bounds that are <see cref="Everywhere"/> (see <see cref="BuildPostProcess"/>).
+	/// </summary>
+	public (List<Surface3D> Others, List<Surface3D> Last) SplitPostProcess( IReadOnlyList<Surface3D> surfaces )
+	{
+		var rest = new List<Surface3D>();
+		var last = new List<Surface3D>();
+		foreach ( var surface in surfaces ?? [] )
+			(IsPostProcess( surface.Material ) ? last : rest).Add( surface );
+		return (rest, last);
+	}
+
+	/// <summary>The part for the surfaces of one material of something, made once for every copy of it.</summary>
+	Part PartOf( object source, IGrouping<string, Surface3D> group )
+	{
+		var key = (source, group.Key);
+		if ( !parts.TryGetValue( key, out var part ) )
+			parts[key] = part = Build( group.ToArray(), Decls.FindMaterial( group.Key ) );
+		return part;
+	}
+
+	/// <summary>
+	/// Whether surfaces of a material are drawn after everything else, as the game draws them. Those that are deformed
+	/// are left where they were, since they're deformed by where they are in their own model.
+	/// </summary>
+	bool IsPostProcess( string name ) => Decls.FindMaterial( name ) is { Deform: DeformKind.None } && mount.IsPostProcess( name );
 
 	/// <summary>The surfaces of one material as one part, or null if there's nothing to them.</summary>
 	static Part Build( Surface3D[] surfaces, MaterialDecl decl )
@@ -106,6 +145,76 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 	}
 
 	static bool IsMirrored( Transform transform ) => transform.Scale.x * transform.Scale.y * transform.Scale.z < 0;
+
+	/// <summary>Bounds that the camera is always in.</summary>
+	public static readonly BBox Everywhere = new( new Vector3( -1e6f ), new Vector3( 1e6f ) );
+
+	/// <summary>
+	/// Makes one model of what's drawn after everything else (heat haze glass), in the world, as an object of its own
+	/// that's made after the rest of the map. The game copies the screen once, after everything else is drawn, for what
+	/// draws with it. The engine copies it for the first object in its translucent layer that reads it, and sorts that
+	/// layer by how far the camera is from each object's bounds, farthest first, then by its place in the world's list,
+	/// which is the order they were made in until something's removed (the last one is moved into its place).
+	/// So what reads it is one object, and its bounds are everywhere so that the camera is always in them and it's last.
+	/// Otherwise decals and other glass that are drawn after the copy, behind glass that's drawn after them, are lost.
+	/// What moves (breakable glass, doors) has bounds like that too, so that whatever reads the screen is drawn last.
+	/// </summary>
+	public void BuildPostProcess()
+	{
+		if ( postProcess.Count == 0 )
+			return;
+
+		var builder = Model.Builder.WithName( $"{prefix}/postprocess" );
+		var materials = new List<Material>();
+		bool shadows = false;
+		// In the order that the game sorts them in, though that's the same for all of those that it copies the screen for.
+		foreach ( var (name, placed) in postProcess.OrderBy( x => mount.SortOf( x.Key ) ) )
+		{
+			var vertices = new List<MeshBuilder.Vertex>();
+			var indices = new List<int>();
+			foreach ( var (part, transform) in placed )
+			{
+				int start = vertices.Count;
+				bool mirrored = IsMirrored( transform );
+				vertices.AddRange( part.Vertices.Select( x => ToWorld( x, transform, mirrored ) ) );
+				for ( int i = 0; i < part.Indices.Length; i += 3 )
+				{
+					indices.Add( start + part.Indices[i] );
+					indices.Add( start + part.Indices[mirrored ? i + 2 : i + 1] );
+					indices.Add( start + part.Indices[mirrored ? i + 1 : i + 2] );
+				}
+			}
+
+			var material = mount.FindMaterial( name );
+			// The engine takes the object's bounds from its meshes' (not the model's view bounds).
+			var mesh = new Mesh( material ) { Bounds = Everywhere };
+			mesh.CreateVertexBuffer( vertices.Count, vertices );
+			mesh.CreateIndexBuffer( indices.Count, indices );
+			builder.AddMesh( mesh );
+			materials.Add( material );
+			shadows |= Decls.FindMaterial( name ).CastsShadows;
+		}
+
+		var model = builder.Create();
+		Dependencies.Keep( model, materials );
+		kept.Add( model );
+
+		var go = new GameObject( false, "post process" ) { IsStatic = true };
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = model;
+		renderer.RenderType = shadows ? ModelRenderer.ShadowRenderType.On : ModelRenderer.ShadowRenderType.Off;
+		go.Enabled = true;
+	}
+
+	/// <summary>A vertex of a part, where it is in the world.</summary>
+	static MeshBuilder.Vertex ToWorld( MeshBuilder.Vertex vertex, Transform transform, bool mirrored )
+	{
+		var tangent = (transform.Rotation * ((Vector3)vertex.Tangent * transform.Scale)).Normal;
+		vertex.Position = transform.PointToWorld( vertex.Position );
+		vertex.Normal = (transform.Rotation * (vertex.Normal / transform.Scale)).Normal;
+		vertex.Tangent = new Vector4( tangent, mirrored ? -vertex.Tangent.w : vertex.Tangent.w );
+		return vertex;
+	}
 
 	void BuildAggregate( GameObject parent, string name, Material material, bool shadows, ReadOnlySpan<Placed> placed )
 	{
