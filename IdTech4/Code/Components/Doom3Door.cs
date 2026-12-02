@@ -65,15 +65,17 @@ public sealed class Doom3Door : Component, IDoom3Activatable
 		if ( started )
 			return;
 		started = true;
-		placed = closed = WorldPosition;
-		move = Move;
+		placed = WorldPosition;
+		// It moves in what it's bound to, if anything (its parent), so that it's carried along with that.
+		closed = LocalPosition;
+		move = GameObject.Parent is { } parent ? parent.WorldRotation.Inverse * Move : Move;
 		wait = Wait;
 		if ( StartOpen )
 		{
 			// Where it's placed is where it opens to.
 			closed += move;
 			move = -move;
-			WorldPosition = closed;
+			LocalPosition = closed;
 		}
 
 		if ( IsTeamMaster && !NoTouch && !ShootToOpen )
@@ -219,10 +221,10 @@ public sealed class Doom3Door : Component, IDoom3Activatable
 					state = State.Closed;
 				break;
 		}
-		WorldPosition = closed + move * fraction;
+		LocalPosition = closed + move * fraction;
 	}
 
-	/// <summary>Whether a player is in the way of it closing.</summary>
+	/// <summary>Whether a player is in the way of it closing. What's bound to it isn't checked.</summary>
 	bool IsBlocked()
 	{
 		var box = Bounds.Translate( WorldPosition - placed ).Grow( 1 );

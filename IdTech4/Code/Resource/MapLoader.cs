@@ -61,12 +61,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>The game multiplies every light by this (<c>r_lightScale</c>, 2 by default in <c>Doom3.exe</c>).</summary>
 	const float LightScale = 2;
 
-	// What lights' records are: their four planes, then their images, whether they're ambient, and a mark that it's one.
-	// Keep in step with the mount's surface shader.
-	const int RecordTexels = 5;
-	const float RecordMark = 1234.5f;
-	const int RecordTag = 5;
-
 	static Texture noFalloff, black;
 	int lightCount;
 
@@ -74,9 +68,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	MapBatches batches;
 
+	/// <summary>The names of the map's entities, so that what's bound to one can be told before it's made.</summary>
+	HashSet<string> entityNames;
+
+	/// <summary>What's made of each entity, by its name, to bind to.</summary>
+	readonly Dictionary<string, GameObject> entityObjects = new( StringComparer.Ordinal );
+
 	public void Build()
 	{
 		batches = new MapBatches( mount, prefix, kept );
+		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
 		AddSky( world );
@@ -95,7 +96,40 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 		}
 
+		Bind();
 		batches.Build( world );
+	}
+
+	/// <summary>
+	/// The entity that an entity is bound to, which it moves and turns with, or null. From <c>gamex86.dll</c>
+	/// (0x100228d0, run by a spawn event once the entities are there): <c>bind</c> names it, <c>worldspawn</c> being the
+	/// world, which nothing moves; <c>bindOrientated</c> defaults to 1 (turns with it), and no map sets it.
+	/// </summary>
+	string MasterOf( MapEntity entity ) =>
+		entity.Get( "bind" ) is { Length: > 0 } master && entityNames.Contains( master ) && master != entity.Name ? master : null;
+
+	/// <summary>
+	/// Make what's bound a child of what it's bound to, where it is now. <c>bindToJoint</c> and <c>bindToBody</c> are
+	/// taken as the whole entity: the mount's characters stand idle and its bodies don't carry what's bound to them.
+	/// </summary>
+	void Bind()
+	{
+		foreach ( var entity in map.Entities )
+		{
+			if ( entity.Name is not { } name || !entityObjects.TryGetValue( name, out var go ) || MasterOf( entity ) is not { } master
+				|| !entityObjects.TryGetValue( master, out var parent ) )
+				continue;
+			// Not into what's bound to it.
+			bool loops = false;
+			for ( var at = parent; at is not null && at is not Scene; at = at.Parent )
+				loops |= at == go;
+			if ( loops )
+			{
+				Log.Warning( $"{prefix}: {entity} is bound to {master}, which is bound to it" );
+				continue;
+			}
+			go.SetParent( parent, true );
+		}
 	}
 
 	/// <summary>
@@ -217,12 +251,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			return;
 		}
 
+		GameObject light = null;
 		if ( className.Equals( "light", StringComparison.OrdinalIgnoreCase ) )
-			AddLight( entity );
+			light = AddLight( entity );
 
 		// Those that are hidden until something shows them.
 		if ( entity.Bool( "hide" ) )
+		{
+			Remember( light );
 			return;
+		}
 
 		var spawnClass = Value( "spawnclass" ) ?? "";
 		var model = Value( "model" );
@@ -239,18 +277,35 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				go = AddModelEntity( entity, model, Value );
 			}
 		}
-		AddBehavior( entity, spawnClass, go, key, Value );
+		go = AddBehavior( entity, spawnClass, go, key, Value ) ?? go;
+
+		// A light with a model is one entity in the game.
+		if ( light is not null && go is not null )
+			light.SetParent( go, true );
+		Remember( go ?? light );
+
+		void Remember( GameObject made )
+		{
+			if ( made is not null && !string.IsNullOrEmpty( entity.Name ) )
+				entityObjects[entity.Name] = made;
+		}
 	}
 
 	/// <summary>Those that move, whose colliders follow them.</summary>
 	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater";
 
+	/// <summary>Whether an entity is never moved: of a class that isn't, and not bound to anything, which might be.</summary>
+	bool IsStatic( MapEntity entity ) => staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null;
+
+	/// <summary>Whether an entity's collider follows it when it's moved.</summary>
+	bool CollidesMoving( MapEntity entity, string spawnClass ) => Moves( spawnClass ) || MasterOf( entity ) is not null;
+
 	/// <summary>
 	/// What an entity does: doors, triggers and what's activated by them. Others stay as they're placed.
 	/// <paramref name="go"/> is what's made of its model, or null; <paramref name="brushModel"/> names its brush
-	/// model, if it has one.
+	/// model, if it has one. Gives what it's on, which may have been made for it.
 	/// </summary>
-	void AddBehavior( MapEntity entity, string spawnClass, GameObject go, string brushModel, Func<string, string> value )
+	GameObject AddBehavior( MapEntity entity, string spawnClass, GameObject go, string brushModel, Func<string, string> value )
 	{
 		Component behavior;
 		switch ( spawnClass )
@@ -274,16 +329,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				counter.Delay = Number( value( "delay" ), 0 );
 				break;
 			default:
-				return;
+				return go;
 		}
 		if ( behavior is null )
-			return;
+			return go;
 
 		var info = go.AddComponent<Doom3Entity>();
 		info.EntityName = entity.Name;
 		// The game's targets are the keys that start with "target".
 		info.Targets = entity.Values.Where( x => x.Key.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) && x.Key[6..].All( char.IsAsciiDigit ) )
 			.Select( x => x.Value ).Where( x => !string.IsNullOrWhiteSpace( x ) ).ToList();
+		return go;
 	}
 
 	static float Number( string text, float fallback ) => text is not null && Lexer.TryParse( text.Trim(), out float value ) ? value : fallback;
@@ -398,7 +454,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	GameObject AddBrushEntity( MapEntity entity, string key, string spawnClass )
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
-		bool isStatic = staticClasses.Contains( entity.ClassName );
+		bool isStatic = IsStatic( entity );
 		var surfaces = proc.Models.GetValueOrDefault( key );
 		// Every copy batches the same surfaces, so the rest is the same model.
 		if ( isStatic )
@@ -417,7 +473,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		{
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = model;
-			collider.Static = !Moves( spawnClass );
+			collider.Static = !CollidesMoving( entity, spawnClass );
 		}
 		return go;
 	}
@@ -464,7 +520,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var spawnClass = value( "spawnclass" ) ?? "";
 		bool isPhysics = physicsClasses.Contains( spawnClass );
-		bool isStatic = !isPhysics && staticClasses.Contains( entity.ClassName );
+		bool isStatic = !isPhysics && IsStatic( entity );
 		var go = Place( entity, isStatic );
 		go.WorldPosition += go.WorldRotation * found.Offset;
 
@@ -510,11 +566,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( isPhysics )
 			go.AddComponent<Rigidbody>().StartAsleep = true;
 		else
-			collider.Static = !Moves( spawnClass );
+			collider.Static = !CollidesMoving( entity, spawnClass );
 		return go;
 	}
 
-	void AddLight( MapEntity entity )
+	/// <summary>A light, or null for those that aren't lights in the engine.</summary>
+	GameObject AddLight( MapEntity entity )
 	{
 		var rotation = entity.Rotation;
 		var target = entity.Vector( "light_target" );
@@ -524,7 +581,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var kind = material?.LightKind ?? LightKind.Normal;
 		// Those that fog or darken what's in them aren't lights in the engine.
 		if ( kind is LightKind.Fog or LightKind.Blend )
-			return;
+			return null;
 
 		// The game lights from the origin: the center is only where shadows are cast from.
 		var go = new GameObject( true, entity.ToString() );
@@ -579,7 +636,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		light.LightColor = new Color( Linear( color.x ), Linear( color.y ), Linear( color.z ) );
 		// Ambient lights cast none in the game, as fog and blend lights don't.
 		light.Shadows = kind == LightKind.Normal && !entity.Bool( "noshadows" );
-		if ( AddRecord( material, isProjected, kind, planes.ToWorld( rotation, entity.Origin ) ) is { } record )
+		var (image, falloff) = RecordImages( material, isProjected );
+		if ( MasterOf( entity ) is not null )
+		{
+			// What it's bound to may move it, so its record follows it.
+			var record = go.AddComponent<Doom3LightRecord>();
+			(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
+			record.Image = image?.Index ?? -1;
+			record.FalloffImage = falloff?.Index ?? -1;
+			record.Ambient = kind == LightKind.Ambient;
+			record.Turn = go.WorldRotation.Inverse * rotation;
+		}
+		else if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, entity.Origin ) ) is { } record )
 			light.FogStrength = record;
 
 		var contribution = Light.LightContribution.Diffuse | Light.LightContribution.Specular;
@@ -589,36 +657,34 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			contribution &= ~Light.LightContribution.Diffuse;
 		light.Contribution = contribution;
 		light.Enabled = !entity.Bool( "start_off" );
+		return go;
 	}
 
 	/// <summary>A light's color as the engine takes it, which the game doubles by default (<c>r_lightScale 2</c>).</summary>
 	static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );
 
-	/// <summary>
-	/// Makes a light's record for the mount's shader, and gives what the light's fog strength is set to so that the
-	/// shader finds it: one and a little more, which is as strong as fog is by default.
-	/// </summary>
-	float? AddRecord( MaterialDecl material, bool isProjected, LightKind kind, LightPlanes planes )
+	/// <summary>A light's projected and falloff images, kept for as long as the map is.</summary>
+	(Texture Image, Texture Falloff) RecordImages( MaterialDecl material, bool isProjected )
 	{
 		var image = LightImage( material?.Stages.FirstOrDefault( x => x.Image is not null )?.Image );
 		// What has none falls off as the default light of its kind does.
 		var falloffProgram = material?.FalloffImage
 			?? Decls.FindMaterial( isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" )?.FalloffImage;
-		var falloff = LightImage( falloffProgram );
+		return (image, LightImage( falloffProgram ));
+	}
 
-		float[] data =
-		[
-			planes.S.x, planes.S.y, planes.S.z, planes.S.w,
-			planes.T.x, planes.T.y, planes.T.z, planes.T.w,
-			planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w,
-			planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
-			image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient ? 1 : 0, RecordMark,
-		];
-		var record = Texture.Create( RecordTexels, 1, ImageFormat.RGBA32323232F ).WithName( $"{prefix}/light{lightCount++}" ).WithData( data ).Finish();
-		if ( record is null || record.Index <= 0 || record.Index >= 1 << 17 )
+	/// <summary>
+	/// Makes the record for the mount's shader of a light that stays put, and gives what the light's fog strength is
+	/// set to so that the shader finds it.
+	/// </summary>
+	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes )
+	{
+		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient );
+		var record = Texture.Create( Doom3LightRecord.Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{prefix}/light{lightCount++}" ).WithData( data ).Finish();
+		if ( Doom3LightRecord.StrengthFor( record ) is not { } strength )
 			return null;
 		kept.Add( record );
-		return 1 + ((record.Index << 3) | RecordTag) / (float)(1 << 20);
+		return strength;
 	}
 
 	/// <summary>The texture of a light's image, kept for as long as the map is, or null to light as if it were white.</summary>

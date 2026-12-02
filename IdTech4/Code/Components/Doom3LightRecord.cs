@@ -1,0 +1,82 @@
+using IdTech4.Formats;
+
+namespace IdTech4;
+
+/// <summary>
+/// The record that the mount's surface shader lights by, for a light that moves (one that's bound to a door or
+/// another entity that moves). The record holds the light's planes in the world, so it's made again here whenever
+/// the light has moved, and the light's fog strength points the shader at it. Lights that stay put get theirs when
+/// the map is built.
+/// </summary>
+/// <remarks>
+/// The record's texture is made at run time rather than kept in the scene, which only keeps what can be found again
+/// by name. The image indices are bindless, so they hold for the session that built the map, as every light's do.
+/// </remarks>
+[Title( "Doom 3 Light Record" ), Category( "Doom 3" ), Icon( "lightbulb" )]
+public sealed class Doom3LightRecord : Component
+{
+	// What a record is: its four planes, then its images, whether it's ambient, and a mark that it's one. Keep in step
+	// with the mount's surface shader.
+	public const int Texels = 5;
+	public const float Mark = 1234.5f;
+	const int Tag = 5;
+
+	/// <summary>The light's planes about its entity's origin, before they're turned and moved into the world.</summary>
+	[Property] public Vector4 S { get; set; }
+	[Property] public Vector4 T { get; set; }
+	[Property] public Vector4 Q { get; set; }
+	[Property] public Vector4 Falloff { get; set; }
+
+	/// <summary>Bindless indices of the light's projected and falloff images, or -1 for white.</summary>
+	[Property] public int Image { get; set; } = -1;
+	[Property] public int FalloffImage { get; set; } = -1;
+	[Property] public bool Ambient { get; set; }
+
+	/// <summary>How the entity is turned from this object (projected lights point the object at their target).</summary>
+	[Property] public Rotation Turn { get; set; } = Rotation.Identity;
+
+	Texture record;
+	Transform written;
+
+	/// <summary>A record's data, for planes that are in the world.</summary>
+	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient ) =>
+	[
+		planes.S.x, planes.S.y, planes.S.z, planes.S.w,
+		planes.T.x, planes.T.y, planes.T.z, planes.T.w,
+		planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w,
+		planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
+		image, falloff, ambient ? 1 : 0, Mark,
+	];
+
+	/// <summary>
+	/// What a light's fog strength is set to so that the shader finds a record: one and a little more, which is as
+	/// strong as fog is by default. Null if the record's index doesn't fit.
+	/// </summary>
+	public static float? StrengthFor( Texture record ) =>
+		record is null || record.Index <= 0 || record.Index >= 1 << 17 ? null : 1 + ((record.Index << 3) | Tag) / (float)(1 << 20);
+
+	LightPlanes World => new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldPosition );
+
+	protected override void OnEnabled()
+	{
+		record ??= Texture.Create( Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
+			.WithData( Data( World, Image, FalloffImage, Ambient ) ).Finish();
+		written = WorldTransform;
+		if ( Components.Get<Light>() is { } light && StrengthFor( record ) is { } strength )
+			light.FogStrength = strength;
+	}
+
+	protected override void OnDestroy()
+	{
+		record?.Dispose();
+		record = null;
+	}
+
+	protected override void OnPreRender()
+	{
+		if ( record is null || WorldTransform == written )
+			return;
+		written = WorldTransform;
+		record.Update<float>( Data( World, Image, FalloffImage, Ambient ) );
+	}
+}

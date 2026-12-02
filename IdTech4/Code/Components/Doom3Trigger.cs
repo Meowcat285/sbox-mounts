@@ -153,7 +153,8 @@ public sealed class Doom3Rotating : Component, IDoom3Activatable
 		if ( started )
 			return;
 		started = true;
-		placed = WorldRotation.Angles();
+		// In what it's bound to, if anything, so that it's carried along with that.
+		placed = LocalRotation.Angles();
 		on = StartOn;
 	}
 
@@ -168,6 +169,6 @@ public sealed class Doom3Rotating : Component, IDoom3Activatable
 		if ( !on )
 			return;
 		turned += Time.Delta;
-		WorldRotation = Rotation.From( placed + Speed * turned );
+		LocalRotation = Rotation.From( placed + Speed * turned );
 	}
 }
