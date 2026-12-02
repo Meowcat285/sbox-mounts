@@ -225,6 +225,14 @@ public abstract class IdTech4Mount : BaseGameMount
 		FindMaterial( name ) is { } material && material.GetFeature( "F_BLEND" ) != 0 && SortOf( name ) >= MaterialDecl.PostProcessSort;
 
 	/// <summary>
+	/// Whether a map draws surfaces of a material after everything else, apart from the model that they're in. Sprites
+	/// and tubes (heat haze is often a sprite) keep their deforms wherever they're moved to, since their vertices hold
+	/// the way to their middles; other deforms are left where they were, by where they are in their own model.
+	/// </summary>
+	internal bool IsDrawnLast( string name ) =>
+		Decls.FindMaterial( name ) is { Deform: DeformKind.None or DeformKind.Sprite or DeformKind.Tube } && IsPostProcess( name );
+
+	/// <summary>
 	/// The material for a declaration, which is shared by everything that uses it. Loading by path doesn't come back
 	/// to the mount for materials, so they're all made here.
 	/// </summary>
