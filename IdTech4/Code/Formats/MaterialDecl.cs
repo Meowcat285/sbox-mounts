@@ -121,6 +121,42 @@ public sealed class MaterialDecl
 	/// <summary>Whether there's nothing to be seen of it.</summary>
 	public bool IsInvisible => Stages.Count == 0;
 
+	/// <summary>Whether any of its stages draws with what's already on the screen, whether as its image or a program's.</summary>
+	public bool ReadsScreen => Stages.Any( x => x.Image?.Name == CurrentRender || x.FragmentMaps.Values.Any( y => y.Name == CurrentRender ) );
+
+	const string CurrentRender = "_currentrender";
+
+	/// <summary>Where <see cref="SortOrder"/> puts what's drawn after everything else, with a copy of the screen.</summary>
+	public const float PostProcessSort = 100;
+
+	/// <summary>
+	/// Where it's drawn among other materials, lowest first. From <c>Doom3.exe</c>: the <c>sort</c> keyword's names are
+	/// subview -3, opaque 0, portalSky 1, decal 2, far 3, medium 4, close 5, almostNearest 6, nearest 7 and postProcess
+	/// 100, or else a number (0x486400). Without it, it's decal if it has a polygon offset, medium if it's translucent
+	/// and opaque otherwise; then anything that draws with <c>_currentRender</c> is postProcess, and translucent, unless
+	/// it's portalSky (0x48b17c). The screen is copied for the first surface that's postProcess (0x4bd2c5).
+	/// </summary>
+	/// <param name="isTranslucent">Whether it's drawn over what's behind it.</param>
+	public float SortOrder( bool isTranslucent )
+	{
+		float sort = Sort switch
+		{
+			null => HasPolygonOffset ? 2 : isTranslucent ? 4 : 0,
+			"subview" => -3,
+			"opaque" => 0,
+			"portalsky" => 1,
+			"decal" => 2,
+			"far" => 3,
+			"medium" => 4,
+			"close" => 5,
+			"almostnearest" => 6,
+			"nearest" => 7,
+			"postprocess" => PostProcessSort,
+			_ => Lexer.TryParse( Sort, out float value ) ? value : 0
+		};
+		return ReadsScreen && sort != 1 ? PostProcessSort : sort;
+	}
+
 	MaterialDecl( string name ) => Name = name;
 
 	/// <summary>What images that no material was declared for are drawn with.</summary>
