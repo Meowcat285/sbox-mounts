@@ -8,7 +8,8 @@ namespace IdTech4;
 /// </summary>
 /// <param name="hasTraces">Whether traces hit what's seen, which they needn't for what collides with something else.</param>
 /// <param name="bounds">The bounds of every mesh, if not where its surface is: the engine culls and sorts by them.</param>
-sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTraces = true, BBox? bounds = null )
+/// <param name="hasGroupsWithoutLast">Whether it has material groups without what's drawn last: see <see cref="GroupWithoutLast"/>.</param>
+sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTraces = true, BBox? bounds = null, bool hasGroupsWithoutLast = true )
 {
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Vertex
@@ -57,18 +58,34 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 		}
 
 		used.AddRange( defaults.Select( x => x.Material ) );
-		if ( skins.Count == 0 || defaults.Count == 0 )
+		bool hasLast = hasGroupsWithoutLast && defaults.Any( x => mount.IsDrawnLast( x.Name ) );
+		if ( (skins.Count == 0 && !hasLast) || defaults.Count == 0 )
 			return;
 
 		var distinct = defaults.DistinctBy( x => x.Material ).ToArray();
-		builder.AddMaterialGroup( "default" ).AddMaterials( distinct.Select( x => x.Material ).ToArray() );
+		AddGroup( "default", distinct.Select( x => (x.Name, x.Material) ).ToArray() );
 		foreach ( var skin in skins )
 		{
-			var replaced = distinct.Select( x => ModelSkins.Map( skin, x.Name ) is var mapped && mapped == x.Name ? x.Material : mount.FindMaterial( mapped ) ?? mount.Invisible ).ToArray();
-			used.AddRange( replaced );
-			builder.AddMaterialGroup( skin.Name.StartsWith( "skins/" ) ? skin.Name["skins/".Length..] : skin.Name ).AddMaterials( replaced );
+			var replaced = distinct.Select( x => ModelSkins.Map( skin, x.Name ) is var mapped && mapped == x.Name ? (x.Name, x.Material) : (mapped, mount.FindMaterial( mapped ) ?? mount.Invisible) ).ToArray();
+			used.AddRange( replaced.Select( x => x.Item2 ) );
+			AddGroup( skin.Name.StartsWith( "skins/" ) ? skin.Name["skins/".Length..] : skin.Name, replaced );
+		}
+
+		// Each group again without what's drawn last, which the map draws apart from the rest (see GroupWithoutLast).
+		void AddGroup( string name, (string Name, Material Material)[] materials )
+		{
+			builder.AddMaterialGroup( name ).AddMaterials( materials.Select( x => x.Material ).ToArray() );
+			if ( hasLast )
+				builder.AddMaterialGroup( GroupWithoutLast( name ) ).AddMaterials( materials.Select( x => mount.IsDrawnLast( x.Name ) ? mount.Invisible : x.Material ).ToArray() );
 		}
 	}
+
+	/// <summary>
+	/// The material group that's like another but leaves out what's drawn after everything else (heat haze glass). A
+	/// map draws those surfaces of what moves on their own, so that they're drawn last (see MapBatches.BuildPostProcess).
+	/// Models only have these groups if they have such surfaces.
+	/// </summary>
+	public static string GroupWithoutLast( string group ) => group is null or "" or "default" ? "nopostprocess" : $"{group}_nopostprocess";
 
 	void AddSurface( Surface3D surface, MaterialDecl decl, Material material )
 	{
