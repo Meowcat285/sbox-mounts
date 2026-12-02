@@ -12,22 +12,12 @@ sealed class TextureLoader( string path ) : WeakLoader<Texture>
 }
 
 /// <summary>
-/// Loads the sky that's on the faces of a cube.
+/// Loads the sky that's on the faces of a cube. Maps make it before it's loaded by its path, and the engine only finds
+/// it by that path once a loader has given it, so this gives it rather than something that stands in for it.
 /// </summary>
-/// <param name="cube">What the paths of the faces start with.</param>
-sealed class SkyLoader( string cube ) : WeakLoader<Material>
+sealed class SkyLoader( MaterialDecl decl ) : ResourceLoader<IdTech4Mount>
 {
-	protected override Material Create()
-	{
-		var texture = Host.FindCube( cube, true );
-		if ( texture is null )
-			return null;
-
-		var material = Material.Create( Path, "sky" );
-		material.Set( "SkyTexture", texture );
-		Dependencies.Keep( material, [texture] );
-		return material;
-	}
+	protected override object Load() => Host.BuildSky( decl );
 }
 
 static class TextureBuilder

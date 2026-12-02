@@ -362,9 +362,11 @@ PS
 		return shine * shine;
 	}
 
-	void AddLight( inout Lit lit, float3 normal, float3 view, float3 direction, float3 color, bool diffuse, bool specular )
+	// The game lights a surface by how much it faces a light, and how it faces it for highlights. Ambient lights it by
+	// how much it faces another way, which is the same for any light.
+	void AddLight( inout Lit lit, float3 normal, float3 view, float3 direction, float3 facing, float3 color, bool diffuse, bool specular )
 	{
-		color *= saturate( dot( normal, direction ) );
+		color *= saturate( dot( normal, facing ) );
 		if ( diffuse )
 			lit.Diffuse += color;
 		if ( specular )
@@ -382,8 +384,45 @@ PS
 		return attenuation * saturate( (1 - distance) * 4 );
 	}
 
-	// What reaches a surface. Everything's added up in gamma space, as the game does.
-	Lit Receive( Material m, float3 view )
+	// A light's record, which the mount makes for each of the game's lights and finds by its fog strength: one, and a
+	// little more that's the record's texture with a tag. Keep in step with the mount's map loader.
+	static const int RecordTag = 5;
+	static const float RecordMark = 1234.5;
+
+	// How much of a light of the game's gets to a point, by its images, and whether it's an ambient light. False if
+	// the light isn't one of the game's.
+	bool GameLight( BinnedLight data, float3 position, out float3 amount, out bool isAmbient )
+	{
+		amount = 0;
+		isAmbient = false;
+		float code = ( data.FogIntensity - 1 ) * 1048576;
+		if ( code < 1 || code >= 1048576 || frac( code ) != 0 )
+			return false;
+		uint bits = (uint)code;
+		if ( ( bits & 7 ) != RecordTag )
+			return false;
+		Texture2D record = Bindless::GetTexture2D( (int)( bits >> 3 ) );
+		float4 info = record.Load( int3( 4, 0, 0 ) );
+		if ( info.w != RecordMark )
+			return false;
+
+		isAmbient = info.z > 0.5;
+		float4 p = float4( position, 1 );
+		float q = dot( record.Load( int3( 2, 0, 0 ) ), p );
+		float2 st = float2( dot( record.Load( int3( 0, 0, 0 ) ), p ), dot( record.Load( int3( 1, 0, 0 ) ), p ) ) / q;
+		float falloff = dot( record.Load( int3( 3, 0, 0 ) ), p );
+		if ( q <= 0 || any( st < 0 ) || any( st > 1 ) || falloff < 0 || falloff > 1 )
+			return true;
+
+		amount = info.x >= 0 ? Bindless::GetTexture2D( (int)info.x ).SampleLevel( g_sClamp, st, 0 ).rgb : 1;
+		if ( info.y >= 0 )
+			amount *= Bindless::GetTexture2D( (int)info.y ).SampleLevel( g_sClamp, float2( falloff, 0.5 ), 0 ).rgb;
+		return true;
+	}
+
+	// What reaches a surface. Everything's added up in gamma space, as the game does. Ambient lights light it by how
+	// much it faces the given way.
+	Lit Receive( Material m, float3 view, float3 ambient )
 	{
 		Lit lit = (Lit)0;
 		float3 receiver = normalize( m.GeometricNormal );
@@ -392,15 +431,20 @@ PS
 		for ( uint index = 0; index < count; index++ )
 		{
 			Light light = Light::From( m.WorldPosition, m.ScreenPosition, index, m.LightmapUV, receiver );
-			if ( light.Attenuation * light.Visibility > 0 )
-				AddLight( lit, m.Normal, view, light.Direction, ToGamma( light.Color ) * Attenuation( m.WorldPosition, light ) * light.Visibility, light.LightData.IsDiffuseEnabled(), light.LightData.IsSpecularEnabled() );
+			float3 amount;
+			bool isAmbient;
+			bool isGame = GameLight( light.LightData, m.WorldPosition, amount, isAmbient );
+			if ( !isGame )
+				amount = light.Attenuation > 0 ? Attenuation( m.WorldPosition, light ) : 0;
+			if ( any( amount > 0 ) && light.Visibility > 0 )
+				AddLight( lit, m.Normal, view, light.Direction, isAmbient ? ambient : light.Direction, ToGamma( light.Color ) * amount * light.Visibility, light.LightData.IsDiffuseEnabled(), light.LightData.IsSpecularEnabled() );
 		}
 
 		// A sun that isn't baked isn't in that list.
 		if ( g_DirectionalLightEnabled && !LightmappedLight::UsesLightmaps() && !ProbeLight::UsesProbes() )
 		{
 			float visibility = g_DirectionalLightCascadeCount > 0 ? DirectionalLightShadow::GetVisibility( m.WorldPosition, receiver, m.ScreenPosition ) : 1;
-			AddLight( lit, m.Normal, view, -g_DirectionalLightDirection.xyz, ToGamma( g_DirectionalLightColor.rgb ) * visibility, true, true );
+			AddLight( lit, m.Normal, view, -g_DirectionalLightDirection.xyz, -g_DirectionalLightDirection.xyz, ToGamma( g_DirectionalLightColor.rgb ) * visibility, true, true );
 		}
 
 		float occlusion = m.AmbientOcclusion;
@@ -549,13 +593,17 @@ PS
 				if ( !DepthNormals::WantsDepthNormals() )
 					Decals::Apply( m.WorldPosition, m );
 			#endif
-			lit = Receive( m, view );
+			// The game's ambient lights take the way to the light from a cube that's the same all around: (0.5,
+			// 0.115, 0.8925) in bytes, along the surface's tangents and normal (in Doom3.exe).
+			static const float3 AmbientFacing = float3( 127, 29, 227 ) / 255 * 2 - 1;
+			float3 ambient = i.vTangentUWs * AmbientFacing.x + i.vTangentVWs * AmbientFacing.y + i.vNormalWs * side * AmbientFacing.z;
+			lit = Receive( m, view, ambient );
 			float3 highlights = SampleRepeated( g_tSpecular0, i.vSpecular0, g_vLit.y ).rgb * i.vSpecularColor0.rgb;
 			drawn.Color += ToGamma( m.Albedo ) * lit.Diffuse + highlights * 2 * lit.Specular;
 
 			#if S_TWO_LAYERS
 				m.Normal = normalize( i.vTangentUWs * bump1.x + i.vTangentVWs * bump1.y + i.vNormalWs * bump1.z * side );
-				Lit lit1 = Receive( m, view );
+				Lit lit1 = Receive( m, view, ambient );
 				float3 diffuse1 = SampleRepeated( g_tDiffuse1, i.vBumpDiffuse1.zw, g_vLit.y ).rgb * i.vDiffuseColor1.rgb;
 				float3 highlights1 = SampleRepeated( g_tSpecular1, i.vSpecular1, g_vLit.y ).rgb * i.vSpecularColor1.rgb;
 				drawn.Color += diffuse1 * lit1.Diffuse + highlights1 * 2 * lit1.Specular;
