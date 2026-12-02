@@ -112,9 +112,23 @@ public abstract class IdTech4Mount : BaseGameMount
 			context.Add( ResourceType.Model, path, new ModelLoader( path, skins, props.Find( path ) ) { Flags = ResourceFlags.NeverRagdoll } );
 
 		var skeletons = Decls.Models.Values.Select( x => (Decl: x, Decls.Resolve( x ).Mesh) ).Where( x => x.Mesh is not null ).ToLookup( x => x.Mesh, x => x.Decl );
+		var actors = ActorModels();
 		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".md5mesh" ) ) )
-			context.Add( ResourceType.Model, path, new SkinnedModelLoader( path, skins, skeletons[path].ToArray() ) );
+		{
+			var decls = skeletons[path].ToArray();
+			context.Add( ResourceType.Model, path, new SkinnedModelLoader( path, skins, decls, decls.Any( x => actors.Contains( x.Name ) ) ) );
+		}
 	}
+
+	/// <summary>Those of the game's classes that are flesh wherever their materials don't say (in gamex86.dll).</summary>
+	static readonly HashSet<string> actorClasses = new( StringComparer.OrdinalIgnoreCase ) { "idActor", "idPlayer", "idAI", "idAI_Vagary" };
+
+	/// <summary>The names of the models of characters, monsters and players.</summary>
+	HashSet<string> ActorModels() => Decls.Entities.Values
+		.Where( x => actorClasses.Contains( Decls.ValueOf( x, "spawnclass" ) ?? "" ) )
+		.Select( x => Decls.ValueOf( x, "model" )?.ToLowerInvariant() )
+		.Where( x => x is not null )
+		.ToHashSet();
 
 	/// <summary>The game's text in English, by the names that stand in for it.</summary>
 	Dictionary<string, string> ReadStrings()
@@ -237,20 +251,6 @@ public abstract class IdTech4Mount : BaseGameMount
 	internal Material Invisible => invisible.IsValid() ? invisible : invisible = MaterialBuilder.BuildInvisible( $"{Ident}/invisible" );
 
 	internal Texture FlatNormal => flatNormal.IsValid() ? flatNormal : flatNormal = Texture.Create( 1, 1 ).WithName( $"{Ident}/flat" ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish();
-
-	/// <summary>The name of the surface for a material, which the engine has fewer of.</summary>
-	internal static string SurfaceFor( MaterialDecl decl ) => decl?.SurfaceType switch
-	{
-		"metal" or "ricochet" => "metal",
-		"stone" => "concrete",
-		"flesh" => "flesh",
-		"wood" => "wood",
-		"cardboard" => "cardboard",
-		"liquid" => "water",
-		"glass" => "glass",
-		"plastic" => "plastic",
-		_ => "default"
-	};
 
 	protected override void Shutdown()
 	{

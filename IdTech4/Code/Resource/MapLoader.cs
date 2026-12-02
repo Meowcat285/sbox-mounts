@@ -163,7 +163,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	bool AddCollision( ModelBuilder builder, IReadOnlyList<CollisionPolygon> polygons )
 	{
 		bool any = false;
-		foreach ( var group in polygons.Where( x => x.Points.Length >= 3 && IsSolid( x.Material ) ).GroupBy( x => IdTech4Mount.SurfaceFor( Decls.FindMaterial( x.Material ) ) ) )
+		foreach ( var group in polygons.Where( x => x.Points.Length >= 3 && IsSolid( x.Material ) ).GroupBy( x => SurfaceTypes.For( Decls.FindMaterial( x.Material ) ) ) )
 		{
 			var positions = new List<Vector3>();
 			var welded = new Dictionary<Vector3, uint>();

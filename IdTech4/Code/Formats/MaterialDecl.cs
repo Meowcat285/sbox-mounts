@@ -84,9 +84,6 @@ public sealed class MaterialStage
 /// </summary>
 public sealed class MaterialDecl
 {
-	/// <summary>Those that surfaces are made of, for impacts and footsteps.</summary>
-	static readonly HashSet<string> surfaceTypes = ["metal", "stone", "flesh", "wood", "cardboard", "liquid", "glass", "plastic", "ricochet"];
-
 	public string Name { get; }
 	public readonly List<MaterialStage> Stages = [];
 
@@ -186,7 +183,7 @@ public sealed class MaterialDecl
 			case "deform": ParseDeform( lexer, findTable ); break;
 			case "qer_editorimage": EditorImage = lexer.IsSameLine ? lexer.Next().Text : null; lexer.SkipLine(); break;
 			default:
-				if ( surfaceTypes.Contains( keyword ) ) SurfaceType = keyword;
+				if ( SurfaceTypes.Declared.Contains( keyword ) ) SurfaceType = keyword;
 				// Nothing else makes a difference to how it looks.
 				else if ( !token.Is( "{" ) && keyword is "renderbump" or "description" or "decalinfo" or "spectrum" ) lexer.SkipLine();
 				break;
