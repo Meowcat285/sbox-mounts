@@ -220,11 +220,11 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 			var points = solid.SelectMany( x => x.Surface.Positions ).Distinct().ToArray();
 			var largest = surfaces.Select( x => (x.Indices.Length, Decl: Host.Decls.FindMaterial( x.Material )) ).OrderByDescending( x => x.Length ).Select( x => x.Decl ).FirstOrDefault( x => x?.SurfaceType is not null );
 			PhysicsBodyBuilder.HullSimplify? simplify = points.Length > MaxHullPoints ? new PhysicsBodyBuilder.HullSimplify { Method = PhysicsBodyBuilder.SimplifyMethod.IVR } : null;
-			builder.AddBody( prop.Mass, Surface.FindByName( IdTech4Mount.SurfaceFor( largest ) ) ).AddHull( points, simplify: simplify );
+			builder.AddBody( prop.Mass, Surface.FindByName( SurfaceTypes.For( largest ) ) ).AddHull( points, simplify: simplify );
 			return;
 		}
 
-		foreach ( var group in solid.GroupBy( x => IdTech4Mount.SurfaceFor( x.Decl ) ) )
+		foreach ( var group in solid.GroupBy( x => SurfaceTypes.For( x.Decl ) ) )
 		{
 			var body = builder.AddBody( 0, Surface.FindByName( group.Key ) );
 			foreach ( var (surface, _) in group )
