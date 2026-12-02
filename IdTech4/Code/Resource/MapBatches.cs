@@ -100,11 +100,8 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		return part;
 	}
 
-	/// <summary>
-	/// Whether surfaces of a material are drawn after everything else, as the game draws them. Those that are deformed
-	/// are left where they were, since they're deformed by where they are in their own model.
-	/// </summary>
-	bool IsPostProcess( string name ) => Decls.FindMaterial( name ) is { Deform: DeformKind.None } && mount.IsPostProcess( name );
+	/// <summary>Whether surfaces of a material are drawn after everything else, as the game draws them.</summary>
+	bool IsPostProcess( string name ) => mount.IsDrawnLast( name );
 
 	/// <summary>The surfaces of one material as one part, or null if there's nothing to them.</summary>
 	static Part Build( Surface3D[] surfaces, MaterialDecl decl )
@@ -172,11 +169,13 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		{
 			var vertices = new List<MeshBuilder.Vertex>();
 			var indices = new List<int>();
+			bool isDeformed = Decls.FindMaterial( name ).Deform is DeformKind.Sprite or DeformKind.Tube;
 			foreach ( var (part, transform) in placed )
 			{
 				int start = vertices.Count;
-				bool mirrored = IsMirrored( transform );
-				vertices.AddRange( part.Vertices.Select( x => ToWorld( x, transform, mirrored ) ) );
+				// The shader faces sprites and tubes to the camera itself, from their middles: mirrored, only those move.
+				bool mirrored = IsMirrored( transform ) && !isDeformed;
+				vertices.AddRange( part.Vertices.Select( x => ToWorld( x, transform, mirrored, isDeformed ) ) );
 				for ( int i = 0; i < part.Indices.Length; i += 3 )
 				{
 					indices.Add( start + part.Indices[i] );
@@ -207,11 +206,17 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 	}
 
 	/// <summary>A vertex of a part, where it is in the world.</summary>
-	static MeshBuilder.Vertex ToWorld( MeshBuilder.Vertex vertex, Transform transform, bool mirrored )
+	/// <param name="isDeformed">
+	/// Whether it's a sprite's or a tube's, whose tangent is the way to its middle (see MeshBuilder.BuildVertices), so
+	/// it's moved as a distance rather than a direction, and whose normal is the way a tube goes.
+	/// </param>
+	static MeshBuilder.Vertex ToWorld( MeshBuilder.Vertex vertex, Transform transform, bool mirrored, bool isDeformed )
 	{
-		var tangent = (transform.Rotation * ((Vector3)vertex.Tangent * transform.Scale)).Normal;
+		var tangent = transform.Rotation * ((Vector3)vertex.Tangent * transform.Scale);
+		if ( !isDeformed )
+			tangent = tangent.Normal;
 		vertex.Position = transform.PointToWorld( vertex.Position );
-		vertex.Normal = (transform.Rotation * (vertex.Normal / transform.Scale)).Normal;
+		vertex.Normal = (transform.Rotation * (isDeformed ? vertex.Normal * transform.Scale : vertex.Normal / transform.Scale)).Normal;
 		vertex.Tangent = new Vector4( tangent, mirrored ? -vertex.Tangent.w : vertex.Tangent.w );
 		return vertex;
 	}

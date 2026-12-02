@@ -179,7 +179,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	{
 		var builder = Model.Builder.WithName( name );
 		// What's collided with is in the polygons.
-		var meshes = new MeshBuilder( mount, builder, hasTraces: false, bounds );
+		var meshes = new MeshBuilder( mount, builder, hasTraces: false, bounds, hasGroupsWithoutLast: false );
 		if ( surfaces is { Count: > 0 } )
 			meshes.Add( surfaces, _ => [] );
 		bool hasMeshes = meshes.Materials.Any();
@@ -479,15 +479,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var go = Place( entity, isStatic );
 		if ( model?.MeshCount > 0 )
 			go.AddComponent<ModelRenderer>().Model = model;
+		// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
 		if ( lastModel is not null )
-		{
-			// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
-			var child = new GameObject( go, true, "post process" );
-			var renderer = child.AddComponent<ModelRenderer>();
-			renderer.Model = lastModel;
-			if ( !last.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
-				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
-		}
+			AddLastChild( go, lastModel, last, null );
 		if ( model?.Physics is not null )
 		{
 			var collider = go.AddComponent<ModelCollider>();
@@ -527,6 +521,102 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			surfaces = null;
 		}
 		return modelSurfaces[path] = surfaces;
+	}
+
+	readonly Dictionary<string, Md5Mesh> skinnedMeshes = [];
+
+	/// <summary>The mesh of a model with a skeleton, read once for all of its copies, or null if it can't be.</summary>
+	Md5Mesh SkinnedMeshOf( string path )
+	{
+		if ( skinnedMeshes.TryGetValue( path, out var mesh ) )
+			return mesh;
+		try
+		{
+			mesh = new Md5Mesh( mount.Files.ReadText( path ) );
+		}
+		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+		{
+			mesh = null;
+		}
+		return skinnedMeshes[path] = mesh;
+	}
+
+	/// <summary>
+	/// Gives what a model entity draws after everything else (heat haze) models of their own, as children of what's
+	/// made of it, with bounds that are <see cref="MapBatches.Everywhere"/>: the engine copies the screen once, for the
+	/// first thing that reads it, so what reads it has to be drawn last (see <see cref="MapBatches.BuildPostProcess"/>).
+	/// Without this, haze on something far off (the dropships in Mars City 1) took the copy before nearer decals were
+	/// drawn, and glass in front of them lost them, unless the far thing was out of view.
+	/// What's animated is followed bone by bone: every such surface in the game's skinned meshes is moved by one joint.
+	/// Gives whether the model's own renderer has to leave those surfaces out (<see cref="MeshBuilder.GroupWithoutLast"/>).
+	/// </summary>
+	bool AddLast( GameObject go, ModelRenderer renderer, string path, bool isSkinned )
+	{
+		if ( !isSkinned )
+		{
+			var last = SurfacesOf( path )?.Where( x => mount.IsDrawnLast( x.Material ) ).ToList();
+			if ( last is not { Count: > 0 } )
+				return false;
+			var name = $"{path}_postprocess";
+			if ( !brushModels.TryGetValue( name, out var model ) )
+				brushModels[name] = model = BuildModel( $"{prefix}/{name}", last, null, MapBatches.Everywhere );
+			if ( model is null )
+				return false;
+			AddLastChild( go, model, last, null );
+			return true;
+		}
+
+		if ( SkinnedMeshOf( path ) is not { } mesh || renderer is not SkinnedModelRenderer skinned )
+			return false;
+		var surfaces = mesh.Surfaces.Where( x => mount.IsDrawnLast( x.Material ) ).ToList();
+		// A surface that bends with more than one joint would need a skeleton of its own: there are none in the game.
+		int JointOf( Surface3D surface )
+		{
+			var joints = surface.Weights?.SelectMany( x => x.Where( y => y.Weight > 0 ) ).Select( x => x.Joint ).Distinct().Take( 2 ).ToArray();
+			return joints is { Length: 1 } ? joints[0] : -1;
+		}
+		if ( surfaces.Count == 0 || surfaces.Any( x => JointOf( x ) < 0 ) )
+			return false;
+
+		foreach ( var group in surfaces.GroupBy( JointOf ) )
+		{
+			var joint = mesh.Joints[group.Key];
+			var name = $"{path}_{joint.Name}_postprocess";
+			if ( !brushModels.TryGetValue( name, out var model ) )
+			{
+				// Where they are about the joint as it's posed in the mesh, which is in the model's space.
+				var local = group.Select( x => new Surface3D
+				{
+					Material = x.Material,
+					Positions = x.Positions.Select( p => joint.Pose.PointToLocal( p ) ).ToArray(),
+					TexCoords = x.TexCoords,
+					Indices = x.Indices,
+					Colors = x.Colors,
+					Normals = x.Normals?.Select( n => joint.Pose.NormalToLocal( n ) ).ToArray(),
+				} ).ToList();
+				brushModels[name] = model = BuildModel( $"{prefix}/{name}", local, null, MapBatches.Everywhere );
+			}
+			if ( model is null )
+				continue;
+			var child = AddLastChild( go, model, group, go.WorldTransform.ToWorld( joint.Pose ) );
+			var follower = child.AddComponent<Doom3BoneFollower>();
+			follower.Source = skinned;
+			follower.Bone = joint.Name;
+		}
+		return true;
+	}
+
+	/// <summary>An object that draws a model of what's drawn last, under what it's part of.</summary>
+	GameObject AddLastChild( GameObject parent, Model model, IEnumerable<Surface3D> surfaces, Transform? world )
+	{
+		var child = new GameObject( parent, true, "post process" );
+		if ( world is { } transform )
+			child.WorldTransform = transform;
+		var renderer = child.AddComponent<ModelRenderer>();
+		renderer.Model = model;
+		if ( !surfaces.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
+			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		return child;
 	}
 
 	GameObject AddModelEntity( MapEntity entity, string name, Func<string, string> value )
@@ -575,6 +665,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var group = DeclName.Normalize( skin );
 			renderer.MaterialGroup = group.StartsWith( "skins/" ) ? group["skins/".Length..] : group;
 		}
+		if ( renderer is not null && AddLast( go, renderer, found.Path, found.IsSkinned ) )
+			renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( renderer.MaterialGroup );
 
 		// Characters and items don't collide with players in a way that the engine's models could.
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
