@@ -8,7 +8,8 @@ namespace IdTech4;
 /// <param name="path">The path of its mesh.</param>
 /// <param name="skins">What finds its skins.</param>
 /// <param name="decls">The declarations that use it, which have its animations.</param>
-sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<ModelDecl> decls ) : WeakLoader<Model>
+/// <param name="isActor">Whether it's a character, monster or player, which is flesh unless its materials say otherwise.</param>
+sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<ModelDecl> decls, bool isActor ) : WeakLoader<Model>
 {
 	/// <summary>What bodies of figures are positioned by.</summary>
 	const string FigurePose = "af_pose";
@@ -118,7 +119,6 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 			indices.TryAdd( mesh.Joints[i].Name, i );
 		Vector3? Find( string joint ) => indices.TryGetValue( joint, out int index ) ? pose[index].Position : null;
 
-		var flesh = Surface.FindByName( "flesh" );
 		var hitboxes = builder.AddHitboxSet();
 		var bodies = new Dictionary<string, (int Body, int Joint)>( StringComparer.OrdinalIgnoreCase );
 		var parts = new List<(FigureBody Body, int Joint, Vector3[] Points, float Mass)>();
@@ -136,11 +136,13 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 
 		float total = parts.Sum( x => x.Mass );
 		float scale = figure.TotalMass > 0 && total > 0 ? figure.TotalMass / total : 1;
+		var (surfaces, mostly) = BodySurfaces( mesh, parts.Select( x => x.Joint ).ToHashSet() );
 		foreach ( var (body, joint, points, mass) in parts )
 		{
 			var name = mesh.Joints[joint].Name;
-			builder.AddBody( mass * scale, flesh, name ).SetBindPose( bind[joint] ).AddHull( points );
-			var hitbox = hitboxes.AddBox( body.Name, name, BBox.FromPoints( points ) ).WithSurface( "flesh" );
+			var surface = surfaces.GetValueOrDefault( joint, mostly );
+			builder.AddBody( mass * scale, Surface.FindByName( surface ), name ).SetBindPose( bind[joint] ).AddHull( points );
+			var hitbox = hitboxes.AddBox( body.Name, name, BBox.FromPoints( points ) ).WithSurface( surface );
 			if ( body.Name.Contains( "head", StringComparison.OrdinalIgnoreCase ) ) hitbox.AddTag( "head" );
 		}
 
@@ -188,5 +190,37 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 
 		// A rotation that has Z pointing somewhere.
 		static Rotation Facing( Vector3 up ) => Rotation.FromToRotation( Vector3.Up, up );
+	}
+
+	/// <summary>
+	/// What each body is mostly made of, by the materials of the triangles that it moves, and what the whole model is
+	/// mostly made of for those that move none. A triangle goes with the joint that moves its first corner the most, or
+	/// the nearest joint above it that has a body.
+	/// </summary>
+	/// <param name="bodies">The joints that have bodies.</param>
+	(Dictionary<int, string> Surfaces, string Mostly) BodySurfaces( Md5Mesh mesh, HashSet<int> bodies )
+	{
+		var counts = new Dictionary<(int Joint, string Surface), int>();
+		foreach ( var surface in mesh.Surfaces )
+		{
+			// Those that aren't seen, such as shadows, aren't anything that's hit.
+			if ( surface.Weights is null || Host.Decls.FindMaterial( surface.Material ) is not { IsInvisible: false } decl )
+				continue;
+			var type = SurfaceTypes.For( decl, isActor );
+			for ( int i = 0; i < surface.Indices.Length; i += 3 )
+			{
+				var weights = surface.Weights[surface.Indices[i]];
+				if ( weights.Length == 0 )
+					continue;
+				int joint = weights.MaxBy( x => x.Weight ).Joint;
+				while ( joint >= 0 && !bodies.Contains( joint ) )
+					joint = mesh.Joints[joint].Parent;
+				counts[(joint, type)] = counts.GetValueOrDefault( (joint, type) ) + 1;
+			}
+		}
+
+		var mostly = counts.GroupBy( x => x.Key.Surface ).MaxBy( x => x.Sum( y => y.Value ) )?.Key ?? SurfaceTypes.For( null, isActor );
+		var surfaces = counts.Where( x => x.Key.Joint >= 0 ).GroupBy( x => x.Key.Joint ).ToDictionary( x => x.Key, x => x.MaxBy( y => y.Value ).Key.Surface );
+		return (surfaces, mostly);
 	}
 }
