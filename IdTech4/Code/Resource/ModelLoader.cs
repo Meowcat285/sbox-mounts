@@ -10,7 +10,7 @@ namespace IdTech4;
 sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTraces = true )
 {
 	[StructLayout( LayoutKind.Sequential )]
-	struct Vertex
+	internal struct Vertex
 	{
 		[VertexLayout.Position] public Vector3 Position;
 		[VertexLayout.Normal] public Vector3 Normal;
@@ -76,9 +76,7 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 			return;
 
 		var vertices = BuildVertices( surface, decl );
-		var indices = surface.Indices;
-		if ( decl?.IsBackSided == true && !decl.IsTwoSided )
-			indices = indices.Chunk( 3 ).SelectMany( x => new[] { x[0], x[2], x[1] } ).ToArray();
+		var indices = FacingIndices( surface, decl );
 
 		var bounds = BBox.FromPoints( surface.Positions );
 		if ( decl?.Deform is DeformKind.Sprite or DeformKind.Tube )
@@ -101,7 +99,11 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 			builder.AddTraceMesh( surface.Positions, surface.Indices );
 	}
 
-	static Vertex[] BuildVertices( Surface3D surface, MaterialDecl decl )
+	/// <summary>A surface's triangles, turned around for what's only seen from behind.</summary>
+	internal static int[] FacingIndices( Surface3D surface, MaterialDecl decl ) =>
+		decl?.IsBackSided == true && !decl.IsTwoSided ? surface.Indices.Chunk( 3 ).SelectMany( x => new[] { x[0], x[2], x[1] } ).ToArray() : surface.Indices;
+
+	internal static Vertex[] BuildVertices( Surface3D surface, MaterialDecl decl )
 	{
 		var (normals, tangents) = surface.BuildFrames( decl?.HasUnsmoothedTangents == true );
 		var vertices = new Vertex[surface.Positions.Length];
@@ -190,7 +192,7 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 		return model;
 	}
 
-	static List<Surface3D> Read( GameFiles files, string path ) => path.EndsWith( ".ase" ) ? Ase.Read( files.ReadText( path ) ) : Lwo.Read( files.Read( path ) );
+	internal static List<Surface3D> Read( GameFiles files, string path ) => path.EndsWith( ".ase" ) ? Ase.Read( files.ReadText( path ) ) : Lwo.Read( files.Read( path ) );
 
 	void AddCollision( ModelBuilder builder, List<Surface3D> surfaces )
 	{
