@@ -7,7 +7,8 @@ namespace IdTech4;
 /// Adds surfaces to a model, along with the skins that it has.
 /// </summary>
 /// <param name="hasTraces">Whether traces hit what's seen, which they needn't for what collides with something else.</param>
-sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTraces = true )
+/// <param name="bounds">The bounds of every mesh, if not where its surface is: the engine culls and sorts by them.</param>
+sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTraces = true, BBox? bounds = null )
 {
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Vertex
@@ -38,7 +39,8 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 
 	public void Add( IReadOnlyList<Surface3D> surfaces, Func<IReadOnlyList<string>, IReadOnlyList<SkinDecl>> findSkins )
 	{
-		var names = surfaces.Select( x => x.Material ).Distinct().ToArray();
+		// The engine draws what's translucent in a model in order, which is the game's sort (decals before glass).
+		var names = surfaces.Select( x => x.Material ).Distinct().OrderBy( mount.SortOf ).ToArray();
 		var skins = findSkins( names );
 		var defaults = new List<(string Name, Material Material)>();
 
@@ -78,11 +80,11 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 		var vertices = BuildVertices( surface, decl );
 		var indices = FacingIndices( surface, decl );
 
-		var bounds = BBox.FromPoints( surface.Positions );
+		var meshBounds = BBox.FromPoints( surface.Positions );
 		if ( decl?.Deform is DeformKind.Sprite or DeformKind.Tube )
-			bounds = bounds.Grow( bounds.Size.Length / 2 );
+			meshBounds = meshBounds.Grow( meshBounds.Size.Length / 2 );
 
-		var mesh = new Mesh( material ) { Bounds = bounds };
+		var mesh = new Mesh( material ) { Bounds = bounds ?? meshBounds };
 		if ( surface.Weights is { } weights )
 		{
 			var skinned = vertices.Select( ( x, i ) => Skin( x, weights[i] ) ).ToArray();

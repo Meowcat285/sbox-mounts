@@ -98,6 +98,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		Bind();
 		batches.Build( world );
+		// Last, so that it's drawn after what's as near.
+		batches.BuildPostProcess();
 	}
 
 	/// <summary>
@@ -172,11 +174,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// A model of surfaces that are drawn and polygons that are collided with, either of which can be left out. Null
 	/// if there's nothing to it.
 	/// </summary>
-	Model BuildModel( string name, IReadOnlyList<Surface3D> surfaces, IReadOnlyList<CollisionPolygon> polygons )
+	/// <param name="bounds">What it's culled and sorted by, if that isn't where its surfaces are.</param>
+	Model BuildModel( string name, IReadOnlyList<Surface3D> surfaces, IReadOnlyList<CollisionPolygon> polygons, BBox? bounds = null )
 	{
 		var builder = Model.Builder.WithName( name );
 		// What's collided with is in the polygons.
-		var meshes = new MeshBuilder( mount, builder, hasTraces: false );
+		var meshes = new MeshBuilder( mount, builder, hasTraces: false, bounds );
 		if ( surfaces is { Count: > 0 } )
 			meshes.Add( surfaces, _ => [] );
 		bool hasMeshes = meshes.Materials.Any();
@@ -455,21 +458,37 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
 		bool isStatic = IsStatic( entity );
-		var surfaces = proc.Models.GetValueOrDefault( key );
+		IReadOnlyList<Surface3D> surfaces = proc.Models.GetValueOrDefault( key );
 		// Every copy batches the same surfaces, so the rest is the same model.
+		List<Surface3D> last = null;
 		if ( isStatic )
 			surfaces = batches.Add( key, surfaces, new Transform( entity.Origin, entity.Rotation ) );
+		else
+			(surfaces, last) = batches.SplitPostProcess( surfaces );
 
 		var name = (isSolid ? key : $"{key}_nonsolid") + (isStatic ? "_rest" : "");
 		if ( !brushModels.TryGetValue( name, out var model ) )
 			brushModels[name] = model = BuildModel( $"{prefix}/{name}", surfaces, isSolid ? collision?.Models.GetValueOrDefault( key ) : null );
-		if ( model is null )
+		var lastName = $"{key}_postprocess";
+		Model lastModel = null;
+		if ( last is { Count: > 0 } && !brushModels.TryGetValue( lastName, out lastModel ) )
+			brushModels[lastName] = lastModel = BuildModel( $"{prefix}/{lastName}", last, null, MapBatches.Everywhere );
+		if ( model is null && lastModel is null )
 			return null;
 
 		var go = Place( entity, isStatic );
-		if ( model.MeshCount > 0 )
+		if ( model?.MeshCount > 0 )
 			go.AddComponent<ModelRenderer>().Model = model;
-		if ( model.Physics is not null )
+		if ( lastModel is not null )
+		{
+			// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
+			var child = new GameObject( go, true, "post process" );
+			var renderer = child.AddComponent<ModelRenderer>();
+			renderer.Model = lastModel;
+			if ( !last.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
+				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		}
+		if ( model?.Physics is not null )
 		{
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = model;
