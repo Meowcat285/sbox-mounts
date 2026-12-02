@@ -1,0 +1,231 @@
+using System.Runtime.InteropServices;
+using IdTech4.Formats;
+
+namespace IdTech4;
+
+/// <summary>
+/// Adds surfaces to a model, along with the skins that it has.
+/// </summary>
+sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder )
+{
+	[StructLayout( LayoutKind.Sequential )]
+	struct Vertex
+	{
+		[VertexLayout.Position] public Vector3 Position;
+		[VertexLayout.Normal] public Vector3 Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent;
+		[VertexLayout.TexCoord] public Vector2 TexCoord;
+		[VertexLayout.Color] public Color32 Color;
+	}
+
+	[StructLayout( LayoutKind.Sequential )]
+	struct SkinnedVertex
+	{
+		[VertexLayout.Position] public Vector3 Position;
+		[VertexLayout.Normal] public Vector3 Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent;
+		[VertexLayout.TexCoord] public Vector2 TexCoord;
+		[VertexLayout.Color] public Color32 Color;
+		[VertexLayout.BlendIndices] public Color32 BlendIndices;
+		[VertexLayout.BlendWeight] public Color32 BlendWeights;
+	}
+
+	readonly List<Material> used = [];
+
+	/// <summary>What the model has to keep.</summary>
+	public IEnumerable<Material> Materials => used;
+
+	public void Add( IReadOnlyList<Surface3D> surfaces, Func<IReadOnlyList<string>, IReadOnlyList<SkinDecl>> findSkins )
+	{
+		var names = surfaces.Select( x => x.Material ).Distinct().ToArray();
+		var skins = findSkins( names );
+		var defaults = new List<(string Name, Material Material)>();
+
+		foreach ( var name in names )
+		{
+			var material = mount.FindMaterial( name );
+			// Skins can have something there that's otherwise never seen.
+			if ( material is null && !skins.Any( x => ModelSkins.Map( x, name ) is var mapped && mapped != name && mount.Decls.FindMaterial( mapped ) is { IsInvisible: false } ) )
+				continue;
+
+			defaults.Add( (name, material ?? mount.Invisible) );
+			foreach ( var surface in surfaces.Where( x => x.Material == name ) )
+				AddSurface( surface, mount.Decls.FindMaterial( name ), material ?? mount.Invisible );
+		}
+
+		used.AddRange( defaults.Select( x => x.Material ) );
+		if ( skins.Count == 0 || defaults.Count == 0 )
+			return;
+
+		var distinct = defaults.DistinctBy( x => x.Material ).ToArray();
+		builder.AddMaterialGroup( "default" ).AddMaterials( distinct.Select( x => x.Material ).ToArray() );
+		foreach ( var skin in skins )
+		{
+			var replaced = distinct.Select( x => ModelSkins.Map( skin, x.Name ) is var mapped && mapped == x.Name ? x.Material : mount.FindMaterial( mapped ) ?? mount.Invisible ).ToArray();
+			used.AddRange( replaced );
+			builder.AddMaterialGroup( skin.Name.StartsWith( "skins/" ) ? skin.Name["skins/".Length..] : skin.Name ).AddMaterials( replaced );
+		}
+	}
+
+	void AddSurface( Surface3D surface, MaterialDecl decl, Material material )
+	{
+		if ( decl?.Deform == DeformKind.EyeBall )
+			surface = Deform.Eyes( surface );
+		if ( surface.Indices.Length == 0 )
+			return;
+
+		var vertices = BuildVertices( surface, decl );
+		var indices = surface.Indices;
+		if ( decl?.IsBackSided == true && !decl.IsTwoSided )
+			indices = indices.Chunk( 3 ).SelectMany( x => new[] { x[0], x[2], x[1] } ).ToArray();
+
+		var bounds = BBox.FromPoints( surface.Positions );
+		if ( decl?.Deform is DeformKind.Sprite or DeformKind.Tube )
+			bounds = bounds.Grow( bounds.Size.Length / 2 );
+
+		var mesh = new Mesh( material ) { Bounds = bounds };
+		if ( surface.Weights is { } weights )
+		{
+			var skinned = vertices.Select( ( x, i ) => Skin( x, weights[i] ) ).ToArray();
+			mesh.CreateVertexBuffer<SkinnedVertex>( skinned.Length, skinned );
+		}
+		else
+		{
+			mesh.CreateVertexBuffer<Vertex>( vertices.Length, vertices );
+		}
+		mesh.CreateIndexBuffer( indices.Length, indices );
+		builder.AddMesh( mesh );
+
+		if ( decl is null || !decl.IsNonSolid )
+			builder.AddTraceMesh( surface.Positions, surface.Indices );
+	}
+
+	static Vertex[] BuildVertices( Surface3D surface, MaterialDecl decl )
+	{
+		var (normals, tangents) = surface.BuildFrames( decl?.HasUnsmoothedTangents == true );
+		var vertices = new Vertex[surface.Positions.Length];
+		for ( int i = 0; i < vertices.Length; i++ )
+		{
+			vertices[i] = new Vertex
+			{
+				Position = surface.Positions[i],
+				Normal = normals[i],
+				Tangent = tangents[i],
+				TexCoord = surface.TexCoords[i],
+				Color = surface.Colors?[i] ?? Color32.White
+			};
+		}
+
+		// The shader takes these from where the normals and tangents are, as it has no use for those.
+		if ( decl?.Deform == DeformKind.Sprite )
+		{
+			var offsets = Deform.Sprites( surface );
+			for ( int i = 0; i < vertices.Length; i++ )
+				vertices[i].Tangent = new Vector4( offsets[i], 1 );
+		}
+		else if ( decl?.Deform == DeformKind.Tube )
+		{
+			var ends = Deform.Tubes( surface );
+			for ( int i = 0; i < vertices.Length; i++ )
+				(vertices[i].Tangent, vertices[i].Normal) = (new Vector4( ends[i].Offset, ends[i].Side ), ends[i].Axis);
+		}
+		return vertices;
+	}
+
+	static SkinnedVertex Skin( Vertex vertex, (int Joint, float Weight)[] weights )
+	{
+		Span<byte> joints = [0, 0, 0, 0];
+		Span<byte> amounts = [0, 0, 0, 0];
+		int left = 255;
+		for ( int i = 0; i < weights.Length; i++ )
+		{
+			joints[i] = (byte)weights[i].Joint;
+			amounts[i] = (byte)Math.Min( MathF.Round( weights[i].Weight * 255 ), left );
+			left -= amounts[i];
+		}
+		// The first is the strongest.
+		amounts[0] += (byte)left;
+
+		return new SkinnedVertex
+		{
+			Position = vertex.Position,
+			Normal = vertex.Normal,
+			Tangent = vertex.Tangent,
+			TexCoord = vertex.TexCoord,
+			Color = vertex.Color,
+			BlendIndices = new Color32( joints[0], joints[1], joints[2], joints[3] ),
+			BlendWeights = new Color32( amounts[0], amounts[1], amounts[2], amounts[3] )
+		};
+	}
+}
+
+/// <summary>
+/// Builds a model that has no skeleton.
+/// </summary>
+sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : WeakLoader<Model>
+{
+	/// <summary>Hulls that are more detailed than this are simplified.</summary>
+	const int MaxHullPoints = 64;
+
+	protected override Model Create()
+	{
+		List<Surface3D> surfaces;
+		try
+		{
+			surfaces = Read( Host.Files, path );
+		}
+		catch ( InvalidDataException ex )
+		{
+			Log.Warning( $"Can't load {path}: {ex.Message}" );
+			return null;
+		}
+
+		var builder = Model.Builder.WithName( Path );
+		var meshes = new MeshBuilder( Host, builder );
+		meshes.Add( surfaces, names => skins.Find( path, names ) );
+		AddCollision( builder, surfaces );
+		var model = builder.Create();
+		Dependencies.Keep( model, meshes.Materials );
+		return model;
+	}
+
+	static List<Surface3D> Read( GameFiles files, string path ) => path.EndsWith( ".ase" ) ? Ase.Read( files.ReadText( path ) ) : Lwo.Read( files.Read( path ) );
+
+	void AddCollision( ModelBuilder builder, List<Surface3D> surfaces )
+	{
+		if ( prop?.ClipModel is { } clip && Host.Files.Has( clip ) )
+		{
+			try
+			{
+				surfaces = Read( Host.Files, clip );
+			}
+			catch ( InvalidDataException ex )
+			{
+				Log.Warning( $"Can't load {clip}: {ex.Message}" );
+			}
+		}
+
+		var solid = surfaces.Select( x => (Surface: x, Decl: Host.Decls.FindMaterial( x.Material )) ).Where( x => x.Decl is { IsNonSolid: false } ).ToArray();
+		// Models with something that's only for collisions collide with nothing else.
+		if ( solid.Any( x => x.Decl.IsCollisionOnly ) )
+			solid = solid.Where( x => x.Decl.IsCollisionOnly ).ToArray();
+		if ( solid.Length == 0 )
+			return;
+
+		if ( prop is not null )
+		{
+			var points = solid.SelectMany( x => x.Surface.Positions ).Distinct().ToArray();
+			var largest = surfaces.Select( x => (x.Indices.Length, Decl: Host.Decls.FindMaterial( x.Material )) ).OrderByDescending( x => x.Length ).Select( x => x.Decl ).FirstOrDefault( x => x?.SurfaceType is not null );
+			PhysicsBodyBuilder.HullSimplify? simplify = points.Length > MaxHullPoints ? new PhysicsBodyBuilder.HullSimplify { Method = PhysicsBodyBuilder.SimplifyMethod.IVR } : null;
+			builder.AddBody( prop.Mass, Surface.FindByName( IdTech4Mount.SurfaceFor( largest ) ) ).AddHull( points, simplify: simplify );
+			return;
+		}
+
+		foreach ( var group in solid.GroupBy( x => IdTech4Mount.SurfaceFor( x.Decl ) ) )
+		{
+			var body = builder.AddBody( 0, Surface.FindByName( group.Key ) );
+			foreach ( var (surface, _) in group )
+				body.AddMesh( surface.Positions, surface.Indices.Select( x => (uint)x ).ToArray(), default );
+		}
+	}
+}
