@@ -57,6 +57,8 @@ public abstract class IdTech4Mount : BaseGameMount
 		AddTextures( context );
 		AddMaterials( context );
 		AddModels( context );
+		AddSounds( context );
+		AddWeapons( context );
 		AddMaps( context );
 
 		IsMounted = true;
@@ -130,6 +132,137 @@ public abstract class IdTech4Mount : BaseGameMount
 		.Where( x => x is not null )
 		.ToHashSet();
 
+	void AddSounds( MountContext context )
+	{
+		var looped = Decls.Sounds.Values.Where( x => x.IsLooping ).SelectMany( x => x.Files ).Select( x => FindSoundPath( x ) ).Where( x => x is not null ).ToHashSet();
+		foreach ( var path in Files.Paths.Where( x => x.StartsWith( "sound/" ) && (x.EndsWith( ".wav" ) || x.EndsWith( ".ogg" )) ) )
+		{
+			context.Add( ResourceType.Sound, path, new SoundFileLoader( path, false ) );
+			if ( looped.Contains( path ) )
+				context.Add( ResourceType.Sound, $"{path}.loop", new SoundFileLoader( path, true ) { Flags = ResourceFlags.DeveloperOnly } );
+		}
+		foreach ( var shader in Decls.Sounds.Values )
+			context.Add( ResourceType.GameResource, SoundPath( shader.Name ), new SoundShaderLoader( shader ) );
+	}
+
+	static string SoundPath( string shader ) => $"sounds/{shader.ToLowerInvariant()}.sound";
+
+	/// <summary>
+	/// The path of a sound file that a sound shader lists. Some are listed as wav files that are only there as ogg files
+	/// (such as the soul cube's <c>energize_01</c>), so those are taken instead.
+	/// </summary>
+	string FindSoundPath( string path )
+	{
+		if ( Files.Has( path ) )
+			return path;
+		var ogg = $"{GameFiles.WithoutExtension( path )}.ogg";
+		return Files.Has( ogg ) ? ogg : null;
+	}
+
+	internal SoundFile FindSoundFile( string path, bool loop ) =>
+		FindSoundPath( path ) is { } found ? SoundFile.Load( $"mount://{Ident}/{found}{(loop ? ".loop" : "")}.vsnd" ) : null;
+
+	/// <summary>A sound shader as a sound event, or null if there's no such shader.</summary>
+	internal SoundEvent FindSound( string shader ) =>
+		!string.IsNullOrWhiteSpace( shader ) && Decls.Sounds.ContainsKey( shader.Trim().ToLowerInvariant() )
+			? GameResource.Load<SoundEvent>( $"mount://{Ident}/{SoundPath( shader.Trim() )}" )
+			: null;
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Frames, float Rate)> animationLengths = new();
+
+	/// <summary>How many frames an md5anim has and how many it plays a second, from its header, or nothing if it's missing.</summary>
+	internal (int Frames, float Rate) AnimationLength( string path ) => animationLengths.GetOrAdd( path, x =>
+	{
+		if ( !Files.Has( x ) )
+			return default;
+		var data = Files.Read( x );
+		var text = System.Text.Encoding.ASCII.GetString( data.AsSpan( 0, Math.Min( data.Length, 2048 ) ) );
+		int Count( string key ) => System.Text.RegularExpressions.Regex.Match( text, $@"\b{key}\s+(\d+)" ) is { Success: true } m ? int.Parse( m.Groups[1].Value ) : 0;
+		return (Count( "numFrames" ), Count( "frameRate" ));
+	} );
+
+	readonly Dictionary<string, WeaponDescription> weapons = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, ProjectileDescription> projectiles = new( StringComparer.OrdinalIgnoreCase );
+	Dictionary<string, int> ammoLimits;
+
+	internal static string WeaponPath( string name ) => $"entities/weapons/{name.ToLowerInvariant()}.prefab";
+	internal static string AmmoPrefabPath( string name ) => $"entities/ammo/{name.ToLowerInvariant()}.prefab";
+	internal static string AmmoPath( string type ) => $"ammo/{type.ToLowerInvariant()}.ammo";
+
+	/// <summary>A weapon by its entityDef, or null if it isn't one that's implemented.</summary>
+	internal WeaponDescription FindWeapon( string name ) => name is not null && weapons.TryGetValue( name, out var weapon ) ? weapon : null;
+
+	/// <summary>A projectile by its entityDef, or null if there's none.</summary>
+	internal ProjectileDescription FindProjectile( string name )
+	{
+		if ( string.IsNullOrWhiteSpace( name ) )
+			return null;
+		if ( !projectiles.TryGetValue( name, out var projectile ) )
+			projectiles[name] = projectile = WeaponDecls.ReadProjectile( Decls, name );
+		return projectile;
+	}
+
+	/// <summary>A kind of ammo, made for it, or null if it isn't one.</summary>
+	internal BaseAmmoResource FindAmmo( string type ) =>
+		string.IsNullOrWhiteSpace( type ) || ammoLimits?.ContainsKey( type ) != true ? null : GameResource.Load<BaseAmmoResource>( $"mount://{Ident}/{AmmoPath( type )}" );
+
+	void AddWeapons( MountContext context )
+	{
+		weapons.Clear();
+		projectiles.Clear();
+		var slots = WeaponDecls.ReadSlots( Decls );
+		string ReadScript( string path ) => Files.Has( path ) ? Files.ReadText( path ) : null;
+		foreach ( var entity in WeaponDecls.Find( Decls ) )
+		{
+			var weapon = WeaponDecls.Read( Decls, entity, slots, ReadScript );
+			weapon = weapon with { Title = Localize( weapon.Title ) };
+			weapons[weapon.Name] = weapon;
+			if ( weapon.Projectile is not null )
+				projectiles[weapon.Projectile.Name] = weapon.Projectile;
+		}
+
+		ammoLimits = WeaponDecls.ReadAmmoLimits( Decls );
+		var names = Decls.Entities.GetValueOrDefault( "ammo_names" );
+		foreach ( var (type, limit) in ammoLimits )
+		{
+			var title = Localize( names is null ? null : Decls.ValueOf( names, type ) ) ?? type;
+			context.Add( ResourceType.GameResource, AmmoPath( type ), new AmmoLoader( title, limit ) );
+		}
+
+		foreach ( var weapon in weapons.Values )
+			context.Add( ResourceType.PrefabFile, WeaponPath( weapon.Name ), new WeaponPrefabLoader( weapon ) { Tags = { "weapon" } } );
+
+		// Items that give nothing but ammo.
+		foreach ( var entity in Decls.Entities.Values.Where( x => Decls.ValueOf( x, "spawnclass" ) == "idItem" && Decls.ValueOf( x, "inv_weapon" ) is null ) )
+		{
+			var ammo = entity.Values.Keys.Where( x => x.StartsWith( "inv_ammo_", StringComparison.OrdinalIgnoreCase ) ).Select( x => (Type: x["inv_".Length..], Key: x) )
+				.FirstOrDefault( x => ammoLimits.ContainsKey( x.Type ) );
+			if ( ammo.Type is null || Decls.ValueOf( entity, "model" ) is not { Length: > 0 } model )
+				continue;
+			int amount = (int)(Lexer.TryParse( Decls.ValueOf( entity, ammo.Key ) ?? "", out float value ) ? value : 0);
+			var title = Localize( Decls.ValueOf( entity, "inv_name" ) ) ?? entity.Name;
+			context.Add( ResourceType.PrefabFile, AmmoPrefabPath( entity.Name ), new AmmoPrefabLoader( title, GameFiles.Normalize( model ), ammo.Type, amount ) { Tags = { "ammo" } } );
+		}
+	}
+
+	/// <summary>The prefab that an entity of the map is, if it's an item that's made into one: its path in the mount, or null.</summary>
+	internal string FindItemPrefab( string className )
+	{
+		if ( weapons.ContainsKey( className ) )
+			return WeaponPath( className );
+		return ammoLimits is not null && Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is { } entity
+			&& Decls.ValueOf( entity, "spawnclass" ) == "idItem" && Decls.ValueOf( entity, "inv_weapon" ) is null
+			&& entity.Values.Keys.Any( x => x.StartsWith( "inv_ammo_", StringComparison.OrdinalIgnoreCase ) && ammoLimits.ContainsKey( x["inv_".Length..] ) )
+			&& Decls.ValueOf( entity, "model" ) is { Length: > 0 }
+			? AmmoPrefabPath( className ) : null;
+	}
+
+	Dictionary<string, string> strings;
+
+	/// <summary>The game's text for a name that stands in for it (<c>#str_</c>), or the text itself if it isn't one.</summary>
+	internal string Localize( string text ) =>
+		text?.StartsWith( '#' ) == true ? (strings ??= ReadStrings()).GetValueOrDefault( text, text ) : text;
+
 	/// <summary>The game's text in English, by the names that stand in for it.</summary>
 	Dictionary<string, string> ReadStrings()
 	{
@@ -145,7 +278,6 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	void AddMaps( MountContext context )
 	{
-		Dictionary<string, string> strings = null;
 		foreach ( var path in Files.Paths.Where( x => x.StartsWith( "maps/" ) && x.EndsWith( ".proc" ) ) )
 		{
 			var name = path["maps/".Length..^".proc".Length];
@@ -154,8 +286,7 @@ public abstract class IdTech4Mount : BaseGameMount
 
 			var decl = Decls.Maps.GetValueOrDefault( name );
 			var title = decl is null ? null : Decls.ValueOf( decl, "devname" ) ?? Decls.ValueOf( decl, "name" );
-			if ( title?.StartsWith( '#' ) == true )
-				title = (strings ??= ReadStrings()).GetValueOrDefault( title, title );
+			title = Localize( title );
 			// Those that aren't played: tests, and what holds the model of the PDA.
 			var flags = decl is null ? ResourceFlags.DeveloperOnly : default;
 			context.Add( ResourceType.Scene, $"maps/{name}", new MapLoader( name, title ) { Flags = flags } );
@@ -281,6 +412,11 @@ public abstract class IdTech4Mount : BaseGameMount
 		programs.Clear();
 		cubes.Clear();
 		builtMaterials.Clear();
+		weapons.Clear();
+		projectiles.Clear();
+		animationLengths.Clear();
+		ammoLimits = null;
+		strings = null;
 		flatNormal = null;
 		invisible = null;
 	}

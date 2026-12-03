@@ -37,6 +37,29 @@ sealed class ModelSkins
 			var path = decls.Models.TryGetValue( model.ToLowerInvariant(), out var declared ) ? decls.Resolve( declared ).Mesh : GameFiles.Normalize( model );
 			AddByName( path, decls.ValueOf( entity, "skin" ) );
 		}
+
+		// Weapons' scripts give their models the skins that they name with "skin_", such as the rocket launcher's for how
+		// many rockets are loaded. Those don't say which models they're for. The rocket launcher names its skins without
+		// "skins/", but its script puts that in front of them.
+		foreach ( var entity in decls.Entities.Values )
+		{
+			if ( decls.ValueOf( entity, "model_view" ) is not { Length: > 0 } view )
+				continue;
+			var meshes = new[] { view, decls.ValueOf( entity, "model_world" ) }
+				.Where( x => !string.IsNullOrEmpty( x ) && decls.Models.ContainsKey( x.ToLowerInvariant() ) )
+				.Select( x => decls.Resolve( decls.Models[x.ToLowerInvariant()] ).Mesh )
+				.Where( x => x is not null ).ToArray();
+			foreach ( var (key, value) in entity.Values )
+			{
+				if ( !key.StartsWith( "skin_", StringComparison.OrdinalIgnoreCase ) || string.IsNullOrWhiteSpace( value ) )
+					continue;
+				var name = DeclName.Normalize( value );
+				if ( !decls.Skins.ContainsKey( name ) )
+					name = $"skins/{name}";
+				foreach ( var mesh in meshes )
+					AddByName( mesh, name );
+			}
+		}
 	}
 
 	void AddByName( string path, string skin )

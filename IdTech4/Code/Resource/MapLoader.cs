@@ -265,6 +265,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			return;
 		}
 
+		// Weapons and ammo that can be picked up, as the mount's prefabs of them.
+		if ( mount.FindItemPrefab( className ) is { } itemPath && PrefabFile.Load( $"mount://{mount.Ident}/{itemPath}" ) is { } prefab )
+		{
+			var item = GameObject.Clone( prefab, new Transform( entity.Origin, entity.Rotation ), startEnabled: false );
+			item.Name = entity.ToString();
+			item.Enabled = true;
+			Remember( item );
+			return;
+		}
+
 		var spawnClass = Value( "spawnclass" ) ?? "";
 		var model = Value( "model" );
 		string key = null;

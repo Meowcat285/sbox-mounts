@@ -1,0 +1,95 @@
+using IdTech4.Formats;
+
+namespace IdTech4;
+
+/// <summary>
+/// A kind of ammo, which weapons that use it share.
+/// </summary>
+/// <param name="title">What the game calls it.</param>
+/// <param name="limit">How much players can carry (<c>max_ammo_</c> of the player's entityDef).</param>
+sealed class AmmoLoader( string title, int limit ) : ResourceLoader<IdTech4Mount>
+{
+	protected override object Load() => new BaseAmmoResource { Title = title, MaxReserve = limit };
+}
+
+/// <summary>
+/// Builds the prefab of an item that lies in the world until it's picked up.
+/// </summary>
+abstract class ItemPrefabLoader : ResourceLoader<IdTech4Mount>
+{
+	/// <summary>Smaller than this and they're hard to see and fall through floors.</summary>
+	const float MinSize = 2;
+
+	PrefabFile prefab;
+
+	/// <summary>What it's called, and the path of its model.</summary>
+	protected abstract (string Title, string Model) Describe();
+
+	/// <summary>Add what it does.</summary>
+	protected abstract void Build( GameObject root );
+
+	protected override object Load()
+	{
+		var (title, modelPath) = Describe();
+		var modelUrl = modelPath is null ? null : $"mount://{Host.Ident}/{modelPath}.vmdl";
+		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title ).WithMetadata( "Group", Host.Title );
+		if ( modelUrl is not null )
+			builder = builder.WithMetadata( "PreviewModel", modelUrl );
+
+		using ( builder.Scope() )
+		{
+			Game.ActiveScene.Enabled = false;
+			var root = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
+			root.Tags.Add( "removable" );
+			var model = modelUrl is null ? null : Model.Load( modelUrl );
+			if ( model is { IsError: false } )
+			{
+				var renderer = root.AddComponent<ModelRenderer>();
+				renderer.Model = model;
+				// Without muzzle flashes and the like, which the game shows only for a moment.
+				if ( Doom3Weapon.HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
+					renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( null );
+				var box = root.AddComponent<BoxCollider>();
+				box.Center = model.Bounds.Center;
+				box.Scale = Vector3.Max( model.Bounds.Size, MinSize );
+			}
+			root.AddComponent<Rigidbody>();
+			Build( root );
+		}
+		return prefab = builder.Create();
+	}
+
+	protected override void Shutdown()
+	{
+		PrefabBuilder.Destroy( prefab );
+		prefab = null;
+		base.Shutdown();
+	}
+}
+
+/// <summary>
+/// Builds the prefab of a weapon, to be picked up and carried.
+/// </summary>
+sealed class WeaponPrefabLoader( WeaponDescription weapon ) : ItemPrefabLoader
+{
+	protected override (string Title, string Model) Describe() => (weapon.Title, weapon.PickupModel);
+
+	protected override void Build( GameObject root ) => root.AddComponent<Doom3Weapon>().Configure( Host, weapon );
+}
+
+/// <summary>
+/// Builds the prefab of an item that gives ammo.
+/// </summary>
+/// <param name="type">The kind of ammo, such as <c>ammo_bullets</c>.</param>
+sealed class AmmoPrefabLoader( string title, string model, string type, int amount ) : ItemPrefabLoader
+{
+	protected override (string Title, string Model) Describe() => (title, model);
+
+	protected override void Build( GameObject root )
+	{
+		var pickup = root.AddComponent<BaseAmmoPickup>();
+		pickup.DisplayName = title;
+		pickup.AmmoType = Host.FindAmmo( type );
+		pickup.Amount = amount;
+	}
+}
