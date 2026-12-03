@@ -15,9 +15,9 @@ namespace IdTech4;
 [Title( "Doom 3 Light Record" ), Category( "Doom 3" ), Icon( "lightbulb" )]
 public sealed class Doom3LightRecord : Component
 {
-	// What a record is: its four planes, then its images, whether it's ambient, and a mark that it's one. Keep in step
-	// with the mount's surface shader.
-	public const int Texels = 5;
+	// What a record is: its four planes, then its images, whether it's ambient, and a mark that it's one, then where it
+	// lights from. Keep in step with the mount's surface shader.
+	public const int Texels = 6;
 	public const float Mark = 1234.5f;
 	const int Tag = 5;
 
@@ -35,17 +35,24 @@ public sealed class Doom3LightRecord : Component
 	/// <summary>How the entity is turned from this object (projected lights point the object at their target).</summary>
 	[Property] public Rotation Turn { get; set; } = Rotation.Identity;
 
+	/// <summary>
+	/// Where the entity's origin is from this object. The game lights from the origin, and casts shadows from its center,
+	/// which is where the object is.
+	/// </summary>
+	[Property] public Vector3 Origin { get; set; }
+
 	Texture record;
 	Transform written;
 
-	/// <summary>A record's data, for planes that are in the world.</summary>
-	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient ) =>
+	/// <summary>A record's data, for planes and an origin that are in the world.</summary>
+	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 origin ) =>
 	[
 		planes.S.x, planes.S.y, planes.S.z, planes.S.w,
 		planes.T.x, planes.T.y, planes.T.z, planes.T.w,
 		planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w,
 		planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
 		image, falloff, ambient ? 1 : 0, Mark,
+		origin.x, origin.y, origin.z, 1,
 	];
 
 	/// <summary>
@@ -55,12 +62,14 @@ public sealed class Doom3LightRecord : Component
 	public static float? StrengthFor( Texture record ) =>
 		record is null || record.Index <= 0 || record.Index >= 1 << 17 ? null : 1 + ((record.Index << 3) | Tag) / (float)(1 << 20);
 
-	LightPlanes World => new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldPosition );
+	Vector3 WorldOrigin => WorldTransform.PointToWorld( Origin );
+
+	float[] WorldData => Data( new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient, WorldOrigin );
 
 	protected override void OnEnabled()
 	{
 		record ??= Texture.Create( Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
-			.WithData( Data( World, Image, FalloffImage, Ambient ) ).Finish();
+			.WithData( WorldData ).Finish();
 		written = WorldTransform;
 		if ( Components.Get<Light>() is { } light && StrengthFor( record ) is { } strength )
 			light.FogStrength = strength;
@@ -77,6 +86,6 @@ public sealed class Doom3LightRecord : Component
 		if ( record is null || WorldTransform == written )
 			return;
 		written = WorldTransform;
-		record.Update<float>( Data( World, Image, FalloffImage, Ambient ) );
+		record.Update<float>( WorldData );
 	}
 }

@@ -141,9 +141,9 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 		// The shader takes these from where the normals and tangents are, as it has no use for those.
 		if ( decl?.Deform == DeformKind.Sprite )
 		{
-			var offsets = Deform.Sprites( surface );
+			var sprites = Deform.Sprites( surface );
 			for ( int i = 0; i < vertices.Length; i++ )
-				vertices[i].Tangent = new Vector4( offsets[i], 1 );
+				(vertices[i].Tangent, vertices[i].Normal) = (new Vector4( sprites[i].Offset, sprites[i].Corner ), sprites[i].First);
 		}
 		else if ( decl?.Deform == DeformKind.Tube )
 		{

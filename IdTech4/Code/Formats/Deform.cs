@@ -6,56 +6,83 @@ namespace IdTech4.Formats;
 public static class Deform
 {
 	/// <summary>
-	/// The corners of each of a surface's quads, which are made of two triangles that follow each other.
+	/// For each vertex, which way the middle of its sprite is, which corner of the sprite it becomes (1 to 4, or 0 for one
+	/// that stays as it is), and which way the middle is from the first corner, which tells how big the sprite is.
 	/// </summary>
-	static IEnumerable<int[]> Quads( Surface3D surface )
-	{
-		for ( int i = 0; i + 6 <= surface.Indices.Length; i += 6 )
-		{
-			var corners = surface.Indices[i..(i + 6)].Distinct().ToArray();
-			if ( corners.Length == 4 )
-				yield return corners;
-		}
-	}
-
-	/// <summary>
-	/// For each vertex, which way the middle of its sprite is.
-	/// </summary>
-	public static Vector3[] Sprites( Surface3D surface )
-	{
-		var offsets = new Vector3[surface.Positions.Length];
-		foreach ( var quad in Quads( surface ) )
-		{
-			var middle = quad.Aggregate( Vector3.Zero, ( sum, x ) => sum + surface.Positions[x] ) / quad.Length;
-			foreach ( int corner in quad )
-				offsets[corner] = middle - surface.Positions[corner];
-		}
-		return offsets;
-	}
-
-	/// <summary>
-	/// For each vertex, which way the middle of its end of the tube is, which side of that it's on, and where the tube
-	/// goes.
-	/// </summary>
-	public static (Vector3 Offset, float Side, Vector3 Axis)[] Tubes( Surface3D surface )
+	/// <remarks>
+	/// As <c>Doom3.exe</c> does it (0x4C2460): every four vertices in order are a sprite around their middle, half as wide
+	/// as the first one is from the middle times 0.707, with the first at the viewer's top left and the rest going around
+	/// it, whatever their triangles were. A surface whose vertices or indices don't come in fours isn't changed.
+	/// </remarks>
+	public static (Vector3 Offset, int Corner, Vector3 First)[] Sprites( Surface3D surface )
 	{
 		var positions = surface.Positions;
-		var ends = new (Vector3, float, Vector3)[positions.Length];
-		foreach ( var quad in Quads( surface ) )
-		{
-			// The ends are the shortest of the edges. They don't share corners.
-			var pairs = new[] { (0, 1, 2, 3), (0, 2, 1, 3), (0, 3, 1, 2) };
-			var (a, b, c, d) = pairs.MinBy( x => Distance( x.Item1, x.Item2 ) + Distance( x.Item3, x.Item4 ) );
-			float Distance( int x, int y ) => (positions[quad[x]] - positions[quad[y]]).Length;
+		var sprites = new (Vector3, int, Vector3)[positions.Length];
+		if ( positions.Length % 4 != 0 || surface.Indices.Length != positions.Length / 4 * 6 )
+			return sprites;
 
-			var (first, second) = (Middle( a, b ), Middle( c, d ));
-			Vector3 Middle( int x, int y ) => (positions[quad[x]] + positions[quad[y]]) / 2;
-			var axis = (second - first).Normal;
-			var across = (positions[quad[b]] - positions[quad[a]]).Normal;
-			foreach ( var (corner, middle) in new[] { (a, first), (b, first), (c, second), (d, second) } )
+		for ( int i = 0; i < positions.Length; i += 4 )
+		{
+			var middle = (positions[i] + positions[i + 1] + positions[i + 2] + positions[i + 3]) / 4;
+			for ( int corner = 0; corner < 4; corner++ )
+				sprites[i + corner] = (middle - positions[i + corner], corner + 1, middle - positions[i]);
+		}
+		return sprites;
+	}
+
+	/// <summary>The edges of a quad's two triangles, as places in its six indices (<c>Doom3.exe</c> 0x7DA1CC).</summary>
+	static readonly (int A, int B)[] edges = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)];
+
+	/// <summary>
+	/// For each vertex, which way the middle of its end of the tube is, which side of that it goes to (1 or -1, or 0 for
+	/// one that's left at the origin), and the way from the first end to the second.
+	/// </summary>
+	/// <remarks>
+	/// As <c>Doom3.exe</c> does it (0x4C2FB0): the ends are the two shortest of the six edges (each shorter than the
+	/// last that was kept), the tube goes from the middle of the shortest to the middle of the other, and each end turns
+	/// to face the viewer at its own width. The shortest edge's first vertex goes to the side of the axis crossed with the
+	/// way from the viewer, and the other end's first vertex the other way. It steps four indices from one quad to the
+	/// next rather than six, and every vertex starts at the origin, so this does the same.
+	/// </remarks>
+	public static (Vector3 Offset, float Side, Vector3 Axis)[] Tubes( Surface3D surface )
+	{
+		const float Longest = 999999;
+		var positions = surface.Positions;
+		var indices = surface.Indices;
+		var ends = new (Vector3 Offset, float Side, Vector3 Axis)[positions.Length];
+		for ( int i = 0; i < positions.Length; i++ )
+			ends[i] = (-positions[i], 0, Vector3.Forward);
+
+		for ( int quad = 0; quad < positions.Length; quad += 4 )
+		{
+			if ( quad + 5 >= indices.Length )
+				break;
+
+			Vector3 At( int edge, bool second ) => positions[indices[quad + (second ? edges[edge].B : edges[edge].A)]];
+			int shortest = 0, next = 0;
+			float shortestLength = Longest, nextLength = Longest;
+			for ( int edge = 0; edge < edges.Length; edge++ )
 			{
-				var offset = middle - positions[quad[corner]];
-				ends[quad[corner]] = (offset, Vector3.Dot( offset, across ) > 0 ? -1 : 1, axis);
+				float length = (At( edge, false ) - At( edge, true )).Length;
+				if ( length < shortestLength )
+				{
+					(next, nextLength) = (shortest, shortestLength);
+					(shortest, shortestLength) = (edge, length);
+				}
+				else if ( length < nextLength )
+				{
+					(next, nextLength) = (edge, length);
+				}
+			}
+
+			var first = (At( shortest, false ) + At( shortest, true )) / 2;
+			var axis = (At( next, false ) + At( next, true )) / 2 - first;
+			foreach ( var (edge, side) in new[] { (shortest, 1f), (next, -1f) } )
+			{
+				var middle = (At( edge, false ) + At( edge, true )) / 2;
+				int a = indices[quad + edges[edge].A], b = indices[quad + edges[edge].B];
+				ends[a] = (middle - positions[a], side, axis);
+				ends[b] = (middle - positions[b], -side, axis);
 			}
 		}
 		return ends;

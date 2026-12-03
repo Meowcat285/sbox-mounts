@@ -81,6 +81,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
 		AddSky( world );
+		// The copy of what's drawn that heat haze bends
+		world.AddComponent<Doom3FrameCopy>();
 
 		foreach ( var entity in map.Entities )
 		{
@@ -464,11 +466,50 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// </summary>
 	static bool ReadsSolidKey( string spawnClass ) => spawnClass != "idLight";
 
+	/// <summary>
+	/// An entity's shader parms, which its materials can read: its colour (<c>_color</c>) for the first three, then any of
+	/// its <c>shaderParmN</c> keys, and the defaults for the rest.
+	/// </summary>
+	static float[] ParmsOf( MapEntity entity )
+	{
+		var parms = Enumerable.Range( 0, Expression.ParmCount ).Select( Expression.DefaultParm ).ToArray();
+		if ( entity.Vector( "_color" ) is { } color )
+			(parms[0], parms[1], parms[2]) = (color.x, color.y, color.z);
+		for ( int i = 0; i < parms.Length; i++ )
+		{
+			if ( entity.Get( $"shaderParm{i}" ) is { } text && Lexer.TryParse( text.Trim(), out float value ) )
+				parms[i] = value;
+		}
+		return parms;
+	}
+
+	/// <summary>
+	/// Surfaces with the materials that the entity's parms make of theirs (see <see cref="Decls.WithParms"/>), and a
+	/// suffix that tells them apart from other copies' (empty when none of their materials changed).
+	/// </summary>
+	(IReadOnlyList<Surface3D> Surfaces, string Suffix) WithParms( MapEntity entity, IReadOnlyList<Surface3D> surfaces )
+	{
+		if ( surfaces is null )
+			return (null, "");
+		var parms = ParmsOf( entity );
+		var renamed = surfaces.Select( x => Decls.WithParms( x.Material, parms ) ).ToArray();
+		if ( renamed.Select( ( x, i ) => x == surfaces[i].Material ).All( x => x ) )
+			return (surfaces, "");
+
+		var changed = surfaces.Select( ( x, i ) => renamed[i] == x.Material ? x : new Surface3D
+		{
+			Material = renamed[i], Positions = x.Positions, TexCoords = x.TexCoords, Indices = x.Indices,
+			Colors = x.Colors, Normals = x.Normals, Weights = x.Weights
+		} ).ToList();
+		var suffix = "@" + string.Join( "_", parms.Select( x => (int)MathF.Round( x * 10000 ) ) );
+		return (changed, suffix);
+	}
+
 	GameObject AddBrushEntity( MapEntity entity, string key, string spawnClass )
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
 		bool isStatic = IsStatic( entity );
-		IReadOnlyList<Surface3D> surfaces = proc.Models.GetValueOrDefault( key );
+		IReadOnlyList<Surface3D> surfaces = WithParms( entity, proc.Models.GetValueOrDefault( key ) ).Surfaces;
 		// Every copy batches the same surfaces, so the rest is the same model.
 		List<Surface3D> last = null;
 		if ( isStatic )
@@ -645,11 +686,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var skin = value( "skin" );
 		ModelRenderer renderer = null;
-		if ( isStatic && !found.IsSkinned && string.IsNullOrEmpty( skin ) && SurfacesOf( found.Path ) is { } surfaces )
+		if ( isStatic && !found.IsSkinned && string.IsNullOrEmpty( skin ) && SurfacesOf( found.Path ) is { } read )
 		{
-			// What can't be batched is drawn by a model of its own, which every copy shares.
-			var rest = batches.Add( found.Path, surfaces, go.WorldTransform );
-			var restName = $"{found.Path}_rest";
+			// What can't be batched is drawn by a model of its own, which every copy with the same parms shares.
+			var (surfaces, suffix) = WithParms( entity, read );
+			var rest = batches.Add( found.Path + suffix, surfaces, go.WorldTransform );
+			var restName = $"{found.Path}{suffix}_rest";
 			if ( !brushModels.TryGetValue( restName, out var restModel ) )
 				brushModels[restName] = restModel = BuildModel( $"{prefix}/{restName}", rest, null );
 			if ( restModel is not null )
@@ -704,9 +746,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( kind is LightKind.Fog or LightKind.Blend )
 			return null;
 
-		// The game lights from the origin: the center is only where shadows are cast from.
+		// The game lights from the origin (the record holds it for the mount's shader), and casts a point light's shadows
+		// from its center, which is where the engine's light goes so that its shadows are cast from there too.
+		var center = isProjected ? Vector3.Zero : rotation * (entity.Vector( "light_center" ) ?? Vector3.Zero);
 		var go = new GameObject( true, entity.ToString() );
-		go.WorldPosition = entity.Origin;
+		go.WorldPosition = entity.Origin + center;
 
 		Light light;
 		LightPlanes planes;
@@ -746,8 +790,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 			var (sideways, along) = ShapeOf( material, false );
 			var point = go.AddComponent<PointLight>();
-			// To the corners of its box.
-			point.Radius = size.Length;
+			// To the corners of its box, from its center.
+			point.Radius = size.Length + center.Length;
 			// The image is across two of the three ways out of it.
 			point.Attenuation = AttenuationFor( MathF.Max( size.x, MathF.Max( size.y, size.z ) ), (sideways * 2 + along) / 3 );
 			light = point;
@@ -767,8 +811,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			record.FalloffImage = falloff?.Index ?? -1;
 			record.Ambient = kind == LightKind.Ambient;
 			record.Turn = go.WorldRotation.Inverse * rotation;
+			record.Origin = go.WorldTransform.PointToLocal( entity.Origin );
 		}
-		else if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, entity.Origin ) ) is { } record )
+		else if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, entity.Origin ), entity.Origin ) is { } record )
 			light.FogStrength = record;
 
 		var contribution = Light.LightContribution.Diffuse | Light.LightContribution.Specular;
@@ -798,9 +843,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// Makes the record for the mount's shader of a light that stays put, and gives what the light's fog strength is
 	/// set to so that the shader finds it.
 	/// </summary>
-	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes )
+	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes, Vector3 origin )
 	{
-		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient );
+		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient, origin );
 		var record = Texture.Create( Doom3LightRecord.Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{prefix}/light{lightCount++}" ).WithData( data ).Finish();
 		if ( Doom3LightRecord.StrengthFor( record ) is not { } strength )
 			return null;
