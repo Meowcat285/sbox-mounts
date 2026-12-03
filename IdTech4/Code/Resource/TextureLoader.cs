@@ -52,11 +52,15 @@ static class TextureBuilder
 		return new Image( bitmap.Width, bitmap.Height, pixels );
 	}
 
-	/// <summary>A texture with all of its mips, which aren't made for it otherwise.</summary>
+	/// <summary>
+	/// A texture with all of its mips, down to a pixel. Only the largest is given: the engine makes the rest from it. (The
+	/// engine of 2026-12-03 reads a whole chain's first bytes as the largest mip and makes the others itself, while its
+	/// source says chains come smallest first, so giving one chain in either order would break on one of them.)
+	/// </summary>
 	public static Texture Create( string name, Image image )
 	{
-		var (pixels, mips) = image.BuildMips();
-		return Texture.Create( image.Width, image.Height, ImageFormat.RGBA8888 ).WithName( name ).WithMips( mips ).WithData( pixels ).Finish();
+		int mips = 1 + (int)Math.Floor( Math.Log2( Math.Max( image.Width, image.Height ) ) );
+		return Texture.Create( image.Width, image.Height, ImageFormat.RGBA8888 ).WithName( name ).WithMips( mips ).WithData( image.Pixels ).Finish();
 	}
 
 	/// <summary>A cube out of images that its faces are called after, or null if any of them is missing.</summary>

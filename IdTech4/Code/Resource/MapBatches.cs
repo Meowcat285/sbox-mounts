@@ -207,8 +207,9 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 
 	/// <summary>A vertex of a part, where it is in the world.</summary>
 	/// <param name="isDeformed">
-	/// Whether it's a sprite's or a tube's, whose tangent is the way to its middle (see MeshBuilder.BuildVertices), so
-	/// it's moved as a distance rather than a direction, and whose normal is the way a tube goes.
+	/// Whether it's a sprite's or a tube's, whose tangent is the way to its middle (see MeshBuilder.BuildVertices) and
+	/// whose normal is the way a tube goes or the way to a sprite's middle from its first corner, so both are moved as
+	/// distances rather than directions. Mirroring turns a tube's sides over, which its tangent's w holds.
 	/// </param>
 	static MeshBuilder.Vertex ToWorld( MeshBuilder.Vertex vertex, Transform transform, bool mirrored, bool isDeformed )
 	{
@@ -216,7 +217,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		if ( !isDeformed )
 			tangent = tangent.Normal;
 		vertex.Position = transform.PointToWorld( vertex.Position );
-		vertex.Normal = (transform.Rotation * (isDeformed ? vertex.Normal * transform.Scale : vertex.Normal / transform.Scale)).Normal;
+		vertex.Normal = isDeformed ? transform.Rotation * (vertex.Normal * transform.Scale) : (transform.Rotation * (vertex.Normal / transform.Scale)).Normal;
 		vertex.Tangent = new Vector4( tangent, mirrored ? -vertex.Tangent.w : vertex.Tangent.w );
 		return vertex;
 	}

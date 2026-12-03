@@ -1,650 +1,831 @@
-HEADER
-{
-	Description = "idTech 4 surface";
-}
+// HEADER: Description = "Doom 3 surface: idTech 4's lit layers, light projection and falloff, stages and deforms";
+// HEADER: DevShader = true;
+//
+// A pass module of its own (the engine's #include form), since it lights each light the way the game does from that
+// light's record, which only the light loop's light data leads to. Written from Doom 3's own files: glprogs/interaction.vfp
+// (lighting), environment.vfp (reflections), and Doom3.exe for the specular table (0x479210) and the sprite
+// and tube deforms (0x4C2460, 0x4C2FB0). Everything is worked out in gamma space, as the game's framebuffer held it, and
+// turned linear at the end.
+//
+// What the mount gives it (MaterialLoader.cs, StageProgram.cs, Doom3LightRecord.cs, ModelLoader.cs):
+//  - g_tValues: the material's numbers, and the instructions that work out the ones that change (rows 0 and 1 hold each
+//    value and the register it comes from, row 2 the instructions, the rows after that the tables they look up).
+//  - Up to two lit layers (bump, diffuse, specular) and up to four stages drawn over them, blended as the game blends them.
+//  - Each light's record: its fog strength points at a texture of its planes and images.
 
-FEATURES
-{
-	#include "common/features.hlsl"
-	Feature( F_BLEND, 0..2( 0="Opaque", 1="Premultiplied", 2="Multiply" ), "idTech 4" );
-	Feature( F_ALPHA_TEST, 0..1, "idTech 4" );
-	Feature( F_TWO_LAYERS, 0..1, "idTech 4" );
-	Feature( F_HEAT_HAZE, 0..1, "idTech 4" );
-	FeatureRule( Allow1( F_ALPHA_TEST, F_BLEND ), "Only what's opaque has holes" );
-	FeatureRule( Allow1( F_HEAT_HAZE, F_TWO_LAYERS ), "Haze isn't layered" );
-	FeatureRule( Requires1( F_HEAT_HAZE, F_BLEND == 1 ), "Haze is see-through" );
-}
+#include "sbox/pass.slangh"
 
-MODES
-{
-	Forward();
-	Depth( S_MODE_DEPTH );
-	ToolsShadingComplexity( "tools_shading_complexity.shader" );
-}
+Mode( Forward );
+Mode( Depth, S_MODE_DEPTH );
 
-COMMON
-{
-	#define CUSTOM_MATERIAL_INPUTS
-	StaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );
-	StaticCombo( S_BLEND, F_BLEND, Sys( ALL ) );
-	StaticCombo( S_TWO_LAYERS, F_TWO_LAYERS, Sys( ALL ) );
-	#if S_BLEND
-		#define S_TRANSLUCENT 1
-	#endif
-	#include "common/shared.hlsl"
+#include "sbox/features.slangh"
+Feature( F_BLEND, 0..2( 0 = "Opaque", 1 = "Translucent", 2 = "Multiply" ), "Doom 3" );
+Feature( F_ALPHA_TEST, 0..1, "Doom 3" );
+Feature( F_TWO_LAYERS, 0..1, "Doom 3" );
+// Heat haze, which bends a copy of the frame: the mount's own (Doom3FrameCopy.cs), since the engine of 2026-12-03 makes
+// none for models and what it binds by its own name for them is another view's or the UI's
+Feature( F_HEAT_HAZE, 0..1, "Doom 3" );
 
-	// How many stages there are on top of what's lit, and how many instructions work out what they need.
-	float4 g_vCounts < Default4( 0, 0, 0, 0 ); >;
-	// What the layers multiply by vertex colors, as 0 for nothing, 1 for the color and 2 for what's left of it.
-	float4 g_vLayerColors < Default4( 0, 0, 0, 0 ); >;
-	float4 g_vStageColors < Default4( 0, 0, 0, 0 ); >;
-}
+StaticCombo( S_BLEND, F_BLEND, Sys( ALL ) );
+StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+StaticCombo( S_TWO_LAYERS, F_TWO_LAYERS, Sys( ALL ) );
+StaticCombo( S_HEAT_HAZE, F_HEAT_HAZE, Sys( ALL ) );
+StaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );
+StaticComboRule( Allow1( S_ALPHA_TEST, S_BLEND ) );
 
-struct VertexInput
+#define S_TRANSLUCENT ( S_BLEND != 0 )
+// The blend is this shader's own (below), not the engine's alpha blend or alpha to coverage
+#define BLEND_MODE_ALREADY_SET
+
+// What the engine sorts and passes the material by, worked out from its features per material (the engine reads an
+// attribute's first declaration, and only feature expressions, not this file's own defines): blended materials draw with
+// the translucent ones and stay out of the depth prepass
+BoolAttribute( translucent, F_BLEND ? true : false );
+
+#include "sbox/system.slangh"
+#include "sbox/shading.slangh"
+
+//-------------------------------------------------------------------------------------------------------------------------
+// What the material sets
+//-------------------------------------------------------------------------------------------------------------------------
+
+#define MAX_INSTRUCTIONS 128
+#define LAYER_VALUES 28
+#define STAGE_VALUES 12
+#define MAX_STAGES 4
+#define FIRST_STAGE_VALUE 56
+
+// Where in the program texture each row starts
+#define VALUE_ROW 0
+#define SOURCE_ROW 1
+#define INSTRUCTION_ROW 2
+
+// Instruction codes after the operations (Formats/Expression.cs: Add .. Or are 0 .. 12)
+#define CODE_CONSTANT 13
+#define CODE_TIME 14
+#define CODE_LOOKUP 15
+
+// What a light's record holds (Doom3LightRecord.cs)
+#define RECORD_TAG 5
+#define RECORD_MARK 1234.5
+
+CreateInputTexture2D( Values, Linear, 8, "", "", "Doom 3,10/10", Default4( 0.0, 0.0, 0.0, 0.0 ) );
+Texture2D g_tValues < Channel( RGBA, Box( Values ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( Bump0, Linear, 8, "", "", "Doom 3,10/20", Default4( 0.5, 0.5, 1.0, 1.0 ) );
+CreateInputTexture2D( Diffuse0, Linear, 8, "", "", "Doom 3,10/21", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+CreateInputTexture2D( Specular0, Linear, 8, "", "", "Doom 3,10/22", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+CreateInputTexture2D( Bump1, Linear, 8, "", "", "Doom 3,10/23", Default4( 0.5, 0.5, 1.0, 1.0 ) );
+CreateInputTexture2D( Diffuse1, Linear, 8, "", "", "Doom 3,10/24", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+CreateInputTexture2D( Specular1, Linear, 8, "", "", "Doom 3,10/25", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+Texture2D g_tBump0 < Channel( RGBA, Box( Bump0 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tDiffuse0 < Channel( RGBA, Box( Diffuse0 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tSpecular0 < Channel( RGBA, Box( Specular0 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tBump1 < Channel( RGBA, Box( Bump1 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tDiffuse1 < Channel( RGBA, Box( Diffuse1 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tSpecular1 < Channel( RGBA, Box( Specular1 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( Stage0, Linear, 8, "", "", "Doom 3,10/30", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+CreateInputTexture2D( Stage1, Linear, 8, "", "", "Doom 3,10/31", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+CreateInputTexture2D( Stage2, Linear, 8, "", "", "Doom 3,10/32", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+CreateInputTexture2D( Stage3, Linear, 8, "", "", "Doom 3,10/33", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+Texture2D g_tStage0 < Channel( RGBA, Box( Stage0 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tStage1 < Channel( RGBA, Box( Stage1 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tStage2 < Channel( RGBA, Box( Stage2 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tStage3 < Channel( RGBA, Box( Stage3 ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+
+CreateInputTextureCube( Cube, Linear, 8, "", "", "Doom 3,10/40", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+TextureCube g_tCube < Channel( RGBA, Box( Cube ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( Haze, Linear, 8, "", "", "Doom 3,10/50", Default4( 0.5, 0.5, 1.0, 1.0 ) );
+CreateInputTexture2D( HazeMask, Linear, 8, "", "", "Doom 3,10/51", Default4( 1.0, 1.0, 1.0, 1.0 ) );
+Texture2D g_tHaze < Channel( RGBA, Box( Haze ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tHazeMask < Channel( RGBA, Box( HazeMask ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+
+// x: stages drawn, y: instructions
+float4 g_vCounts < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/60" ); >;
+// Each layer's vertex colour, for its diffuse (x, z) and specular (y, w): 0 none, 1 modulate, 2 inverse
+float4 g_vLayerColors < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/61" ); >;
+// x: whether it's lit, y: how the lit layers repeat
+float4 g_vLit < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/62" ); >;
+// Each stage's source and destination blend factors, where its colour comes from (0 its image, 1 the cube reflected, 2 the
+// cube by the normal) and how it repeats
+float4 g_vStage0 < Default4( 1.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/63" ); >;
+float4 g_vStage1 < Default4( 1.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/64" ); >;
+float4 g_vStage2 < Default4( 1.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/65" ); >;
+float4 g_vStage3 < Default4( 1.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/66" ); >;
+// Each stage's vertex colour, and what it doesn't write (1 colour, 2 alpha)
+float4 g_vStageColors < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/67" ); >;
+float4 g_vMasks < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/68" ); >;
+// 1 for a sprite, 2 for a tube
+float g_flDeform < Default( 0.0 ); UiGroup( "Doom 3,10/69" ); >;
+// Heat haze: how fast its normal map scrolls (x, y), how much it bends (z), and its mask (w: 0 none, 1 mask, 2 mask by
+// vertex colour)
+float4 g_vHaze < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/70" ); >;
+
+#if ( S_HEAT_HAZE )
+	// The mount's copy of what each camera drew before anything translucent (Doom3FrameCopy.cs)
+	Texture2D g_tFrameCopy < Attribute( "Doom3FrameCopy" ); SrgbRead( false ); >;
+#endif
+// Kept by the mount for materials made before this shader; the stages are blended in full here
+float g_flBlendsAlpha < Default( 0.0 ); UiGroup( "Doom 3,10/71" ); >;
+
+// The game's framebuffer was gamma, and its numbers are too. The mount turns colours linear with this (MapLoader.cs).
+#define GAMMA 2.2
+
+float3 ToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ), 1.0 / GAMMA ); }
+float3 ToLinear( float3 gammaColor ) { return pow( max( gammaColor, 0.0 ), GAMMA ); }
+
+//-------------------------------------------------------------------------------------------------------------------------
+// Inputs
+//-------------------------------------------------------------------------------------------------------------------------
+
+struct VS_INPUT
 {
-	#include "common/vertexinput.hlsl"
-	float4 vColor : COLOR0 < Semantic( Color ); >;
+	#include "sbox/vertex_input.slangh"
+
+	// The mesh's own colour, which Doom 3's vertex colour stages use (vVertexColor is the instance's tint)
+	float4 vMeshColor : COLOR0 < Semantic( Color ); >;
 };
 
-struct PixelInput
+struct PS_INPUT
 {
-	#include "common/pixelinput.hlsl"
-	float4 vBumpDiffuse0 : TEXCOORD14;
-	float2 vSpecular0 : TEXCOORD15;
-	float4 vDiffuseColor0 : TEXCOORD16;
-	float4 vSpecularColor0 : TEXCOORD17;
-	float4 vStage01 : TEXCOORD18;
-	float4 vStage23 : TEXCOORD19;
-	float4 vStageColor0 : TEXCOORD20;
-	float4 vStageColor1 : TEXCOORD21;
-	float4 vStageColor2 : TEXCOORD22;
-	float4 vStageColor3 : TEXCOORD23;
-	// What alpha has to be more than, which is less than nothing for stages that don't test it.
-	nointerpolation float4 vTests : TEXCOORD24;
-	#if S_BLEND == 1
-		float4 vBakedColor : TEXCOORD29;
-	#endif
-	#if S_TWO_LAYERS
-		float4 vBumpDiffuse1 : TEXCOORD25;
-		float2 vSpecular1 : TEXCOORD26;
-		float4 vDiffuseColor1 : TEXCOORD27;
-		float4 vSpecularColor1 : TEXCOORD28;
-	#endif
+	#include "sbox/pixel_input.slangh"
+
+	float4 vMeshColor : TEXCOORD5;
+
+	// Texture coordinates through each texture's matrix, as the game's vertex programs make them
+	float4 vLayerUv0 : TEXCOORD8;   // bump 0, diffuse 0
+	float4 vLayerUv1 : TEXCOORD9;   // specular 0, bump 1
+	float4 vLayerUv2 : TEXCOORD10;  // diffuse 1, specular 1
+	float4 vStageUv01 : TEXCOORD11;
+	float4 vStageUv23 : TEXCOORD12;
+
+	// The numbers that the material's program worked out, the same at every vertex
+	nointerpolation float4 vDiffuseColor0 : TEXCOORD13;
+	nointerpolation float4 vDiffuseColor1 : TEXCOORD14;
+	nointerpolation float4 vSpecularColor0 : TEXCOORD15;  // with the diffuse alpha test in w
+	nointerpolation float4 vSpecularColor1 : TEXCOORD16;
+	nointerpolation float4 vStageColor0 : TEXCOORD17;
+	nointerpolation float4 vStageColor1 : TEXCOORD18;
+	nointerpolation float4 vStageColor2 : TEXCOORD19;
+	nointerpolation float4 vStageColor3 : TEXCOORD20;
+	nointerpolation float4 vStageTests : TEXCOORD21;      // what each stage's alpha is tested against; SKIP_STAGE when it's off
+
+	// For cube maps: the normal, and the way to the eye, in the model's own space (environment.vfp)
+	float3 vCubeNormalOs : TEXCOORD22;
+	float3 vCubeToEyeOs : TEXCOORD23;
+
+#if ( S_HEAT_HAZE )
+	// The scrolled coordinates of the haze's normal map (xy), and how far it moves the screen (z)
+	float4 vHaze : TEXCOORD24;
+#endif
 };
 
-VS
+// A stage alpha test that nothing passes stands for a stage whose condition is off
+#define NO_TEST -1.0
+#define SKIP_STAGE 1.0e9
+
+//=========================================================================================================================
+// Vertex stage
+//=========================================================================================================================
+
+#include "sbox/vertex_processing.slangh"
+
+#if ( PROGRAM == VFX_PROGRAM_VS )
+
+/// A table lookup, as Formats/Expression.cs's Table.Lookup: clamped tables span count - 1, others wrap around count.
+float Lookup( float index, int row, int count, bool clamped, bool snapped )
 {
-	#include "common/vertex.hlsl"
+	if ( count <= 1 )
+		return count == 1 ? g_tValues.Load( int3( 0, row, 0 ) ).x : 1.0;
 
-	// The first row has the numbers that stages use and the second which register has each of them instead, if any.
-	// The third has the instructions, and the rest are tables.
-	CreateInputTexture2D( ValueMap, Linear, 8, "None", "_values", "idTech 4", Default4( 0, 0, 0, 0 ) );
-	Texture2D g_tValues < Channel( RGBA, Box( ValueMap ), Linear ); OutputFormat( RGBA32323232F ); SrgbRead( false ); >;
-	// 1 for sprites and 2 for tubes.
-	float g_flDeform < Default( 0 ); >;
+	float position = index * ( clamped ? count - 1 : count );
+	position = clamped ? clamp( position, 0.0, count - 1.0 ) : position - floor( position / count ) * count;
+	int first = min( (int)position, count - 1 );
+	float value = g_tValues.Load( int3( first, row, 0 ) ).x;
+	if ( snapped )
+		return value;
+	int next = clamped ? min( first + 1, count - 1 ) : ( first + 1 ) % count;
+	return lerp( value, g_tValues.Load( int3( next, row, 0 ) ).x, position - first );
+}
 
-	#define MaxInstructions 128
-	static const int LayerValues = 28;
-	static const int StageValues = 12;
-	static const int Layers = 2;
-
-	float LookUp( float index, int row, float count, bool clamps, bool snaps )
+/// One operation (Formats/Expression.cs's Apply).
+float Operate( int code, float a, float b )
+{
+	switch ( code )
 	{
-		float position = index * (clamps ? count - 1 : count);
-		position = clamps ? clamp( position, 0, count - 1 ) : position - floor( position / count ) * count;
-		float first = min( floor( position ), count - 1 );
-		float second = clamps ? min( first + 1, count - 1 ) : fmod( first + 1, count );
-		float value = g_tValues.Load( int3( first, row, 0 ) ).r;
-		return snaps ? value : lerp( value, g_tValues.Load( int3( second, row, 0 ) ).r, position - first );
+		case 0: return a + b;
+		case 1: return a - b;
+		case 2: return a * b;
+		case 3: return b == 0.0 ? 0.0 : a / b;
+		case 4: return (int)b == 0 ? 0.0 : (float)( (int)a % (int)b );
+		case 5: return a > b ? 1.0 : 0.0;
+		case 6: return a >= b ? 1.0 : 0.0;
+		case 7: return a < b ? 1.0 : 0.0;
+		case 8: return a <= b ? 1.0 : 0.0;
+		case 9: return a == b ? 1.0 : 0.0;
+		case 10: return a != b ? 1.0 : 0.0;
+		case 11: return ( a != 0.0 && b != 0.0 ) ? 1.0 : 0.0;
+		case 12: return ( a != 0.0 || b != 0.0 ) ? 1.0 : 0.0;
 	}
+	return 0.0;
+}
 
-	static float registers[MaxInstructions];
+/// The material's numbers at this time: its program run through once into its registers.
+struct Program
+{
+	float Registers[MAX_INSTRUCTIONS];
 
-	void RunInstructions()
+	[mutating]
+	void Run()
 	{
-		int count = min( (int)g_vCounts.y, MaxInstructions );
-		for ( int i = 0; i < count; i++ )
+		int count = min( (int)g_vCounts.y, MAX_INSTRUCTIONS );
+		[loop]
+		for ( int n = 0; n < count; n++ )
 		{
-			float4 instruction = g_tValues.Load( int3( i, 2, 0 ) );
-			int operation = (int)instruction.x;
-			float a = registers[clamp( (int)instruction.y, 0, MaxInstructions - 1 )];
-			float b = registers[clamp( (int)instruction.z, 0, MaxInstructions - 1 )];
-			float value = 0;
-			switch ( operation )
+			float4 instruction = g_tValues.Load( int3( n, INSTRUCTION_ROW, 0 ) );
+			int code = (int)instruction.x;
+			float result;
+			if ( code == CODE_CONSTANT ) result = instruction.y;
+			else if ( code == CODE_TIME ) result = g_flTime;
+			else if ( code >= CODE_LOOKUP )
 			{
-				case 0: value = a + b; break;
-				case 1: value = a - b; break;
-				case 2: value = a * b; break;
-				case 3: value = b == 0 ? 0 : a / b; break;
-				case 4: value = trunc( b ) == 0 ? 0 : fmod( trunc( a ), trunc( b ) ); break;
-				case 5: value = a > b; break;
-				case 6: value = a >= b; break;
-				case 7: value = a < b; break;
-				case 8: value = a <= b; break;
-				case 9: value = a == b; break;
-				case 10: value = a != b; break;
-				case 11: value = a != 0 && b != 0; break;
-				case 12: value = a != 0 || b != 0; break;
-				case 13: value = instruction.y; break;
-				case 14: value = g_flTime; break;
-				default:
-				{
-					int flags = operation - 15;
-					value = LookUp( a, (int)instruction.z, instruction.w, (flags & 1) != 0, (flags & 2) != 0 );
-					break;
-				}
+				int flags = code - CODE_LOOKUP;
+				result = Lookup( Registers[(int)instruction.y], (int)instruction.z, (int)instruction.w, ( flags & 1 ) != 0, ( flags & 2 ) != 0 );
 			}
-			registers[i] = value;
+			else result = Operate( code, Registers[(int)instruction.y], Registers[(int)instruction.z] );
+			Registers[n] = result;
 		}
 	}
 
-	float4 ReadValues( int index )
+	/// The value at a place: as it was at first, or from the register that works it out.
+	float Value( int index )
 	{
-		float4 values = g_tValues.Load( int3( index / 4, 0, 0 ) );
-		if ( g_vCounts.y < 0.5 )
-			return values;
-		float4 sources = g_tValues.Load( int3( index / 4, 1, 0 ) );
-		for ( int i = 0; i < 4; i++ )
+		int texel = index >> 2;
+		int part = index & 3;
+		float initial = g_tValues.Load( int3( texel, VALUE_ROW, 0 ) )[part];
+		float source = g_tValues.Load( int3( texel, SOURCE_ROW, 0 ) )[part];
+		return source < 0.0 ? initial : Registers[(int)source];
+	}
+
+	/// Texture coordinates through the matrix whose two rows start at a place (s' = M00 s + M01 t + M02).
+	float2 Transform( int index, float2 uv )
+	{
+		float3 st = float3( uv, 1.0 );
+		return float2( dot( float3( Value( index ), Value( index + 1 ), Value( index + 2 ) ), st ),
+			dot( float3( Value( index + 3 ), Value( index + 4 ), Value( index + 5 ) ), st ) );
+	}
+
+	float4 Value4( int index ) { return float4( Value( index ), Value( index + 1 ), Value( index + 2 ), Value( index + 3 ) ); }
+	float3 Value3( int index ) { return float3( Value( index ), Value( index + 1 ), Value( index + 2 ) ); }
+};
+
+/// A sprite's corners, from the viewer's top left around (Doom3.exe 0x4C2460): which way along left and up, and the texture
+/// coordinates the game gives them.
+void SpriteCorner( int corner, out float2 sides, out float2 uv )
+{
+	if ( corner == 1 ) { sides = float2( 1, 1 ); uv = float2( 0, 0 ); }
+	else if ( corner == 2 ) { sides = float2( -1, 1 ); uv = float2( 1, 0 ); }
+	else if ( corner == 3 ) { sides = float2( -1, -1 ); uv = float2( 1, 1 ); }
+	else { sides = float2( 1, -1 ); uv = float2( 0, 1 ); }
+}
+
+[shader( "vertex" )] PS_INPUT MainVs( VS_INPUT i )
+{
+	PS_INPUT o = VS_CommonProcessing( i );
+	float2 uv = i.vTexCoord.xy;
+
+	float3 vNormalOs;
+	float4 vTangentOs;
+	VS_DecodeObjectSpaceNormalAndTangent( i, vNormalOs, vTangentOs );
+
+#if ( D_CS_VERTEX_ANIMATION )
+	// Skinned on the GPU already, in the world: no model space to speak of
+	o.vCubeNormalOs = o.vNormalWs.xyz;
+	o.vCubeToEyeOs = g_vCameraPositionWs - o.vPositionWs;
+#else
+	float3x4 matObjectToWorld = GetTransformMatrix( i.nInstanceTransformID, i.nBoneIndex.x );
+	float3x3 matObjectToWorld3 = (float3x3)matObjectToWorld;
+
+	// Sprites and tubes turn to face the viewer. The mount puts what they need where the normal and tangent are.
+	[branch]
+	if ( g_flDeform > 0.5 )
+	{
+		float3 vMiddleWs = mul( matObjectToWorld, float4( i.vPositionOs.xyz + vTangentOs.xyz, 1.0 ) );
+		float3 vUpWs = normalize( g_vCameraUpDirWs );
+		float3 vLeftWs = normalize( cross( vUpWs, g_vCameraDirWs ) );
+		float3 vPositionWs = o.vPositionWs;
+
+		if ( g_flDeform < 1.5 )
 		{
-			if ( sources[i] >= 0 )
-				values[i] = registers[clamp( (int)sources[i], 0, MaxInstructions - 1 )];
+			// A sprite: its corner (1 to 4; mirroring turns the sign over), and its size from the first corner
+			int corner = (int)round( abs( vTangentOs.w ) );
+			if ( corner > 0 )
+			{
+				float flRadius = length( mul( matObjectToWorld3, vNormalOs ) ) * 0.707;
+				float2 sides;
+				SpriteCorner( corner, sides, uv );
+				vPositionWs = vMiddleWs + ( vLeftWs * sides.x + vUpWs * sides.y ) * flRadius;
+				o.vNormalWs = -g_vCameraDirWs;
+				o.vTangentUWs = -vLeftWs;
+				o.vTangentVWs = -vUpWs;
+			}
 		}
-		return values;
-	}
-
-	float2 Transform( float2 uv, float3 u, float3 v )
-	{
-		return float2( dot( float3( uv, 1 ), u ), dot( float3( uv, 1 ), v ) );
-	}
-
-	float4 ApplyVertexColor( float4 color, float4 baked, float mode )
-	{
-		return mode < 0.5 ? color : color * (mode < 1.5 ? baked : 1 - baked);
-	}
-
-	void EvaluateLayer( int index, float2 uv, float4 baked, float2 modes, out float4 bumpDiffuse, out float2 specular, out float4 diffuseColor, out float4 specularColor )
-	{
-		int first = index * LayerValues;
-		float4 a = ReadValues( first ), b = ReadValues( first + 4 ), c = ReadValues( first + 8 ), d = ReadValues( first + 12 );
-		float4 e = ReadValues( first + 16 ), f = ReadValues( first + 20 ), g = ReadValues( first + 24 );
-		bumpDiffuse = float4( Transform( uv, a.xyz, float3( a.w, b.xy ) ), Transform( uv, float3( b.zw, c.x ), c.yzw ) );
-		specular = Transform( uv, d.xyz, float3( d.w, e.xy ) );
-		diffuseColor = ApplyVertexColor( float4( e.zw, f.xy ), baked, modes.x );
-		// What's left is what alpha has to be more than.
-		specularColor = float4( ApplyVertexColor( float4( f.zw, g.x, 1 ), baked, modes.y ).rgb, g.y );
-	}
-
-	void EvaluateStage( int index, float2 uv, float4 baked, out float2 stageUv, out float4 color, out float test )
-	{
-		int first = Layers * LayerValues + index * StageValues;
-		float4 a = ReadValues( first ), b = ReadValues( first + 4 ), c = ReadValues( first + 8 );
-		stageUv = Transform( uv, a.xyz, float3( a.w, b.xy ) );
-		color = ApplyVertexColor( float4( b.zw, c.xy ), baked, g_vStageColors[index] );
-		// Stages that are off can't pass.
-		test = c.w != 0 ? c.z : 1000;
-	}
-
-	PixelInput MainVs( VertexInput v )
-	{
-		PixelInput i = ProcessVertex( v );
-
-		if ( g_flDeform > 0.5 )
+		else
 		{
-			// The tangent points to the middle of the sprite, or to that of the end of the tube.
-			float3x4 toWorld = GetTransformMatrix( v.nInstanceTransformID );
-			float3 toMiddle = mul( (float3x3)toWorld, v.vTangentUOs_flTangentVSign.xyz );
-			float3 middle = i.vPositionWs + toMiddle;
-			if ( g_flDeform < 1.5 )
-			{
-				float radius = length( toMiddle ) * 0.70710678;
-				float2 side = v.vTexCoord.xy * 2 - 1;
-				float3 right = normalize( cross( g_vCameraDirWs.xyz, g_vCameraUpDirWs.xyz ) );
-				i.vPositionWs = middle + (right * side.x - g_vCameraUpDirWs.xyz * side.y) * radius;
-			}
-			else
-			{
-				float3 axis = normalize( mul( (float3x3)toWorld, v.vNormalOs.xyz ) );
-				float3 across = normalize( cross( axis, g_vCameraPositionWs - middle ) );
-				i.vPositionWs = middle + across * length( toMiddle ) * v.vTangentUOs_flTangentVSign.w;
-			}
-			i.vPositionPs = Position3WsToPs( i.vPositionWs );
-			i.vNormalWs = normalize( g_vCameraPositionWs - middle );
+			// A tube: each end faces the viewer at its own width, across the axis
+			float flHalfWidth = length( mul( matObjectToWorld3, vTangentOs.xyz ) );
+			float3 vAxisWs = mul( matObjectToWorld3, vNormalOs );
+			float3 vAcross = cross( vAxisWs, vMiddleWs - g_vCameraPositionWs );
+			float flAcross = length( vAcross );
+			vAcross = flAcross > 1.0e-6 ? vAcross / flAcross : float3( 0, 0, 0 );
+			// The game works in the model's space, so a mirrored model turns the sides over
+			float flSide = vTangentOs.w * ( determinant( matObjectToWorld3 ) < 0.0 ? -1.0 : 1.0 );
+			vPositionWs = vMiddleWs + vAcross * flSide * flHalfWidth;
+			float3 vAlong = flAcross > 1.0e-6 ? normalize( vAxisWs ) : float3( 1, 0, 0 );
+			o.vNormalWs = normalize( g_vCameraPositionWs - vMiddleWs );
+			o.vTangentUWs = vAlong;
+			o.vTangentVWs = vAcross;
 		}
 
-		RunInstructions();
-		float2 uv = v.vTexCoord.xy;
-		#if S_BLEND == 1
-			i.vBakedColor = v.vColor;
-		#endif
-		EvaluateLayer( 0, uv, v.vColor, g_vLayerColors.xy, i.vBumpDiffuse0, i.vSpecular0, i.vDiffuseColor0, i.vSpecularColor0 );
-		#if S_TWO_LAYERS
-			EvaluateLayer( 1, uv, v.vColor, g_vLayerColors.zw, i.vBumpDiffuse1, i.vSpecular1, i.vDiffuseColor1, i.vSpecularColor1 );
-		#endif
-		EvaluateStage( 0, uv, v.vColor, i.vStage01.xy, i.vStageColor0, i.vTests.x );
-		EvaluateStage( 1, uv, v.vColor, i.vStage01.zw, i.vStageColor1, i.vTests.y );
-		EvaluateStage( 2, uv, v.vColor, i.vStage23.xy, i.vStageColor2, i.vTests.z );
-		EvaluateStage( 3, uv, v.vColor, i.vStage23.zw, i.vStageColor3, i.vTests.w );
-		return FinalizeVertex( i );
+		o.vPositionWs = vPositionWs;
+		o.vPositionPs = Position3WsToPs( vPositionWs );
+		vNormalOs = mul( transpose( matObjectToWorld3 ), o.vNormalWs.xyz );
+	}
+
+	o.vCubeNormalOs = vNormalOs;
+	// Directions only matter, so the transpose stands in for the inverse
+	o.vCubeToEyeOs = mul( transpose( matObjectToWorld3 ), g_vCameraPositionWs - o.vPositionWs );
+#endif
+
+	o.vMeshColor = i.vMeshColor;
+
+	Program program;
+	program.Run();
+
+	// The lit layers: bump, diffuse and specular coordinates, colours and the diffuse alpha test
+	o.vLayerUv0 = float4( program.Transform( 0, uv ), program.Transform( 6, uv ) );
+	o.vLayerUv1 = float4( program.Transform( 12, uv ), 0, 0 );
+	o.vDiffuseColor0 = program.Value4( 18 );
+	o.vSpecularColor0 = float4( program.Value3( 22 ), program.Value( 25 ) );
+#if ( S_TWO_LAYERS )
+	o.vLayerUv1.zw = program.Transform( LAYER_VALUES + 0, uv );
+	o.vLayerUv2 = float4( program.Transform( LAYER_VALUES + 6, uv ), program.Transform( LAYER_VALUES + 12, uv ) );
+	o.vDiffuseColor1 = program.Value4( LAYER_VALUES + 18 );
+	o.vSpecularColor1 = float4( program.Value3( LAYER_VALUES + 22 ), program.Value( LAYER_VALUES + 25 ) );
+#else
+	o.vLayerUv2 = 0;
+	o.vDiffuseColor1 = 0;
+	o.vSpecularColor1 = float4( 0, 0, 0, NO_TEST );
+#endif
+
+	// The stages: coordinates, colour, and the alpha test, or nothing passing when the stage's condition is off
+	float4 tests = SKIP_STAGE;
+	float4 stageUv[2] = { float4( 0, 0, 0, 0 ), float4( 0, 0, 0, 0 ) };
+	float4 colors[MAX_STAGES];
+	int stages = (int)g_vCounts.x;
+	[unroll]
+	for ( int s = 0; s < MAX_STAGES; s++ )
+	{
+		int at = FIRST_STAGE_VALUE + s * STAGE_VALUES;
+		colors[s] = 0;
+		if ( s < stages )
+		{
+			float2 st = program.Transform( at, uv );
+			if ( ( s & 1 ) == 0 ) stageUv[s >> 1].xy = st; else stageUv[s >> 1].zw = st;
+			colors[s] = program.Value4( at + 6 );
+			tests[s] = program.Value( at + 11 ) != 0.0 ? program.Value( at + 10 ) : SKIP_STAGE;
+		}
+	}
+	o.vStageUv01 = stageUv[0];
+	o.vStageUv23 = stageUv[1];
+	o.vStageColor0 = colors[0];
+	o.vStageColor1 = colors[1];
+	o.vStageColor2 = colors[2];
+	o.vStageColor3 = colors[3];
+	o.vStageTests = tests;
+
+#if ( S_HEAT_HAZE )
+	{
+		// heatHaze.vfp: the normal map scrolls; the bend shrinks with distance (the projection's x scale over depth, no
+		// nearer than 1) and is kept to 0.02 so it doesn't go wild up close
+		float3 vRightWs = cross( g_vCameraDirWs, g_vCameraUpDirWs );
+		float4 vSide = Position3WsToPs( g_vCameraPositionWs + g_vCameraDirWs + vRightWs );
+		float flScaleX = abs( vSide.x / vSide.w );
+		float flDepth = dot( o.vPositionWs - g_vCameraPositionWs, g_vCameraDirWs );
+		float flBend = min( flScaleX / max( flDepth, 1.0 ), 0.02 ) * g_vHaze.z;
+		o.vHaze = float4( uv + g_vHaze.xy * g_flTime, flBend, 0 );
+	}
+#endif
+
+	return VS_CommonProcessing_Post( o );
+}
+
+#endif
+
+//=========================================================================================================================
+// Pixel stage
+//=========================================================================================================================
+
+// The pixel stage's states (depth, culling) and the final combiner's lighting, fog and light loop, without the standard
+// shading model, which this shader doesn't use
+#include "sbox/pixel_states.slangh"
+#include "sbox/gbuffer.slangh"
+
+#if ( S_BLEND == 1 )
+	// Premultiplied: what the stages add, and how much of what's behind them is left (alpha is one minus that)
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, ONE );
+	RenderState( DstBlend, INV_SRC_ALPHA );
+#elif ( S_BLEND == 2 )
+	// Stages that only darken what's behind them: what's behind times what the shader gives
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, DEST_COLOR );
+	RenderState( DstBlend, ZERO );
+#endif
+
+#if ( PROGRAM == VFX_PROGRAM_PS )
+
+/// An image as a stage or layer repeats it: 0 wraps, 1 clamps, 2 is black and clear outside it, 3 is clear outside it.
+float4 SampleRepeating( Texture2D image, float2 uv, int repeat )
+{
+	if ( repeat == 0 ) return image.Sample( g_sTrilinearWrap, uv );
+	float4 color = image.Sample( g_sTrilinearClamp, uv );
+	bool outside = any( uv < 0.0 ) || any( uv > 1.0 );
+	if ( repeat == 2 && outside ) return 0;
+	if ( repeat == 3 && outside ) color.a = 0;
+	return color;
+}
+
+/// Vertex colour by its mode: 0 none, 1 modulate, 2 inverse (interaction.vfp's env[16] and env[17]).
+float4 VertexColorBy( int mode, float4 color )
+{
+	if ( mode == 1 ) return color;
+	if ( mode == 2 ) return 1.0 - color;
+	return 1.0;
+}
+
+/// _specularTable (Doom3.exe 0x479210): 256 texels of trunc( 255 max( 0, 4x - 3 )² ), read with linear filtering and
+/// clamped at its ends.
+float SpecularTableTexel( float i )
+{
+	float f = max( 0.0, ( i / 255.0 - 0.75 ) * 4.0 );
+	return floor( f * f * 255.0 ) / 255.0;
+}
+
+float SpecularTable( float x )
+{
+	float position = saturate( x ) * 256.0 - 0.5;
+	float first = clamp( floor( position ), 0.0, 255.0 );
+	float next = min( first + 1.0, 255.0 );
+	return lerp( SpecularTableTexel( first ), SpecularTableTexel( next ), saturate( position - first ) );
+}
+
+/// What a lit layer gives each light, read before the light loop.
+struct LitLayer
+{
+	float3 Normal;      // tangent space, from the bump map, not normalized (interaction.vfp doesn't)
+	float3 Diffuse;     // the diffuse image by its colour and vertex colour
+	float3 Specular;    // the specular image doubled, by its colour and vertex colour
+};
+
+LitLayer ReadLayer( Texture2D bump, Texture2D diffuse, Texture2D specular, float2 bumpUv, float2 diffuseUv, float2 specularUv,
+	float4 diffuseColor, float3 specularColor, int repeat, float4 diffuseVertex, float4 specularVertex )
+{
+	LitLayer layer;
+	// The game reads x from alpha, where its loader moves red; the mount's images keep it in red
+	layer.Normal = SampleRepeating( bump, bumpUv, repeat ).rgb * 2.0 - 1.0;
+	layer.Diffuse = SampleRepeating( diffuse, diffuseUv, repeat ).rgb * diffuseColor.rgb * diffuseVertex.rgb;
+	layer.Specular = SampleRepeating( specular, specularUv, repeat ).rgb * 2.0 * specularColor * specularVertex.rgb;
+	return layer;
+}
+
+/// One light on one layer, as interaction.vfp lights it: N.L (not clamped) by the light's images, times the diffuse plus the
+/// specular table at N.H, clamped as the framebuffer clamped each light.
+float3 Interact( LitLayer layer, float3 toLightTs, float3 halfTs, float3 light, float3 diffuseColor, float3 specularColor )
+{
+	float3 amount = dot( toLightTs, layer.Normal ) * light;
+	float3 color = layer.Diffuse * diffuseColor + SpecularTable( dot( halfTs, layer.Normal ) ) * layer.Specular * specularColor;
+	return saturate( amount * color );
+}
+
+/// The light's record, if its fog strength points at one: 1 and a little more, the index of the record's texture and a tag.
+bool FindRecord( BinnedLight light, out int record )
+{
+	record = 0;
+	float strength = light.FogIntensity;
+	if ( strength <= 1.0 || strength >= 2.0 )
+		return false;
+	uint bits = (uint)round( ( strength - 1.0 ) * 1048576.0 );
+	if ( ( bits & 7 ) != RECORD_TAG )
+		return false;
+	record = (int)( bits >> 3 );
+	return Bindless::GetTexture2D( record ).Load( int3( 4, 0, 0 ) ).w == RECORD_MARK;
+}
+
+/// A light image through its projection, with the gradients worked out from the position's (the loop's lanes diverge).
+float3 LightImage( int index, float2 uv, float2 uvDdx, float2 uvDdy )
+{
+	if ( index < 0 ) return 1.0;
+	return Bindless::GetTexture2D( index ).SampleGrad( g_sTrilinearClamp, uv, uvDdx, uvDdy ).rgb;
+}
+
+/// Each light on the lit layers, in gamma space, as the game adds them up.
+float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, float3 vTangentUWs, float3 vTangentVWs,
+	LitLayer layer0, LitLayer layer1, bool twoLayers )
+{
+	float3 total = 0;
+
+	// Taken in uniform control flow, for the shadows and the light images' gradients
+	float3 vReceiverNormalWs = ComputeShadowReceiverNormal( vPositionWs );
+	float3 vPositionDdx = ddx( vPositionWs );
+	float3 vPositionDdy = ddy( vPositionWs );
+	float3 vToEyeWs = normalize( g_vCameraPositionWs - vPositionWs );
+
+	ClusterRange range = Cluster::Query( ClusterItemType_Light, vPositionSs );
+	[loop]
+	for ( uint n = 0; n < range.Count; n++ )
+	{
+		BinnedLight light = DynamicLightConstantByIndex( Cluster::LoadItem( range, n ) );
+		float3 vToLightWs = light.GetPosition() - vPositionWs;
+		if ( light.Type != LightType::LightTypeDirectional && dot( vToLightWs, vToLightWs ) > light.RadiusSquared )
+			continue;
+
+		float3 diffuseColor = light.IsDiffuseEnabled() ? 1.0 : 0.0;
+		float3 specularColor = light.IsSpecularEnabled() ? 1.0 : 0.0;
+		float3 lit;
+		float3 toLightTs;
+
+		int record;
+		if ( FindRecord( light, record ) )
+		{
+			Texture2D data = Bindless::GetTexture2D( record );
+			float4 planeS = data.Load( int3( 0, 0, 0 ) );
+			float4 planeT = data.Load( int3( 1, 0, 0 ) );
+			float4 planeQ = data.Load( int3( 2, 0, 0 ) );
+			float4 planeFalloff = data.Load( int3( 3, 0, 0 ) );
+			float4 images = data.Load( int3( 4, 0, 0 ) );
+			// The game lights from the light's origin; the engine's light is at its center, where shadows come from
+			vToLightWs = data.Load( int3( 5, 0, 0 ) ).xyz - vPositionWs;
+
+			// The projection divides by q (TXP); behind it the game has nothing to light
+			float4 position = float4( vPositionWs, 1.0 );
+			float s = dot( position, planeS ), t = dot( position, planeT ), q = dot( position, planeQ ), f = dot( position, planeFalloff );
+			if ( q <= 0.0 )
+				continue;
+
+			float3 dsx = float3( dot( vPositionDdx, planeS.xyz ), dot( vPositionDdx, planeT.xyz ), dot( vPositionDdx, planeQ.xyz ) );
+			float3 dsy = float3( dot( vPositionDdy, planeS.xyz ), dot( vPositionDdy, planeT.xyz ), dot( vPositionDdy, planeQ.xyz ) );
+			float2 st = float2( s, t ) / q;
+			float2 stDdx = ( dsx.xy - st * dsx.z ) / q;
+			float2 stDdy = ( dsy.xy - st * dsy.z ) / q;
+			float3 projected = LightImage( (int)images.x, st, stDdx, stDdy );
+			float3 falloff = LightImage( (int)images.y, float2( f, 0.5 ), float2( dot( vPositionDdx, planeFalloff.xyz ), 0 ), float2( dot( vPositionDdy, planeFalloff.xyz ), 0 ) );
+
+			lit = projected * falloff * ToGamma( light.Color );
+			// Ambient lights bind a cube of one colour where the light's direction would be (Doom3.exe's _ambient)
+			if ( images.z > 0.5 ) toLightTs = float3( 0.5, 0.115, 0.8925 ) * 2.0 - 1.0;
+			else toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
+		}
+		else
+		{
+			// A light that isn't the game's (a flashlight of the engine's): its own falloff and cone, in gamma space
+			float flDistSq = dot( vToLightWs, vToLightWs );
+			float3 vDirection = vToLightWs * rsqrt( max( flDistSq, 1.0e-6 ) );
+			float flCone = dot( vDirection, -light.GetDirection() ) - light.SpotLightInnerOuterConeCosines.y;
+			if ( flCone <= 0.0 )
+				continue;
+			float flMask = CalculateDistanceFalloff( flDistSq, light.LinearFalloff, light.QuadraticFalloff, light.FalloffBias, 1.0 ) * flCone * light.SpotLightInnerOuterConeCosines.z;
+			lit = ToGamma( light.Color * flMask );
+			toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
+		}
+
+		// The half angle comes from where the light is, ambient lights too
+		float3 vHalfWs = normalize( vToLightWs ) + vToEyeWs;
+		float3 halfTs = normalize( float3( dot( vTangentUWs, vHalfWs ), dot( vTangentVWs, vHalfWs ), dot( vNormalWs, vHalfWs ) ) );
+
+		float3 sum = Interact( layer0, toLightTs, halfTs, lit, diffuseColor, specularColor );
+		if ( twoLayers )
+			sum += Interact( layer1, toLightTs, halfTs, lit, diffuseColor, specularColor );
+
+		total += sum * LightShadow::Visibility( light, vPositionWs, vReceiverNormalWs, vPositionSs.xy, 1.0 );
+	}
+
+	// The engine's sun, which the game hasn't got, lit the same way
+	if ( g_DirectionalLightEnabled )
+	{
+		float3 vToLightWs = -normalize( g_DirectionalLightDirection.xyz );
+		float3 toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
+		float3 vHalfWs = vToLightWs + vToEyeWs;
+		float3 halfTs = normalize( float3( dot( vTangentUWs, vHalfWs ), dot( vTangentVWs, vHalfWs ), dot( vNormalWs, vHalfWs ) ) );
+		float3 lit = ToGamma( g_DirectionalLightColor.rgb );
+		float3 sum = Interact( layer0, toLightTs, halfTs, lit, 1.0, 1.0 );
+		if ( twoLayers )
+			sum += Interact( layer1, toLightTs, halfTs, lit, 1.0, 1.0 );
+		total += sum * LightShadow::Sun( vPositionWs - g_vHighPrecisionLightingOffsetWs.xyz, vReceiverNormalWs, vPositionSs );
+	}
+
+	// The framebuffer couldn't go past one
+	return saturate( total );
+}
+
+/// A blend factor as a + b D, where D is what was behind the surface before it was drawn (unknown for translucent
+/// surfaces, so what's drawn is kept as A + B D). Factors that read the destination's alpha across to colour take D's alpha
+/// as one when it isn't known.
+void Factor( int factor, float4 src, float4 A, float4 B, out float4 a, out float4 b )
+{
+	a = 0;
+	b = 0;
+	float destAlpha = A.a + B.a;
+	switch ( factor )
+	{
+		case 1: a = 1; break;                                       // one
+		case 2: a = src; break;                                     // source colour
+		case 3: a = 1.0 - src; break;                               // one minus source colour
+		case 4: a = src.a; break;                                   // source alpha
+		case 5: a = 1.0 - src.a; break;                             // one minus source alpha
+		case 6: a = A; b = B; break;                                // destination colour
+		case 7: a = 1.0 - A; b = -B; break;                         // one minus destination colour
+		case 8: a = destAlpha; break;                               // destination alpha
+		case 9: a = 1.0 - destAlpha; break;                         // one minus destination alpha
+		case 10: a = float4( min( src.a, 1.0 - destAlpha ).xxx, 1.0 ); break;  // source alpha saturate
 	}
 }
 
-PS
+/// One stage blended over what's been drawn: src SF + dest DF, then clamped as the framebuffer clamped it where it's known.
+void Blend( float4 src, float4 settings, int mask, inout float4 A, inout float4 B )
 {
-	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
-	StaticCombo( S_HEAT_HAZE, F_HEAT_HAZE, Sys( ALL ) );
+	float4 sa, sb, da, db;
+	Factor( (int)settings.x, src, A, B, sa, sb );
+	Factor( (int)settings.y, src, A, B, da, db );
 
-	#if S_BLEND
-		#define BLEND_MODE_ALREADY_SET
-		#define DEPTH_STATE_ALREADY_SET
-	#endif
-	#include "common/pixel.hlsl"
+	float4 newA = src * sa + A * da;
+	// Destination factors that read the destination square it: taken as D, which it is at the ends
+	float4 newB = src * sb + A * db + B * da + B * db;
+	if ( all( newB == 0.0 ) )
+		newA = saturate( newA );
 
-	#if S_BLEND
-		RenderState( DepthEnable, true );
-		RenderState( DepthFunc, GREATER_EQUAL );
-		RenderState( DepthWriteEnable, false );
-		RenderState( BlendEnable, true );
-		#if S_BLEND == 1
-			RenderState( SrcBlend, ONE );
-			RenderState( DstBlend, INV_SRC_ALPHA );
-		#else
-			RenderState( SrcBlend, DEST_COLOR );
-			RenderState( DstBlend, ZERO );
-		#endif
-		RenderState( SrcBlendAlpha, ZERO );
-		RenderState( DstBlendAlpha, ONE );
-		RenderState( ColorWriteEnable0, RGB );
-	#endif
-	BoolAttribute( renderbackfaces, F_RENDER_BACKFACES != 0 );
-
-	static const float Gamma = 2.2;
-	float3 ToGamma( float3 color ) { return pow( max( color, 0 ), 1 / Gamma ); }
-	float3 ToLinear( float3 color ) { return pow( max( color, 0 ), Gamma ); }
-
-	SamplerState g_sWrap < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
-	SamplerState g_sClamp < Filter( ANISO ); AddressU( CLAMP ); AddressV( CLAMP ); >;
-
-	#define COLOR_TEXTURE( name, input ) CreateInputTexture2D( input, Linear, 8, "None", "_color", "idTech 4", Default4( 1, 1, 1, 1 ) ); \
-		Texture2D name < Channel( RGBA, Box( input ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
-	#define NORMAL_TEXTURE( name, input ) CreateInputTexture2D( input, Linear, 8, "None", "_normal", "idTech 4", Default4( 0.5, 0.5, 1, 1 ) ); \
-		Texture2D name < Channel( RGBA, Box( input ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
-	NORMAL_TEXTURE( g_tBump0, BumpMap )
-	COLOR_TEXTURE( g_tDiffuse0, DiffuseMap )
-	COLOR_TEXTURE( g_tSpecular0, SpecularMap )
-	#if S_TWO_LAYERS
-		NORMAL_TEXTURE( g_tBump1, BumpMap1 )
-		COLOR_TEXTURE( g_tDiffuse1, DiffuseMap1 )
-		COLOR_TEXTURE( g_tSpecular1, SpecularMap1 )
-	#endif
-	COLOR_TEXTURE( g_tStage0, Stage0 )
-	COLOR_TEXTURE( g_tStage1, Stage1 )
-	COLOR_TEXTURE( g_tStage2, Stage2 )
-	COLOR_TEXTURE( g_tStage3, Stage3 )
-	CreateInputTextureCube( CubeMap, Linear, 8, "None", "_cube", "idTech 4", Default4( 0, 0, 0, 1 ) );
-	TextureCube g_tCube < Channel( RGBA, Box( CubeMap ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
-	TextureAttribute( RepresentativeTexture, g_tDiffuse0 );
-
-	// Whether it's lit, and whether the edges of the textures are repeated.
-	float4 g_vLit < Default4( 0, 0, 0, 0 ); >;
-	// Whether it blends by its own alpha, by which colors have already been multiplied.
-	float g_flBlendsAlpha < Default( 0 ); >;
-	// The factors for what's drawn and what's behind, where the texture comes from, and how it repeats.
-	float4 g_vStage0 < Default4( 1, 0, 0, 0 ); >;
-	float4 g_vStage1 < Default4( 1, 0, 0, 0 ); >;
-	float4 g_vStage2 < Default4( 1, 0, 0, 0 ); >;
-	float4 g_vStage3 < Default4( 1, 0, 0, 0 ); >;
-	// What isn't drawn by each stage, as 1 for colors and 2 for alpha.
-	float4 g_vMasks < Default4( 0, 0, 0, 0 ); >;
-
-	static const int RepeatClamp = 1;
-	static const int RepeatZero = 2;
-	static const int RepeatZeroAlpha = 3;
-
-	static const int SourceReflection = 1;
-	static const int SourceNormal = 2;
-
-	float4 SampleRepeated( Texture2D tex, float2 uv, float repeat )
-	{
-		int kind = (int)(repeat + 0.5);
-		if ( kind == 0 )
-			return tex.Sample( g_sWrap, uv );
-		float4 color = tex.Sample( g_sClamp, uv );
-		bool outside = any( uv < 0 ) || any( uv > 1 );
-		if ( outside && kind == RepeatZero )
-			return float4( 0, 0, 0, 1 );
-		if ( outside && kind == RepeatZeroAlpha )
-			return 0;
-		return color;
-	}
-
-	#if S_HEAT_HAZE
-		#include "common/classes/Depth.hlsl"
-		BoolAttribute( bWantsFBCopyTexture, true );
-		Texture2D g_tFrame < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;
-		NORMAL_TEXTURE( g_tHaze, HazeMap )
-		COLOR_TEXTURE( g_tHazeMask, HazeMask )
-		// How fast it moves, how much it bends, and 1 if it has a mask or 2 if that's multiplied by vertex colors.
-		float4 g_vHaze < Default4( 0, 0, 1, 0 ); >;
-
-		// The farthest that it's ever bent, as a part of the screen.
-		static const float MaxHaze = 0.02;
-
-		// What's behind, bent by the slope of a texture. The game takes that as if it were the screen's.
-		float3 Haze( float2 uv, float4 position, float4 baked )
-		{
-			float2 slope = g_tHaze.Sample( g_sWrap, uv + g_vHaze.xy * g_flTime ).xy * 2 - 1;
-			if ( g_vHaze.w > 0.5 )
-			{
-				float2 mask = g_tHazeMask.Sample( g_sWrap, uv ).xy;
-				if ( g_vHaze.w > 1.5 )
-					mask *= baked.xy;
-				clip( mask - 0.01 );
-				slope *= mask;
-			}
-			float depth = Depth::Linearize( position.z, position.xy );
-			float strength = min( g_matViewToProjection[0][0] / max( depth, 1 ), MaxHaze ) * g_vHaze.z;
-			float2 here = CalculateViewportUv( position.xy );
-			float2 there = saturate( here + float2( slope.x, -slope.y ) * strength );
-			return g_tFrame.SampleLevel( g_sClamp, there * g_vFrameBufferCopyInvSizeAndUvScale.zw, 0 ).rgb;
-		}
-	#endif
-
-	struct Lit
-	{
-		float3 Diffuse;
-		float3 Specular;
-	};
-
-	// The game's own table of highlights.
-	float Shine( float facing )
-	{
-		float shine = saturate( (facing - 0.75) * 4 );
-		return shine * shine;
-	}
-
-	// The game lights a surface by how much it faces a light, and how it faces it for highlights. Ambient lights it by
-	// how much it faces another way, which is the same for any light.
-	void AddLight( inout Lit lit, float3 normal, float3 view, float3 direction, float3 facing, float3 color, bool diffuse, bool specular )
-	{
-		color *= saturate( dot( normal, facing ) );
-		if ( diffuse )
-			lit.Diffuse += color;
-		if ( specular )
-			lit.Specular += color * Shine( dot( normal, normalize( direction + view ) ) );
-	}
-
-	// How much of a light gets to a surface through the distance between them, in gamma space.
-	float Attenuation( float3 position, Light light )
-	{
-		float attenuation = pow( max( light.Attenuation, 0 ), 1 / Gamma );
-		if ( light.LightData.Type == LightType::LightTypeDirectional )
-			return attenuation;
-		// It would end in a hard edge otherwise.
-		float distance = saturate( length( light.LightData.GetPosition() - position ) / light.LightData.Radius );
-		return attenuation * saturate( (1 - distance) * 4 );
-	}
-
-	// A light's record, which the mount makes for each of the game's lights and finds by its fog strength: one, and a
-	// little more that's the record's texture with a tag. Keep in step with the mount's map loader.
-	static const int RecordTag = 5;
-	static const float RecordMark = 1234.5;
-
-	// How much of a light of the game's gets to a point, by its images, and whether it's an ambient light. False if
-	// the light isn't one of the game's.
-	bool GameLight( BinnedLight data, float3 position, out float3 amount, out bool isAmbient )
-	{
-		amount = 0;
-		isAmbient = false;
-		float code = ( data.FogIntensity - 1 ) * 1048576;
-		if ( code < 1 || code >= 1048576 || frac( code ) != 0 )
-			return false;
-		uint bits = (uint)code;
-		if ( ( bits & 7 ) != RecordTag )
-			return false;
-		Texture2D record = Bindless::GetTexture2D( (int)( bits >> 3 ) );
-		float4 info = record.Load( int3( 4, 0, 0 ) );
-		if ( info.w != RecordMark )
-			return false;
-
-		isAmbient = info.z > 0.5;
-		float4 p = float4( position, 1 );
-		float q = dot( record.Load( int3( 2, 0, 0 ) ), p );
-		float2 st = float2( dot( record.Load( int3( 0, 0, 0 ) ), p ), dot( record.Load( int3( 1, 0, 0 ) ), p ) ) / q;
-		float falloff = dot( record.Load( int3( 3, 0, 0 ) ), p );
-		if ( q <= 0 || any( st < 0 ) || any( st > 1 ) || falloff < 0 || falloff > 1 )
-			return true;
-
-		amount = info.x >= 0 ? Bindless::GetTexture2D( (int)info.x ).SampleLevel( g_sClamp, st, 0 ).rgb : 1;
-		if ( info.y >= 0 )
-			amount *= Bindless::GetTexture2D( (int)info.y ).SampleLevel( g_sClamp, float2( falloff, 0.5 ), 0 ).rgb;
-		return true;
-	}
-
-	// What reaches a surface. Everything's added up in gamma space, as the game does. Ambient lights light it by how
-	// much it faces the given way.
-	Lit Receive( Material m, float3 view, float3 ambient )
-	{
-		Lit lit = (Lit)0;
-		float3 receiver = normalize( m.GeometricNormal );
-
-		uint count = Light::Count( m.ScreenPosition );
-		for ( uint index = 0; index < count; index++ )
-		{
-			Light light = Light::From( m.WorldPosition, m.ScreenPosition, index, m.LightmapUV, receiver );
-			float3 amount;
-			bool isAmbient;
-			bool isGame = GameLight( light.LightData, m.WorldPosition, amount, isAmbient );
-			if ( !isGame )
-				amount = light.Attenuation > 0 ? Attenuation( m.WorldPosition, light ) : 0;
-			if ( any( amount > 0 ) && light.Visibility > 0 )
-				AddLight( lit, m.Normal, view, light.Direction, isAmbient ? ambient : light.Direction, ToGamma( light.Color ) * amount * light.Visibility, light.LightData.IsDiffuseEnabled(), light.LightData.IsSpecularEnabled() );
-		}
-
-		// A sun that isn't baked isn't in that list.
-		if ( g_DirectionalLightEnabled && !LightmappedLight::UsesLightmaps() && !ProbeLight::UsesProbes() )
-		{
-			float visibility = g_DirectionalLightCascadeCount > 0 ? DirectionalLightShadow::GetVisibility( m.WorldPosition, receiver, m.ScreenPosition ) : 1;
-			AddLight( lit, m.Normal, view, -g_DirectionalLightDirection.xyz, -g_DirectionalLightDirection.xyz, ToGamma( g_DirectionalLightColor.rgb ) * visibility, true, true );
-		}
-
-		float occlusion = m.AmbientOcclusion;
-		#if !S_BLEND
-			occlusion *= ScreenSpaceAmbientOcclusion::Sample( m.ScreenPosition );
-		#endif
-		lit.Diffuse += ToGamma( AmbientLight::From( m.WorldPosition, m.ScreenPosition, m.Normal ) * occlusion );
-		return lit;
-	}
-
-	// What's drawn so far: a color, and how much there is left of what's behind it.
-	struct Drawn
-	{
-		float3 Color;
-		float3 Behind;
-		float Alpha;
-	};
-
-	void Blend( inout Drawn drawn, float4 source, float2 factors, float mask )
-	{
-		int from = (int)(factors.x + 0.5), to = (int)(factors.y + 0.5);
-
-		float3 kept = 0;
-		float keptAlpha = 0;
-		switch ( to )
-		{
-			case 1: kept = 1; keptAlpha = 1; break;
-			case 2: kept = source.rgb; keptAlpha = source.a; break;
-			case 3: kept = 1 - source.rgb; keptAlpha = 1 - source.a; break;
-			case 4: kept = keptAlpha = source.a; break;
-			case 5: kept = keptAlpha = 1 - source.a; break;
-			case 8: kept = keptAlpha = drawn.Alpha; break;
-			case 9: kept = keptAlpha = 1 - drawn.Alpha; break;
-		}
-
-		// How much is added by itself, and how much along with what's there.
-		float3 added = 0;
-		float multiplied = 0;
-		float addedAlpha = 0;
-		switch ( from )
-		{
-			case 1: added = 1; addedAlpha = 1; break;
-			case 2: added = source.rgb; addedAlpha = source.a; break;
-			case 3: added = 1 - source.rgb; addedAlpha = 1 - source.a; break;
-			case 4: added = addedAlpha = source.a; break;
-			case 5: added = addedAlpha = 1 - source.a; break;
-			case 6: multiplied = 1; addedAlpha = drawn.Alpha; break;
-			case 7: added = 1; multiplied = -1; addedAlpha = 1 - drawn.Alpha; break;
-			case 8: added = addedAlpha = drawn.Alpha; break;
-			case 9: added = addedAlpha = 1 - drawn.Alpha; break;
-			case 10: added = min( source.a, 1 - drawn.Alpha ); addedAlpha = 1; break;
-		}
-
-		int masked = (int)(mask + 0.5);
-		if ( (masked & 1) == 0 )
-		{
-			drawn.Color = min( source.rgb * (added + multiplied * drawn.Color) + drawn.Color * kept, 1 );
-			drawn.Behind = source.rgb * multiplied * drawn.Behind + drawn.Behind * kept;
-		}
-		if ( (masked & 2) == 0 )
-			drawn.Alpha = saturate( source.a * addedAlpha + drawn.Alpha * keptAlpha );
-	}
-
-	float4 SampleStage( Texture2D tex, float2 uv, float4 stage, float4 color, Material m, float3 view )
-	{
-		int source = (int)(stage.z + 0.5);
-		if ( source == SourceReflection )
-			return color * g_tCube.Sample( g_sWrap, reflect( -view, m.Normal ) );
-		if ( source == SourceNormal )
-			return color * g_tCube.Sample( g_sWrap, m.Normal );
-		return color * SampleRepeated( tex, uv, stage.w );
-	}
-
-	float4 MainPs( PixelInput i ) : SV_Target0
-	{
-		#if S_RENDER_BACKFACES
-			float side = i.face ? 1 : -1;
-		#else
-			float side = 1;
-		#endif
-
-		// Custom inputs leave out where the pixel is, which lights are found by.
-		Material m = Material::Init( i.vPositionWithOffsetWs.xyz, i.vPositionSs );
-		m.LightmapUV = i.vLightmapUV;
-		float3 geometric = normalize( i.vNormalWs ) * side;
-		float3 bump = SampleRepeated( g_tBump0, i.vBumpDiffuse0.xy, g_vLit.y ).xyz * 2 - 1;
-		float4 diffuse = SampleRepeated( g_tDiffuse0, i.vBumpDiffuse0.zw, g_vLit.y );
-		#if S_TWO_LAYERS
-			float3 bump1 = SampleRepeated( g_tBump1, i.vBumpDiffuse1.xy, g_vLit.y ).xyz * 2 - 1;
-		#endif
-
-		bool isLit = g_vLit.x > 0.5;		// Green points along V, which is how the vertices' tangent frames are built.
-		m.Normal = isLit ? normalize( i.vTangentUWs * bump.x + i.vTangentVWs * bump.y + i.vNormalWs * bump.z * side ) : geometric;
-		m.GeometricNormal = geometric;
-		m.Opacity = 1;
-		m.Albedo = isLit ? ToLinear( diffuse.rgb * i.vDiffuseColor0.rgb ) : 0;
-		// Only for what's drawn over the surface, such as screen space reflections.
-		m.Roughness = 0.7;
-		m.Metalness = 0;
-		m.Emission = 0;
-		m.AmbientOcclusion = 1;
-		m.Transmission = 0;
-		m.TextureCoords = i.vTextureCoords.xy;
-
-		float3 view = CalculatePositionToCameraDirWs( m.WorldPosition );
-		float4 sources[4];
-		int count = (int)(g_vCounts.x + 0.5);
-		sources[0] = count > 0 ? SampleStage( g_tStage0, i.vStage01.xy, g_vStage0, i.vStageColor0, m, view ) : 0;
-		sources[1] = count > 1 ? SampleStage( g_tStage1, i.vStage01.zw, g_vStage1, i.vStageColor1, m, view ) : 0;
-		sources[2] = count > 2 ? SampleStage( g_tStage2, i.vStage23.xy, g_vStage2, i.vStageColor2, m, view ) : 0;
-		sources[3] = count > 3 ? SampleStage( g_tStage3, i.vStage23.zw, g_vStage3, i.vStageColor3, m, view ) : 0;
-
-		#if S_ALPHA_TEST
-			// It's there if any of what tests alpha is.
-			float room = -1;
-			if ( i.vSpecularColor0.w >= 0 )
-				room = max( room, diffuse.a * i.vDiffuseColor0.a - i.vSpecularColor0.w );
-			for ( int test = 0; test < count; test++ )
-			{
-				if ( i.vTests[test] >= 0 )
-					room = max( room, sources[test].a - i.vTests[test] );
-			}
-			clip( room );
-		#endif
-
-		if ( DepthNormals::WantsDepthNormals() )
-			return DepthNormals::Output( m.Normal, m.Roughness, m.Opacity );
-		#ifdef FORWARD_NORMALS_KEEP
-			ForwardNormalsKeep( m.Normal, m.Roughness );
-		#endif
-
-		Drawn drawn;
-		drawn.Color = 0;
-		drawn.Behind = S_BLEND ? 1 : 0;
-		drawn.Alpha = 1;
-
-		#if S_HEAT_HAZE
-			drawn.Color = ToGamma( Haze( i.vTextureCoords.xy, i.vPositionSs, i.vBakedColor ) );
-			drawn.Behind = 0;
-		#endif
-
-		Lit lit = (Lit)0;
-		if ( isLit )
-		{
-			#if !S_BLEND
-				if ( !DepthNormals::WantsDepthNormals() )
-					Decals::Apply( m.WorldPosition, m );
-			#endif
-			// The game's ambient lights take the way to the light from a cube that's the same all around: (0.5,
-			// 0.115, 0.8925) in bytes, along the surface's tangents and normal (in Doom3.exe).
-			static const float3 AmbientFacing = float3( 127, 29, 227 ) / 255 * 2 - 1;
-			float3 ambient = i.vTangentUWs * AmbientFacing.x + i.vTangentVWs * AmbientFacing.y + i.vNormalWs * side * AmbientFacing.z;
-			lit = Receive( m, view, ambient );
-			float3 highlights = SampleRepeated( g_tSpecular0, i.vSpecular0, g_vLit.y ).rgb * i.vSpecularColor0.rgb;
-			drawn.Color += ToGamma( m.Albedo ) * lit.Diffuse + highlights * 2 * lit.Specular;
-
-			#if S_TWO_LAYERS
-				m.Normal = normalize( i.vTangentUWs * bump1.x + i.vTangentVWs * bump1.y + i.vNormalWs * bump1.z * side );
-				Lit lit1 = Receive( m, view, ambient );
-				float3 diffuse1 = SampleRepeated( g_tDiffuse1, i.vBumpDiffuse1.zw, g_vLit.y ).rgb * i.vDiffuseColor1.rgb;
-				float3 highlights1 = SampleRepeated( g_tSpecular1, i.vSpecular1, g_vLit.y ).rgb * i.vSpecularColor1.rgb;
-				drawn.Color += diffuse1 * lit1.Diffuse + highlights1 * 2 * lit1.Specular;
-			#endif
-			drawn.Color = min( drawn.Color, 1 );
-		}
-
-		float4 stages[4] = { g_vStage0, g_vStage1, g_vStage2, g_vStage3 };
-		for ( int index = 0; index < count; index++ )
-		{
-			if ( i.vTests[index] < 0 || sources[index].a > i.vTests[index] )
-				Blend( drawn, sources[index], stages[index].xy, g_vMasks[index] );
-		}
-
-		if ( g_bWireframeMode )
-			return g_vWireframeColor;
-
-		float4 tint = i.vVertexColor;
-		#if S_BLEND == 2
-			float3 behind = ToLinear( drawn.Behind );
-			return float4( lerp( 1, behind, tint.a ), 1 );
-		#elif S_BLEND == 1
-			float covered = saturate( 1 - dot( drawn.Behind, 1.0 / 3 ) );
-			float3 color = ToLinear( drawn.Color );
-			if ( g_flBlendsAlpha > 0.5 && covered > 0.001 )
-				color = ToLinear( min( drawn.Color / covered, 1 ) ) * covered;
-			if ( g_bFogEnabled )
-				color = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, color );
-			return float4( color * tint.rgb * tint.a, covered * tint.a );
-		#else
-			float4 result = float4( ToLinear( drawn.Color ) * tint.rgb, 1 );
-			if ( ToolsVis::WantsToolsVis() )
-			{
-				LightingTerms_t terms = InitLightingTerms();
-				terms.vDiffuse = ToLinear( lit.Diffuse );
-				terms.vSpecular = ToLinear( lit.Specular );
-				return ShadingModelStandard::DoToolsVis( result, m, terms );
-			}
-			if ( g_bFogEnabled )
-				result.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, result.rgb );
-			return result;
-		#endif
-	}
+	// What's masked keeps what it was
+	if ( ( mask & 1 ) == 0 ) { A.rgb = newA.rgb; B.rgb = newB.rgb; }
+	if ( ( mask & 2 ) == 0 ) { A.a = newA.a; B.a = newB.a; }
 }
+
+float4 StageSettings( int s )
+{
+	if ( s == 0 ) return g_vStage0;
+	if ( s == 1 ) return g_vStage1;
+	if ( s == 2 ) return g_vStage2;
+	return g_vStage3;
+}
+
+/// A stage's colour before it's blended: its image (or the cube) by its colour and vertex colour.
+float4 StageColor( int s, PS_INPUT i, float4 settings, float3 reflected, float3 normalOs )
+{
+	float2 uv = s == 0 ? i.vStageUv01.xy : s == 1 ? i.vStageUv01.zw : s == 2 ? i.vStageUv23.xy : i.vStageUv23.zw;
+	float4 color = s == 0 ? i.vStageColor0 : s == 1 ? i.vStageColor1 : s == 2 ? i.vStageColor2 : i.vStageColor3;
+	int source = (int)settings.z;
+	int repeat = (int)settings.w;
+
+	float4 texel;
+	if ( source == 1 ) texel = g_tCube.Sample( g_sTrilinearClamp, reflected );
+	else if ( source == 2 ) texel = g_tCube.Sample( g_sTrilinearClamp, normalOs );
+	else if ( s == 0 ) texel = SampleRepeating( g_tStage0, uv, repeat );
+	else if ( s == 1 ) texel = SampleRepeating( g_tStage1, uv, repeat );
+	else if ( s == 2 ) texel = SampleRepeating( g_tStage2, uv, repeat );
+	else texel = SampleRepeating( g_tStage3, uv, repeat );
+
+	return texel * color * VertexColorBy( (int)g_vStageColors[s], i.vMeshColor );
+}
+
+struct Doom3Output
+{
+	float4 vColor : SV_Target0;
+};
+
+[shader( "pixel" )] Doom3Output MainPs( PS_INPUT i )
+{
+	Doom3Output o;
+	float3 vPositionWs = i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz;
+	int repeat = (int)g_vLit.y;
+	int stages = (int)g_vCounts.x;
+	bool lit = g_vLit.x > 0.5;
+
+	// Cube maps look up in the model's space (environment.vfp): the eye reflected about the normal
+	float3 normalOs = normalize( i.vCubeNormalOs );
+	float3 toEyeOs = normalize( i.vCubeToEyeOs );
+	float3 reflected = 2.0 * dot( toEyeOs, normalOs ) * normalOs - toEyeOs;
+
+	// Every stage's colour, read in uniform control flow
+	float4 stageColors[MAX_STAGES];
+	[unroll]
+	for ( int s = 0; s < MAX_STAGES; s++ )
+		stageColors[s] = s < stages ? StageColor( s, i, StageSettings( s ), reflected, normalOs ) : 0;
+
+	LitLayer layer0 = ReadLayer( g_tBump0, g_tDiffuse0, g_tSpecular0, i.vLayerUv0.xy, i.vLayerUv0.zw, i.vLayerUv1.xy,
+		i.vDiffuseColor0, i.vSpecularColor0.rgb, repeat, VertexColorBy( (int)g_vLayerColors.x, i.vMeshColor ), VertexColorBy( (int)g_vLayerColors.y, i.vMeshColor ) );
+	float diffuseAlpha0 = SampleRepeating( g_tDiffuse0, i.vLayerUv0.zw, repeat ).a * i.vDiffuseColor0.a;
+#if ( S_TWO_LAYERS )
+	LitLayer layer1 = ReadLayer( g_tBump1, g_tDiffuse1, g_tSpecular1, i.vLayerUv1.zw, i.vLayerUv2.xy, i.vLayerUv2.zw,
+		i.vDiffuseColor1, i.vSpecularColor1.rgb, repeat, VertexColorBy( (int)g_vLayerColors.z, i.vMeshColor ), VertexColorBy( (int)g_vLayerColors.w, i.vMeshColor ) );
+	float diffuseAlpha1 = SampleRepeating( g_tDiffuse1, i.vLayerUv2.xy, repeat ).a * i.vDiffuseColor1.a;
+	const bool twoLayers = true;
+#else
+	LitLayer layer1 = layer0;
+	float diffuseAlpha1 = 0;
+	const bool twoLayers = false;
+#endif
+
+#if ( S_ALPHA_TEST )
+	{
+		// A perforated surface is in the depth buffer wherever any tested stage's alpha is over its reference (the game's
+		// depth fill draws them with GL_GREATER); the light and the stages only draw where it is
+		bool visible = false;
+		if ( lit && i.vSpecularColor0.w > NO_TEST + 0.5 && diffuseAlpha0 > i.vSpecularColor0.w ) visible = true;
+		if ( twoLayers && lit && i.vSpecularColor1.w > NO_TEST + 0.5 && diffuseAlpha1 > i.vSpecularColor1.w ) visible = true;
+		[unroll]
+		for ( int s = 0; s < MAX_STAGES; s++ )
+		{
+			float test = i.vStageTests[s];
+			if ( s < stages && test > NO_TEST + 0.5 && test < SKIP_STAGE && stageColors[s].a > test ) visible = true;
+		}
+		clip( visible ? 1.0 : -1.0 );
+	}
+#endif
+
+#if ( S_MODE_DEPTH )
+	o.vColor = DepthNormals::Output( normalize( i.vNormalWs.xyz ), 1.0, 1.0 );
+	return o;
+#else
+	// What's behind the stages: the lights on the lit layers, the haze's view of the scene, or (translucent) unknown
+	float4 A = float4( 0, 0, 0, 1 );
+	float4 B = 0;
+#if ( S_TRANSLUCENT )
+	A = 0;
+	B = 1;
+#endif
+#if ( S_HEAT_HAZE )
+	{
+		// heatHaze*.vfp: the normal map bends where the scene is read from, in screen space with y up as the game's was.
+		// The mask's pixels below 0.01 kill the haze stage alone, which leaves what's behind as it was.
+		float4 bend = float4( g_tHaze.Sample( g_sTrilinearWrap, i.vHaze.xy ).rgb * 2.0 - 1.0, 1.0 );
+		bool drawn = true;
+		if ( g_vHaze.w > 0.5 )
+		{
+			float4 mask = g_tHazeMask.Sample( g_sTrilinearWrap, i.vTextureCoords.xy );
+			if ( g_vHaze.w > 1.5 ) mask.xy *= i.vMeshColor.xy;
+			drawn = min( mask.x, mask.y ) >= 0.01;
+			bend *= mask;
+		}
+
+		// Only a copy the size of the view is this view's: none is made for the editor's own camera
+		float copyWidth, copyHeight;
+		g_tFrameCopy.GetDimensions( copyWidth, copyHeight );
+		[branch]
+		if ( drawn && abs( copyWidth - g_vViewportSize.x ) < 1.0 && abs( copyHeight - g_vViewportSize.y ) < 1.0 )
+		{
+			float2 screen = i.vPositionSs.xy * g_vInvViewportSize;
+			screen = saturate( screen + float2( bend.x, -bend.y ) * i.vHaze.z );
+			float3 scene = g_tFrameCopy.SampleLevel( g_sBilinearClamp, screen, 0 ).rgb;
+			A = float4( ToGamma( scene ), 1 );
+			B = 0;
+		}
+	}
+#endif
+#if ( !S_TRANSLUCENT )
+	[branch]
+	if ( lit )
+	{
+		A.rgb = LightLayers( vPositionWs, i.vPositionSs, i.vNormalWs.xyz, i.vTangentUWs.xyz, i.vTangentVWs.xyz, layer0, layer1, twoLayers );
+	}
+#endif
+
+	// The stages in order, each where its condition is on and its alpha passes its test
+	[unroll]
+	for ( int s = 0; s < MAX_STAGES; s++ )
+	{
+		float test = i.vStageTests[s];
+		if ( s >= stages || test >= SKIP_STAGE ) continue;
+		if ( test > NO_TEST + 0.5 && !( stageColors[s].a > test ) ) continue;
+		Blend( stageColors[s], StageSettings( s ), (int)g_vMasks[s], A, B );
+	}
+
+	float3 tint = i.vVertexColor.rgb;
+#if ( S_BLEND == 2 )
+	// Only what's behind it, darkened
+	o.vColor = float4( ToLinear( B.rgb ) * tint, 1.0 );
+#elif ( S_BLEND == 1 )
+	float keep = saturate( dot( B.rgb, 1.0 / 3.0 ) );
+	o.vColor = float4( ToLinear( saturate( A.rgb ) ) * tint, 1.0 - keep );
+#else
+	float3 color = ToLinear( saturate( A.rgb ) ) * tint;
+	if ( g_bFogEnabled )
+		color = Fog::Apply( vPositionWs, color );
+	o.vColor = float4( color, 1.0 );
+#endif
+
+	return o;
+#endif
+}
+
+#endif

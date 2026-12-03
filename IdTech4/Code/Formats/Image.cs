@@ -50,44 +50,6 @@ public sealed record Image( int Width, int Height, byte[] Pixels )
 			return ((floor % size + size) % size, ((floor + 1) % size + size) % size, position - floor);
 		}
 	}
-
-	/// <summary>Half as big, or the same in directions that can't be halved.</summary>
-	public Image Shrink()
-	{
-		int width = Math.Max( Width / 2, 1 ), height = Math.Max( Height / 2, 1 );
-		int stepX = Width > 1 ? 1 : 0, stepY = Height > 1 ? 1 : 0;
-		var pixels = new byte[width * height * 4];
-		for ( int y = 0; y < height; y++ )
-		{
-			for ( int x = 0; x < width; x++ )
-			{
-				int from = ((y << stepY) * Width + (x << stepX)) * 4;
-				int right = from + stepX * 4, below = from + stepY * Width * 4, across = below + stepX * 4;
-				int to = (y * width + x) * 4;
-				for ( int c = 0; c < 4; c++ )
-					pixels[to + c] = (byte)((Pixels[from + c] + Pixels[right + c] + Pixels[below + c] + Pixels[across + c] + 2) / 4);
-			}
-		}
-		return new Image( width, height, pixels );
-	}
-
-	/// <summary>The image and all of its mips down to a single pixel, from the smallest, as textures are made.</summary>
-	public (byte[] Pixels, int Count) BuildMips()
-	{
-		var mips = new List<Image> { this };
-		while ( mips[^1].Width > 1 || mips[^1].Height > 1 )
-			mips.Add( mips[^1].Shrink() );
-		mips.Reverse();
-
-		var pixels = new byte[mips.Sum( x => x.Pixels.Length )];
-		int offset = 0;
-		foreach ( var mip in mips )
-		{
-			mip.Pixels.CopyTo( pixels, offset );
-			offset += mip.Pixels.Length;
-		}
-		return (pixels, mips.Count);
-	}
 }
 
 /// <summary>

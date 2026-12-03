@@ -75,6 +75,11 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 		material.Set( "g_flDeform", decl.Deform switch { DeformKind.Sprite => 1f, DeformKind.Tube => 2f, _ => 0f } );
 		// Shaders ask for this themselves, but materials made at runtime don't pick that up.
 		material.Attributes.Set( "NeedsLightProbe", true );
+		// The same for what's blended: the scene's objects take whether they're translucent from this, and draw what isn't
+		// in the depth prepass, which hid everything behind glass in the editor's view (renders of a single camera don't go
+		// by it, so they looked right)
+		if ( isTranslucent )
+			material.Attributes.Set( "translucent", 1 );
 		Dependencies.Keep( material, used );
 		return material;
 	}

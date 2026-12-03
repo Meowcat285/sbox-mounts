@@ -60,7 +60,7 @@ public sealed class MaterialStage
 	/// <summary>The name of the fragment program that draws it, if it has one of its own.</summary>
 	public string Program;
 	public readonly Dictionary<int, ImageProgram> FragmentMaps = [];
-	public readonly Dictionary<int, Expression[]> VertexParms = [];
+	public Dictionary<int, Expression[]> VertexParms = [];
 	public BlendFactor Source = BlendFactor.One, Dest = BlendFactor.Zero;
 	public bool IsIgnoringAlphaTest;
 	public Expression[] Color = [Expression.One, Expression.One, Expression.One, Expression.One];
@@ -77,6 +77,32 @@ public sealed class MaterialStage
 
 	/// <summary>Whether it's never drawn.</summary>
 	public bool IsOff => Condition.Is( 0 ) || Source == BlendFactor.Zero && Dest == BlendFactor.One && AlphaTest is null;
+
+	IEnumerable<Expression> Expressions => Color.Concat( Matrix.Rows ).Append( Condition ).Concat( VertexParms.Values.SelectMany( x => x ) )
+		.Concat( AlphaTest is null ? [] : [AlphaTest] );
+
+	/// <summary>Whether anything of it reads the parms of what it's drawn on.</summary>
+	public bool HasParms => Expressions.Any( x => x.HasParms );
+
+	/// <summary>The same, with the parms of what it's drawn on bound in.</summary>
+	public MaterialStage Bind( IReadOnlyList<float> parms )
+	{
+		var stage = new MaterialStage
+		{
+			Kind = Kind, Image = Image, Cube = Cube, IsCameraCube = IsCameraCube, IsVideo = IsVideo, IsRenderMap = IsRenderMap,
+			Program = Program, Source = Source, Dest = Dest, IsIgnoringAlphaTest = IsIgnoringAlphaTest, VertexColor = VertexColor,
+			TexGen = TexGen, Repeat = Repeat, Mask = Mask, HasPolygonOffset = HasPolygonOffset,
+		};
+		foreach ( var (index, map) in FragmentMaps )
+			stage.FragmentMaps[index] = map;
+		stage.Color = Color.Select( x => x.Bind( parms ) ).ToArray();
+		stage.AlphaTest = AlphaTest?.Bind( parms );
+		stage.Condition = Condition.Bind( parms );
+		stage.Matrix = new TextureMatrix( Matrix.M00.Bind( parms ), Matrix.M01.Bind( parms ), Matrix.M02.Bind( parms ),
+			Matrix.M10.Bind( parms ), Matrix.M11.Bind( parms ), Matrix.M12.Bind( parms ) );
+		stage.VertexParms = VertexParms.ToDictionary( x => x.Key, x => x.Value.Select( y => y.Bind( parms ) ).ToArray() );
+		return stage;
+	}
 }
 
 /// <summary>
@@ -84,8 +110,8 @@ public sealed class MaterialStage
 /// </summary>
 public sealed class MaterialDecl
 {
-	public string Name { get; }
-	public readonly List<MaterialStage> Stages = [];
+	public string Name { get; private set; }
+	public List<MaterialStage> Stages { get; private set; } = [];
 
 	public bool IsTranslucentKeyword { get; private set; }
 	public bool IsForcedOpaque { get; private set; }
@@ -158,6 +184,27 @@ public sealed class MaterialDecl
 	}
 
 	MaterialDecl( string name ) => Name = name;
+
+	/// <summary>Whether anything of it reads the parms of what it's drawn on.</summary>
+	public bool HasParms => Stages.Any( x => x.HasParms ) || DeformValues.Any( x => x.HasParms );
+
+	/// <summary>
+	/// The same, with the parms of what it's drawn on bound in, under another name (it's a material of its own).
+	/// </summary>
+	public MaterialDecl Bind( string name, IReadOnlyList<float> parms )
+	{
+		var material = new MaterialDecl( name )
+		{
+			IsTranslucentKeyword = IsTranslucentKeyword, IsForcedOpaque = IsForcedOpaque, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
+			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, IsLight = IsLight, LightKind = LightKind,
+			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
+			HasUnsmoothedTangents = HasUnsmoothedTangents, CastsShadows = CastsShadows, Repeat = Repeat, Deform = Deform,
+			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage,
+		};
+		material.Stages = Stages.Select( x => x.Bind( parms ) ).ToList();
+		material.DeformValues = DeformValues.Select( x => x.Bind( parms ) ).ToArray();
+		return material;
+	}
 
 	/// <summary>What images that no material was declared for are drawn with.</summary>
 	public static MaterialDecl Implicit( string name )
@@ -297,7 +344,8 @@ public sealed class MaterialDecl
 					}
 					break;
 				// That of whatever it's on, which is white.
-				case "colored": break;
+				// The colour of what it's drawn on, and its alpha
+				case "colored": stage.Color = [new Expression.Parm( 0 ), new Expression.Parm( 1 ), new Expression.Parm( 2 ), new Expression.Parm( 3 )]; break;
 				case "vertexcolor": stage.VertexColor = VertexColorMode.Modulate; break;
 				case "inversevertexcolor": stage.VertexColor = VertexColorMode.Inverse; break;
 				case "clamp": stage.Repeat = TextureRepeat.Clamp; break;
