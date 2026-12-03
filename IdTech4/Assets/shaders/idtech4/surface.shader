@@ -531,11 +531,24 @@ float3 LightImage( int index, float2 uv, float2 uvDdx, float2 uvDdy )
 	return Bindless::GetTexture2D( index ).SampleGrad( g_sTrilinearClamp, uv, uvDdx, uvDdy ).rgb;
 }
 
-/// Each light on the lit layers, in gamma space, as the game adds them up.
+/// For the tools' lighting views: one light on the first layer, its diffuse light (before the diffuse image) and its
+/// specular, added up unclamped.
+void AddToolsLight( LitLayer layer, float3 toLightTs, float3 halfTs, float3 light, float3 diffuseColor, float3 specularColor,
+	float visibility, inout float3 diffuseLight, inout float3 specularLight )
+{
+	float3 amount = saturate( dot( toLightTs, layer.Normal ) ) * light * visibility;
+	diffuseLight += amount * diffuseColor;
+	specularLight += amount * SpecularTable( dot( halfTs, layer.Normal ) ) * layer.Specular * specularColor;
+}
+
+/// Each light on the lit layers, in gamma space, as the game adds them up. The tools' views also get the first layer's
+/// diffuse light and specular apart (gamma, zero when no view wants them).
 float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, float3 vTangentUWs, float3 vTangentVWs,
-	LitLayer layer0, LitLayer layer1, bool twoLayers )
+	LitLayer layer0, LitLayer layer1, bool twoLayers, out float3 diffuseLight, out float3 specularLight )
 {
 	float3 total = 0;
+	diffuseLight = 0;
+	specularLight = 0;
 
 	// Taken in uniform control flow, for the shadows and the light images' gradients
 	float3 vReceiverNormalWs = ComputeShadowReceiverNormal( vPositionWs );
@@ -609,7 +622,10 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 		if ( twoLayers )
 			sum += Interact( layer1, toLightTs, halfTs, lit, diffuseColor, specularColor );
 
-		total += sum * LightShadow::Visibility( light, vPositionWs, vReceiverNormalWs, vPositionSs.xy, 1.0 );
+		float visibility = LightShadow::Visibility( light, vPositionWs, vReceiverNormalWs, vPositionSs.xy, 1.0 );
+		total += sum * visibility;
+		if ( ToolsVis::WantsToolsVis() )
+			AddToolsLight( layer0, toLightTs, halfTs, lit, diffuseColor, specularColor, visibility, diffuseLight, specularLight );
 	}
 
 	// The engine's sun, which the game hasn't got, lit the same way
@@ -623,7 +639,10 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 		float3 sum = Interact( layer0, toLightTs, halfTs, lit, 1.0, 1.0 );
 		if ( twoLayers )
 			sum += Interact( layer1, toLightTs, halfTs, lit, 1.0, 1.0 );
-		total += sum * LightShadow::Sun( vPositionWs - g_vHighPrecisionLightingOffsetWs.xyz, vReceiverNormalWs, vPositionSs );
+		float visibility = LightShadow::Sun( vPositionWs - g_vHighPrecisionLightingOffsetWs.xyz, vReceiverNormalWs, vPositionSs );
+		total += sum * visibility;
+		if ( ToolsVis::WantsToolsVis() )
+			AddToolsLight( layer0, toLightTs, halfTs, lit, 1.0, 1.0, visibility, diffuseLight, specularLight );
 	}
 
 	// The framebuffer couldn't go past one
@@ -696,6 +715,34 @@ float4 StageColor( int s, PS_INPUT i, float4 settings, float3 reflected, float3 
 	else texel = SampleRepeating( g_tStage3, uv, repeat );
 
 	return texel * color * VertexColorBy( (int)g_vStageColors[s], i.vMeshColor );
+}
+
+/// The editor's tools views (Albedo, Normals, Lighting, ...). Doom 3 has no roughness or metalness: its albedo is the first
+/// lit layer's diffuse colour, or what the stages drew on an unlit surface, and its reflectance the first layer's specular.
+/// Lighting comes in gamma, as the shader works it out, and is shown linear.
+void ToolsView( inout float4 color, float3 albedo, float3 reflectance, float3 normalTs, float3 normalWs, float3 vPositionWs,
+	float4 vPositionSs, float3 vGeometricNormalWs, float3 vTangentUWs, float3 vTangentVWs, float3 diffuseLight,
+	float3 specularLight, Texture2D image, float2 uv )
+{
+	ToolsVis toolVis = ToolsVis::Init( color, ToLinear( diffuseLight ), ToLinear( specularLight ), float3( 0, 0, 0 ), float3( 0, 0, 0 ), float3( 0, 0, 0 ) );
+	toolVis.HandleFullbright( color, albedo, vPositionWs, normalWs );
+	toolVis.HandleDiffuseLighting( color );
+	toolVis.HandleSpecularLighting( color );
+	toolVis.HandleLightingComplexity( color, vPositionWs, vPositionSs, normalWs );
+	toolVis.HandleAlbedo( color, albedo );
+	toolVis.HandleReflectance( color, reflectance );
+	toolVis.HandleDiffuseAmbientOcclusion( color, float3( 1, 1, 1 ) );
+	toolVis.HandleSpecularAmbientOcclusion( color, float3( 1, 1, 1 ) );
+	toolVis.HandleCubemapReflections( color, vPositionWs, vPositionSs, normalWs );
+	toolVis.HandleNormalTs( color, normalTs );
+	toolVis.HandleNormalWs( color, normalWs );
+	toolVis.HandleTangentUWs( color, vTangentUWs );
+	toolVis.HandleTangentVWs( color, vTangentVWs );
+	toolVis.HandleGeometricRoughness( color, vGeometricNormalWs );
+	toolVis.HandleTiledRenderingColors( color, albedo, vPositionSs );
+	toolVis.ShowUVs( color, albedo, image, uv );
+	toolVis.ShowMipUtilization( color, albedo, image, uv );
+	color.rgb = saturate( color.rgb );
 }
 
 struct Doom3Output
@@ -792,11 +839,13 @@ struct Doom3Output
 		}
 	}
 #endif
+	float3 diffuseLight = 0;
+	float3 specularLight = 0;
 #if ( !S_TRANSLUCENT )
 	[branch]
 	if ( lit )
 	{
-		A.rgb = LightLayers( vPositionWs, i.vPositionSs, i.vNormalWs.xyz, i.vTangentUWs.xyz, i.vTangentVWs.xyz, layer0, layer1, twoLayers );
+		A.rgb = LightLayers( vPositionWs, i.vPositionSs, i.vNormalWs.xyz, i.vTangentUWs.xyz, i.vTangentVWs.xyz, layer0, layer1, twoLayers, diffuseLight, specularLight );
 	}
 #endif
 
@@ -819,10 +868,32 @@ struct Doom3Output
 	o.vColor = float4( ToLinear( saturate( A.rgb ) ) * tint, 1.0 - keep );
 #else
 	float3 color = ToLinear( saturate( A.rgb ) ) * tint;
-	if ( g_bFogEnabled )
+	if ( g_bFogEnabled && !ToolsVis::WantsToolsVis() )
 		color = Fog::Apply( vPositionWs, color );
 	o.vColor = float4( color, 1.0 );
 #endif
+
+	[branch]
+	if ( ToolsVis::WantsToolsVis() )
+	{
+		// The tangent frame the lighting uses (interaction.vfp's): x along tangent U, y along V, z the normal
+		float3 vNormalWs = normalize( i.vNormalWs.xyz );
+		float3 normalTs = lit ? normalize( layer0.Normal ) : float3( 0, 0, 1 );
+		float3 normalWs = lit ? normalize( normalTs.x * i.vTangentUWs.xyz + normalTs.y * i.vTangentVWs.xyz + normalTs.z * vNormalWs ) : vNormalWs;
+		float3 albedo = ToLinear( saturate( lit ? layer0.Diffuse : A.rgb ) );
+		float3 reflectance = lit ? ToLinear( saturate( layer0.Specular * 0.5 ) ) : 0;
+		if ( lit )
+			ToolsView( o.vColor, albedo, reflectance, normalTs, normalWs, vPositionWs, i.vPositionSs, vNormalWs, i.vTangentUWs.xyz, i.vTangentVWs.xyz, diffuseLight, specularLight, g_tDiffuse0, i.vLayerUv0.zw );
+		else
+			ToolsView( o.vColor, albedo, reflectance, normalTs, normalWs, vPositionWs, i.vPositionSs, vNormalWs, i.vTangentUWs.xyz, i.vTangentVWs.xyz, diffuseLight, specularLight, g_tStage0, i.vStageUv01.xy );
+	#if ( S_BLEND == 1 )
+		// Premultiplied, as the blend expects
+		o.vColor.rgb *= o.vColor.a;
+	#elif ( S_BLEND == 2 )
+		// Multiplying the view over the views behind it would mean nothing: it leaves them as they are
+		o.vColor = 1.0;
+	#endif
+	}
 
 	return o;
 #endif
