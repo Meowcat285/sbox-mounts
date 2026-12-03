@@ -83,6 +83,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		AddSky( world );
 		// The copy of what's drawn that heat haze bends
 		world.AddComponent<Doom3FrameCopy>();
+		// The engine leaves models that only blend undrawn until their materials change (see the component)
+		world.AddComponent<Doom3TranslucentDraws>();
 
 		foreach ( var entity in map.Entities )
 		{
