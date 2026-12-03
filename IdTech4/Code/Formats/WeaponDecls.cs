@@ -1,0 +1,337 @@
+namespace IdTech4.Formats;
+
+/// <summary>
+/// What a kind of damage does, from an entityDef such as <c>damage_bullet_pistol</c>.
+/// </summary>
+public sealed record DamageDescription
+{
+	public string Name { get; init; }
+	public float Damage { get; init; }
+
+	/// <summary>How far it reaches when it's splash damage (the game's default is 50).</summary>
+	public float Radius { get; init; }
+
+	/// <summary>How hard what's hit is pushed, or 0 if it doesn't say.</summary>
+	public float Push { get; init; }
+
+	/// <summary>How hard what's in reach is pushed when it's splash damage: <see cref="Push"/>, else 100 times its damage.</summary>
+	public float SplashPush { get; init; }
+
+	/// <summary>How much of it whoever caused splash damage takes themselves (the game's default is 0.5).</summary>
+	public float AttackerDamageScale { get; init; } = 0.5f;
+
+	/// <summary>How much whoever caused splash damage is pushed by it (the game's default is 0).</summary>
+	public float AttackerPushScale { get; init; }
+
+	/// <summary>Sound shaders by key, such as <c>snd_hit</c>, <c>snd_miss</c> and <c>snd_flesh</c>.</summary>
+	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
+}
+
+/// <summary>
+/// Something that a weapon launches, from an entityDef such as <c>projectile_rocket</c>.
+/// </summary>
+public sealed record ProjectileDescription
+{
+	public string Name { get; init; }
+
+	/// <summary>The path of its model, or null for bullets, which aren't seen.</summary>
+	public string Model { get; init; }
+
+	/// <summary>In its own axes: forward, left, up.</summary>
+	public Vector3 Velocity { get; init; }
+	public Vector3 AngularVelocity { get; init; }
+
+	/// <summary>How fast it falls, in units per second per second.</summary>
+	public float Gravity { get; init; }
+
+	/// <summary>How long it lasts, in seconds.</summary>
+	public float Fuse { get; init; }
+
+	/// <summary>How much of its speed is left after it bounces. 0 means that it doesn't.</summary>
+	public float Bounce { get; init; }
+
+	/// <summary>How much of its speed it loses to the air each second.</summary>
+	public float LinearFriction { get; init; }
+
+	public bool DetonateOnFuse { get; init; }
+	public bool DetonateOnWorld { get; init; }
+	public bool DetonateOnActor { get; init; }
+
+	/// <summary>Whether it starts at the weapon's barrel, rather than at the eye.</summary>
+	public bool LaunchFromBarrel { get; init; }
+
+	/// <summary>Half the size of its box.</summary>
+	public float Radius { get; init; }
+
+	public DamageDescription Damage { get; init; }
+	public DamageDescription Splash { get; init; }
+
+	/// <summary>The impulse that it adds to what it hits.</summary>
+	public float Push { get; init; }
+
+	public Color LightColor { get; init; }
+	public float LightRadius { get; init; }
+	public Color ExplodeLightColor { get; init; }
+	public float ExplodeLightRadius { get; init; }
+	public float ExplodeLightFadeTime { get; init; }
+
+	/// <summary>The decal that it leaves where it hits, and how big that is.</summary>
+	public string DecalMaterial { get; init; }
+	public float DecalSize { get; init; }
+
+	/// <summary>Sound shaders by key, such as <c>snd_fly</c>, <c>snd_explode</c> and <c>snd_metal</c>.</summary>
+	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
+
+	/// <summary>Whether it's a bullet: it isn't seen, so where it goes is all there is to it.</summary>
+	public bool IsBullet => Model is null && Splash is null;
+
+	/// <summary>How far it flies before its fuse runs out.</summary>
+	public float Range => Velocity.Length * Fuse;
+}
+
+/// <summary>
+/// A weapon that players can carry, from an entityDef such as <c>weapon_pistol</c>, and the script that it's run by.
+/// </summary>
+public sealed record WeaponDescription
+{
+	/// <summary>Its entityDef, such as <c>weapon_pistol</c>.</summary>
+	public string Name { get; init; }
+
+	/// <summary>What the game calls it.</summary>
+	public string Title { get; init; }
+
+	/// <summary>Its script object, such as <c>weapon_pistol</c>, which is what it does.</summary>
+	public string ScriptObject { get; init; }
+
+	/// <summary>Where it is among the player's weapons (<c>def_weaponN</c> of the player's entityDef), or -1.</summary>
+	public int Slot { get; init; } = -1;
+
+	/// <summary>The path of the model that lies in the world.</summary>
+	public string PickupModel { get; init; }
+
+	/// <summary>The model declarations of what's seen in first and third person.</summary>
+	public string ViewModel { get; init; }
+	public string WorldModel { get; init; }
+
+	/// <summary>The ammo that it uses, such as <c>ammo_bullets</c>, or null if it uses none.</summary>
+	public string AmmoType { get; init; }
+	public int AmmoRequired { get; init; }
+
+	/// <summary>How much it holds before it has to be reloaded, or 0 if it's fed straight from what's carried.</summary>
+	public int ClipSize { get; init; }
+
+	/// <summary>How much ammo comes with it.</summary>
+	public int StartingAmmo { get; init; }
+
+	public ProjectileDescription Projectile { get; init; }
+	public DamageDescription Melee { get; init; }
+	public float MeleeDistance { get; init; }
+
+	/// <summary>Whether its melee hits sound like what they hit (<c>impact_damage_effect</c>); if not, they sound like misses.</summary>
+	public bool ImpactDamageEffect { get; init; }
+
+	/// <summary>How far shots can be off, in degrees.</summary>
+	public float Spread { get; init; }
+
+	/// <summary>The light when it fires, or that it is for a flashlight.</summary>
+	public Color FlashColor { get; init; }
+	public float FlashRadius { get; init; }
+
+	/// <summary>Seconds, or 0 if the game's default is used.</summary>
+	public float FlashTime { get; init; }
+	public bool FlashIsPointLight { get; init; } = true;
+
+	/// <summary>Where a projected light points and how far it spreads, from where it is.</summary>
+	public Vector3 FlashTarget { get; init; }
+	public Vector3 FlashUp { get; init; }
+	public Vector3 FlashRight { get; init; }
+
+	/// <summary>Sound shaders by key, such as <c>snd_fire</c> and <c>snd_lowammo</c>.</summary>
+	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
+
+	/// <summary>Skins by key, such as <c>skin_nade</c>.</summary>
+	public IReadOnlyDictionary<string, string> Skins { get; init; } = new Dictionary<string, string>();
+
+	/// <summary>The numbers that its script defines.</summary>
+	public ScriptDefines Defines { get; init; }
+}
+
+/// <summary>
+/// Reads what weapons are, out of what a game declares.
+/// </summary>
+public static class WeaponDecls
+{
+	/// <summary>The script objects of the weapons that are implemented, which are those of the base game but the soul cube and the PDA.</summary>
+	public static readonly HashSet<string> Supported = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"weapon_fists", "weapon_flashlight", "weapon_chainsaw", "weapon_pistol", "weapon_shotgun", "weapon_machinegun",
+		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg",
+	};
+
+	/// <summary>The weapons that players can carry and that are implemented: items that have a view model and a supported script.</summary>
+	public static IEnumerable<EntityDecl> Find( Decls decls ) => decls.Entities.Values.Where( x =>
+		// The fists have no class: they're never in the world, only in players' hands.
+		decls.ValueOf( x, "spawnclass" ) is "idItem" or null && x.Values.ContainsKey( "model_view" )
+		&& Supported.Contains( decls.ValueOf( x, "weapon_scriptobject" ) ?? "" ) );
+
+	static float Number( string text, float fallback = 0 ) => text is not null && Lexer.TryParse( text.Trim(), out float value ) ? value : fallback;
+
+	static Vector3 Vector( string text )
+	{
+		var parts = (text ?? "").Split( (char[])[' ', '\t'], StringSplitOptions.RemoveEmptyEntries );
+		return parts.Length == 3 ? new Vector3( Number( parts[0] ), Number( parts[1] ), Number( parts[2] ) ) : default;
+	}
+
+	static Color ToColor( string text )
+	{
+		var v = Vector( text );
+		return new Color( v.x, v.y, v.z );
+	}
+
+	static string NonEmpty( string text ) => string.IsNullOrWhiteSpace( text ) ? null : text.Trim();
+
+	/// <summary>Every value whose key starts with something, from the entity and what it's based on, those nearest winning.</summary>
+	static Dictionary<string, string> WithPrefix( Decls decls, EntityDecl entity, string prefix )
+	{
+		var chain = new List<EntityDecl>();
+		for ( var next = entity; next is not null && chain.Count < 32 && !chain.Contains( next ); )
+		{
+			chain.Add( next );
+			next = next.Values.TryGetValue( "inherit", out var parent ) ? decls.Entities.GetValueOrDefault( parent.ToLowerInvariant() ) : null;
+		}
+		var values = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var decl in Enumerable.Reverse( chain ) )
+		{
+			foreach ( var (key, value) in decl.Values )
+			{
+				if ( key.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) )
+					values[key] = value;
+			}
+		}
+		foreach ( var key in values.Where( x => string.IsNullOrWhiteSpace( x.Value ) ).Select( x => x.Key ).ToArray() )
+			values.Remove( key );
+		return values;
+	}
+
+	public static DamageDescription ReadDamage( Decls decls, string name )
+	{
+		if ( NonEmpty( name ) is not { } key || decls.Entities.GetValueOrDefault( key.ToLowerInvariant() ) is not { } entity )
+			return null;
+		string Value( string k ) => decls.ValueOf( entity, k );
+		float damage = Number( Value( "damage" ) );
+		return new DamageDescription
+		{
+			Name = entity.Name,
+			Damage = damage,
+			// The defaults are those of the game's splash damage (gamex86.dll).
+			Radius = Number( Value( "radius" ), 50 ),
+			Push = Number( Value( "push" ) ),
+			SplashPush = Number( Value( "push" ), damage * 100 ),
+			AttackerDamageScale = Number( Value( "attackerDamageScale" ), 0.5f ),
+			AttackerPushScale = Number( Value( "attackerPushScale" ) ),
+			Sounds = WithPrefix( decls, entity, "snd_" ),
+		};
+	}
+
+	public static ProjectileDescription ReadProjectile( Decls decls, string name )
+	{
+		if ( NonEmpty( name ) is not { } key || decls.Entities.GetValueOrDefault( key.ToLowerInvariant() ) is not { } entity )
+			return null;
+		string Value( string k ) => decls.ValueOf( entity, k );
+		var mins = Vector( Value( "mins" ) );
+		var maxs = Vector( Value( "maxs" ) );
+		var model = NonEmpty( Value( "model" ) );
+		return new ProjectileDescription
+		{
+			Name = entity.Name,
+			// Particle systems aren't models that can be loaded.
+			Model = model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null,
+			Velocity = Vector( Value( "velocity" ) ),
+			AngularVelocity = Vector( Value( "angular_velocity" ) ),
+			Gravity = Number( Value( "gravity" ) ),
+			Fuse = Number( Value( "fuse" ) ),
+			Bounce = Number( Value( "bounce" ) ),
+			LinearFriction = Number( Value( "linear_friction" ) ),
+			DetonateOnFuse = Number( Value( "detonate_on_fuse" ) ) != 0,
+			DetonateOnWorld = Number( Value( "detonate_on_world" ) ) != 0,
+			DetonateOnActor = Number( Value( "detonate_on_actor" ) ) != 0,
+			LaunchFromBarrel = Number( Value( "launchFromBarrel" ) ) != 0,
+			Radius = MathF.Max( 0, (maxs - mins).Length / 2 ),
+			Damage = ReadDamage( decls, Value( "def_damage" ) ),
+			Splash = ReadDamage( decls, Value( "def_splash_damage" ) ),
+			Push = Number( Value( "push" ) ),
+			LightColor = ToColor( Value( "light_color" ) ),
+			LightRadius = Number( Value( "light_radius" ) ),
+			ExplodeLightColor = ToColor( Value( "explode_light_color" ) ),
+			ExplodeLightRadius = Number( Value( "explode_light_radius" ) ),
+			ExplodeLightFadeTime = Number( Value( "explode_light_fadetime" ) ),
+			DecalMaterial = NonEmpty( Value( "mtr_detonate" ) ),
+			DecalSize = Number( Value( "decal_size" ) ),
+			Sounds = WithPrefix( decls, entity, "snd_" ),
+		};
+	}
+
+	/// <summary>Where weapons are among a player's, by their entityDefs: the <c>def_weaponN</c> keys of <c>player_doommarine</c>.</summary>
+	public static Dictionary<string, int> ReadSlots( Decls decls )
+	{
+		var slots = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		if ( decls.Entities.GetValueOrDefault( "player_doommarine" ) is not { } player )
+			return slots;
+		foreach ( var (key, value) in WithPrefix( decls, player, "def_weapon" ) )
+		{
+			if ( int.TryParse( key["def_weapon".Length..], out int slot ) )
+				slots.TryAdd( value.Trim(), slot );
+		}
+		return slots;
+	}
+
+	/// <summary>How much of each kind of ammo players can carry: the <c>max_ammo_</c> keys of <c>player_doommarine</c>.</summary>
+	public static Dictionary<string, int> ReadAmmoLimits( Decls decls )
+	{
+		var limits = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		if ( decls.Entities.GetValueOrDefault( "player_doommarine" ) is not { } player )
+			return limits;
+		foreach ( var (key, value) in WithPrefix( decls, player, "max_ammo_" ) )
+			limits[$"ammo_{key["max_ammo_".Length..]}"] = (int)Number( value );
+		return limits;
+	}
+
+	/// <param name="readScript">The text of a script by its path, or null if there's no such file.</param>
+	public static WeaponDescription Read( Decls decls, EntityDecl entity, IReadOnlyDictionary<string, int> slots, Func<string, string> readScript )
+	{
+		string Value( string k ) => decls.ValueOf( entity, k );
+		var script = NonEmpty( Value( "weapon_scriptobject" ) );
+		var ammo = NonEmpty( Value( "ammoType" ) );
+		var scripts = new[] { "script/doom_defs.script", $"script/{script}.script" }.Select( readScript ).Where( x => x is not null );
+		bool isPointLight = Number( Value( "flashPointLight" ), 1 ) != 0;
+		return new WeaponDescription
+		{
+			Name = entity.Name,
+			Title = NonEmpty( Value( "inv_name" ) ) ?? entity.Name,
+			ScriptObject = script,
+			Slot = slots.GetValueOrDefault( entity.Name, -1 ),
+			PickupModel = NonEmpty( Value( "model" ) ) is { } model ? GameFiles.Normalize( model ) : null,
+			ViewModel = NonEmpty( Value( "model_view" ) )?.ToLowerInvariant(),
+			WorldModel = NonEmpty( Value( "model_world" ) )?.ToLowerInvariant(),
+			AmmoType = ammo,
+			AmmoRequired = (int)Number( Value( "ammoRequired" ) ),
+			ClipSize = (int)Number( Value( "clipSize" ) ),
+			StartingAmmo = ammo is null ? 0 : (int)Number( Value( $"inv_{ammo}" ) ),
+			Projectile = ReadProjectile( decls, Value( "def_projectile" ) ),
+			Melee = ReadDamage( decls, Value( "def_melee" ) ),
+			MeleeDistance = Number( Value( "melee_distance" ) ),
+			ImpactDamageEffect = Number( Value( "impact_damage_effect" ) ) != 0,
+			Spread = Number( Value( "spread" ) ),
+			FlashColor = ToColor( Value( "flashColor" ) ),
+			FlashRadius = Number( Value( "flashRadius" ) ),
+			FlashTime = Number( Value( "flashTime" ) ),
+			FlashIsPointLight = isPointLight,
+			FlashTarget = Vector( Value( "flashTarget" ) ),
+			FlashUp = Vector( Value( "flashUp" ) ),
+			FlashRight = Vector( Value( "flashRight" ) ),
+			Sounds = WithPrefix( decls, entity, "snd_" ),
+			Skins = WithPrefix( decls, entity, "skin_" ),
+			Defines = new ScriptDefines( scripts ),
+		};
+	}
+}
