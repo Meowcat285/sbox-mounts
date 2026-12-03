@@ -40,9 +40,13 @@ public sealed class ModelDecl
 	/// <summary>Paths of animations by name. Names can have several, out of which one is chosen at random.</summary>
 	public readonly List<(string Name, IReadOnlyList<string> Paths)> Animations = [];
 
+	/// <summary>What happens on frames of animations, by their names.</summary>
+	public readonly Dictionary<string, List<FrameCommand>> FrameCommands = new( StringComparer.OrdinalIgnoreCase );
+
 	public static ModelDecl Parse( string name, Lexer lexer )
 	{
 		var model = new ModelDecl { Name = name };
+		string last = null;
 		lexer.Expect( "{" );
 		while ( !lexer.TryTake( "}" ) )
 		{
@@ -65,13 +69,109 @@ public sealed class ModelDecl
 					while ( lexer.TryTake( "," ) )
 						paths.Add( GameFiles.Normalize( lexer.Next().Text ) );
 					model.Animations.Add( (animation, paths) );
+					last = animation;
 					break;
 				}
-				// Sounds and effects of the animation before it.
-				case "{": lexer.SkipBlock(); break;
+				// What happens on the frames of the animation before it.
+				case "{":
+					if ( last is null )
+						lexer.SkipBlock();
+					else
+						model.FrameCommands[last] = FrameCommand.ParseBlock( lexer );
+					break;
 			}
 		}
 		return model;
+	}
+}
+
+/// <summary>
+/// Something that happens when an animation reaches a frame, such as <c>frame 1 sound_weapon player_pistol_fire</c>.
+/// </summary>
+/// <param name="Frame">Counted from 1.</param>
+/// <param name="Command">Such as <c>sound_weapon</c>.</param>
+/// <param name="Arguments">What's after the command on its line.</param>
+public sealed record FrameCommand( int Frame, string Command, IReadOnlyList<string> Arguments )
+{
+	/// <summary>Read the commands of a block whose brace has been read, up to its end. Other settings in it are skipped.</summary>
+	public static List<FrameCommand> ParseBlock( Lexer lexer )
+	{
+		var commands = new List<FrameCommand>();
+		while ( !lexer.TryTake( "}" ) )
+		{
+			var token = lexer.Next();
+			if ( token.Is( "{" ) )
+			{
+				lexer.SkipBlock();
+				continue;
+			}
+			if ( !token.Is( "frame" ) )
+			{
+				lexer.SkipLine();
+				continue;
+			}
+			int frame = lexer.ReadInt();
+			var command = lexer.IsSameLine ? lexer.Next().Text.ToLowerInvariant() : "";
+			var arguments = new List<string>();
+			while ( lexer.IsSameLine && !lexer.Peek.Is( "}" ) && !lexer.Peek.Is( "{" ) )
+				arguments.Add( lexer.Next().Text );
+			commands.Add( new FrameCommand( frame, command, arguments ) );
+		}
+		return commands;
+	}
+}
+
+/// <summary>
+/// A sound shader of <c>sound/*.sndshd</c>: the files that a sound is one of, and how it's played.
+/// </summary>
+public sealed record SoundShaderDecl( string Name, IReadOnlyList<string> Files )
+{
+	/// <summary>In decibels.</summary>
+	public float Volume { get; init; }
+
+	/// <summary>How far away it's as loud as it gets. In the game's units for distances in sound shaders.</summary>
+	public float MinDistance { get; init; }
+
+	/// <summary>How far away it can be heard at most.</summary>
+	public float MaxDistance { get; init; }
+	public bool IsLooping { get; init; }
+
+	/// <summary>Whether it's heard at the same volume wherever it is.</summary>
+	public bool IsGlobal { get; init; }
+
+	public static SoundShaderDecl Parse( string name, Lexer lexer )
+	{
+		var files = new List<string>();
+		float volume = 0, min = 0, max = 0;
+		bool looping = false, global = false;
+		lexer.Expect( "{" );
+		while ( !lexer.TryTake( "}" ) )
+		{
+			var token = lexer.Next();
+			if ( token.Is( "{" ) )
+			{
+				lexer.SkipBlock();
+				continue;
+			}
+			var text = token.Text.ToLowerInvariant();
+			switch ( text )
+			{
+				case "volume": volume = lexer.ReadFloat(); break;
+				case "mindistance": min = lexer.ReadFloat(); break;
+				case "maxdistance": max = lexer.ReadFloat(); break;
+				case "looping": looping = true; break;
+				case "global": global = true; break;
+				case "description": lexer.Next(); break;
+				default:
+					// Files are paths, which sound shaders list one to a line.
+					if ( text.Contains( '/' ) && (text.EndsWith( ".wav" ) || text.EndsWith( ".ogg" )) )
+						files.Add( GameFiles.Normalize( text ) );
+					else
+						lexer.SkipLine();
+					break;
+			}
+		}
+		return new SoundShaderDecl( name, files ) { Volume = volume, MinDistance = min, MaxDistance = max, IsLooping = looping, IsGlobal = global };
 	}
 }
 
@@ -115,7 +215,11 @@ public sealed class Decls
 	readonly Dictionary<string, EntityDecl> entities = [];
 	readonly Dictionary<string, ArticulatedFigure> figures = [];
 	readonly Dictionary<string, EntityDecl> maps = [];
+	readonly Dictionary<string, SoundShaderDecl> sounds = [];
 	readonly List<string> errors = [];
+
+	/// <summary>Sound shaders by name, in lower case.</summary>
+	public IReadOnlyDictionary<string, SoundShaderDecl> Sounds => sounds;
 
 	/// <summary>What the game says of its maps, by their paths without <c>maps/</c> or an extension.</summary>
 	public IReadOnlyDictionary<string, EntityDecl> Maps => maps;
@@ -162,6 +266,12 @@ public sealed class Decls
 				if ( type == "model" && !Has( models, name ) ) models[name] = ModelDecl.Parse( name, lexer );
 				else if ( type == "entitydef" && !Has( entities, name ) ) entities[name] = EntityDecl.Parse( name, lexer );
 				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
+				else Skip( lexer );
+			} );
+		foreach ( var path in files.In( "sound", ".sndshd" ) )
+			ReadFile( path, "sound", ( type, name, lexer ) =>
+			{
+				if ( type == "sound" && !Has( sounds, name ) ) sounds[name] = SoundShaderDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "af", ".af" ) )
