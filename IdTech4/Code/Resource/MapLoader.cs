@@ -80,6 +80,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
+		AddReflections( world );
 		AddSky( world );
 		// The copy of what's drawn that heat haze bends
 		world.AddComponent<Doom3FrameCopy>();
@@ -158,6 +159,75 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var collider = world.AddComponent<ModelCollider>();
 			collider.Model = solid;
 			collider.Static = true;
+		}
+	}
+
+	/// <summary>
+	/// A reflection probe for each of the map's areas, which are the rooms that its compiler split it into at its
+	/// portals. Each one's box is the box around the area's surfaces. It's rendered once, when the map loads, from a
+	/// point inside the area. Where boxes overlap, the engine uses the smaller one first. The game has no such probes
+	/// (its own reflections are materials' cube map stages), and the mount's surface shader doesn't read them: they're
+	/// for what the engine's shaders draw, such as players and their weapons.
+	/// </summary>
+	void AddReflections( GameObject world )
+	{
+		GameObject parent = null;
+		foreach ( var (area, surfaces) in proc.Areas )
+		{
+			var positions = surfaces.SelectMany( x => x.Positions ).ToArray();
+			if ( positions.Length == 0 )
+				continue;
+			var bounds = BBox.FromPoints( positions );
+			// Too thin to stand in.
+			if ( bounds.Size.x < 8 || bounds.Size.y < 8 || bounds.Size.z < 8 )
+				continue;
+
+			parent ??= new GameObject( world, true, "reflections" );
+			var origin = PointInArea( area, bounds, surfaces );
+			var go = new GameObject( parent, true, $"reflection {area}" );
+			go.WorldPosition = origin;
+			var probe = go.AddComponent<EnvmapProbe>();
+			probe.Mode = EnvmapProbe.EnvmapProbeMode.Realtime;
+			probe.UpdateStrategy = EnvmapProbe.CubemapDynamicUpdate.OnEnabled;
+			probe.Bounds = bounds.Translate( -origin );
+			// Far enough to see across its own box from anywhere in it.
+			probe.ZFar = MathF.Max( probe.ZFar, bounds.Size.Length );
+		}
+	}
+
+	/// <summary>
+	/// Where a probe of an area goes: the middle of its box if that's in it, else the point nearest the middle out of a
+	/// grid over the box, then out of points just off its surfaces. Those that are in walls or other areas would see the
+	/// wrong room.
+	/// </summary>
+	Vector3 PointInArea( int area, BBox bounds, List<Surface3D> surfaces )
+	{
+		var center = bounds.Center;
+		if ( proc.AreaAt( center ) is not { } at || at == area )
+			return center;
+
+		const int Steps = 8;
+		Vector3? best = null;
+		for ( int x = 1; x < Steps; x++ )
+			for ( int y = 1; y < Steps; y++ )
+				for ( int z = 1; z < Steps; z++ )
+					Consider( bounds.Mins + bounds.Size * new Vector3( x, y, z ) / Steps );
+		if ( best is { } found )
+			return found;
+
+		foreach ( var surface in surfaces )
+		{
+			if ( surface.Normals is null )
+				continue;
+			for ( int i = 0; i < surface.Positions.Length; i++ )
+				Consider( surface.Positions[i] + surface.Normals[i] * 16 );
+		}
+		return best ?? center;
+
+		void Consider( Vector3 point )
+		{
+			if ( proc.AreaAt( point ) == area && (best is not { } b || point.DistanceSquared( center ) < b.DistanceSquared( center )) )
+				best = point;
 		}
 	}
 
