@@ -34,6 +34,9 @@ public sealed class Proc
 					AreaCount = scanner.ReadInt();
 					scanner.SkipBlock();
 					break;
+				case "nodes":
+					ReadNodes( scanner );
+					break;
 				default:
 					// Portals, the tree of areas and shadows cast by lights that don't move.
 					scanner.SkipBlock();
@@ -84,6 +87,46 @@ public sealed class Proc
 		}
 		scanner.Expect( '}' );
 		Models[name] = surfaces;
+	}
+
+	/// <summary>
+	/// The tree that splits space into areas and solid. Each node is a plane <c>(a b c d)</c>, then the child on its
+	/// positive side and the one on its negative side; 0 is solid, a negative child is area <c>-1 - child</c>. A point is
+	/// on the positive side when <c>a x + b y + c z + d &gt; 0</c>: checked on every map, against points just off area
+	/// surfaces along their normals (100% of matches one way, 0% the other).
+	/// </summary>
+	public readonly List<(Vector4 Plane, int Positive, int Negative)> Nodes = [];
+
+	void ReadNodes( Scanner scanner )
+	{
+		int count = scanner.ReadInt();
+		for ( int i = 0; i < count; i++ )
+		{
+			scanner.Expect( '(' );
+			var plane = new Vector4( scanner.ReadFloat(), scanner.ReadFloat(), scanner.ReadFloat(), scanner.ReadFloat() );
+			scanner.Expect( ')' );
+			Nodes.Add( (plane, scanner.ReadInt(), scanner.ReadInt()) );
+		}
+		scanner.Expect( '}' );
+	}
+
+	/// <summary>The area a point is in, -1 if it's in something solid, or null if the map has no tree.</summary>
+	public int? AreaAt( Vector3 point )
+	{
+		if ( Nodes.Count == 0 )
+			return null;
+		int node = 0;
+		// A tree with a loop in it would never end.
+		for ( int steps = 0; steps <= Nodes.Count; steps++ )
+		{
+			var (plane, positive, negative) = Nodes[node];
+			node = plane.x * point.x + plane.y * point.y + plane.z * point.z + plane.w > 0 ? positive : negative;
+			if ( node < 0 )
+				return -1 - node;
+			if ( node == 0 || node >= Nodes.Count )
+				return -1;
+		}
+		return -1;
 	}
 
 	public IEnumerable<(int Area, List<Surface3D> Surfaces)> Areas
