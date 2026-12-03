@@ -47,8 +47,9 @@ public sealed record Table( string Name, float[] Values, bool IsClamped, bool Is
 public enum Operation { Add, Subtract, Multiply, Divide, Remainder, Greater, GreaterEqual, Less, LessEqual, Equal, NotEqual, And, Or }
 
 /// <summary>
-/// A number that a material works out, which can change over time. Everything else that it can depend on is as it is for
-/// things that haven't been given any of their own.
+/// A number that a material works out, which can change over time. It can read the parms of what it's drawn on, which
+/// are bound in before it's used (see <see cref="Bind"/>); everything else that it can depend on is as it is for things
+/// that haven't been given any of their own.
 /// </summary>
 public abstract record Expression
 {
@@ -56,6 +57,11 @@ public abstract record Expression
 	public sealed record Time : Expression;
 	public sealed record Binary( Operation Operation, Expression A, Expression B ) : Expression;
 	public sealed record Lookup( Table Table, Expression Index ) : Expression;
+	/// <summary>One of the shader parms of what it's drawn on (<c>parm0</c> to <c>parm11</c>).</summary>
+	public sealed record Parm( int Index ) : Expression;
+
+	/// <summary>How many shader parms there are.</summary>
+	public const int ParmCount = 12;
 
 	public static readonly Expression Zero = new Constant( 0 );
 	public static readonly Expression One = new Constant( 1 );
@@ -70,13 +76,37 @@ public abstract record Expression
 
 	public bool Is( float value ) => this is Constant constant && constant.Value == value;
 
+	/// <summary>
+	/// A parm of what hasn't been given any: the colour and alpha (0 to 3) are white, the rest nothing.
+	/// </summary>
+	public static float DefaultParm( int index ) => index < 4 ? 1 : 0;
+
 	public float Evaluate( float time ) => this switch
 	{
 		Constant x => x.Value,
 		Time => time,
 		Binary x => Apply( x.Operation, x.A.Evaluate( time ), x.B.Evaluate( time ) ),
 		Lookup x => x.Table.Lookup( x.Index.Evaluate( time ) ),
+		Parm x => DefaultParm( x.Index ),
 		_ => throw new InvalidOperationException()
+	};
+
+	/// <summary>Whether it reads any parm.</summary>
+	public bool HasParms => this switch
+	{
+		Parm => true,
+		Binary x => x.A.HasParms || x.B.HasParms,
+		Lookup x => x.Index.HasParms,
+		_ => false
+	};
+
+	/// <summary>With its parms as given, worked out again where that makes it simpler.</summary>
+	public Expression Bind( IReadOnlyList<float> parms ) => this switch
+	{
+		Parm x => x.Index < parms.Count ? parms[x.Index] : DefaultParm( x.Index ),
+		Binary x when HasParms => Of( x.Operation, x.A.Bind( parms ), x.B.Bind( parms ) ),
+		Lookup x when HasParms => Find( x.Table, x.Index.Bind( parms ) ),
+		_ => this
 	};
 
 	static float Apply( Operation operation, float a, float b ) => operation switch
@@ -172,12 +202,14 @@ public abstract record Expression
 		{
 			case "time":
 				return new Time();
-			case "parm0" or "parm1" or "parm2" or "parm3" or "fragmentprograms":
+			case "fragmentprograms":
 				return One;
 			case "sound":
 				return Zero;
 		}
-		if ( name.StartsWith( "parm" ) && int.TryParse( name[4..], out _ ) || name.StartsWith( "global" ) && int.TryParse( name[6..], out _ ) )
+		if ( name.StartsWith( "parm" ) && int.TryParse( name[4..], out int parm ) )
+			return parm is >= 0 and < ParmCount ? new Parm( parm ) : Zero;
+		if ( name.StartsWith( "global" ) && int.TryParse( name[6..], out _ ) )
 			return Zero;
 
 		if ( findTable( name ) is not { } table )

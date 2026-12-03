@@ -250,7 +250,7 @@ public sealed class Decls
 		foreach ( var path in files.In( "materials", ".mtr" ) )
 			ReadFile( path, "material", ( type, name, lexer ) =>
 			{
-				if ( type == "material" && !Has( materials, name ) ) materials[name] = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
+				if ( type == "material" && !Has( materials, name ) ) AddMaterial( MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ) );
 				else if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
@@ -355,10 +355,60 @@ public sealed class Decls
 	public Table FindTable( string name ) => tables.GetValueOrDefault( name );
 
 	/// <summary>
-	/// A material by name, which can be that of an image if it wasn't declared. Gives null if it's neither.
+	/// What separates a material's name from the parms it's bound with, in the name of one that's bound with parms other
+	/// than the defaults (see <see cref="WithParms"/>).
+	/// </summary>
+	const char ParmsMark = '@';
+	const int ParmScale = 10000;
+
+	/// <summary>Materials that read parms as they were declared, before any were bound in.</summary>
+	readonly Dictionary<string, MaterialDecl> unbound = [];
+
+	/// <summary>Materials bound with parms of their own, by their names with those parms.</summary>
+	readonly Dictionary<string, MaterialDecl> bound = [];
+
+	/// <summary>Keep a material, with the default parms bound in if it reads any.</summary>
+	void AddMaterial( MaterialDecl material )
+	{
+		if ( material.HasParms )
+		{
+			unbound[material.Name] = material;
+			material = material.Bind( material.Name, [] );
+		}
+		materials[material.Name] = material;
+	}
+
+	/// <summary>
+	/// The name of a material as it is on something with these parms: its own if it reads none or they're the defaults,
+	/// else its name with the parms after it, which <see cref="FindMaterial"/> binds them from.
+	/// </summary>
+	public string WithParms( string name, IReadOnlyList<float> parms )
+	{
+		var normal = DeclName.Normalize( name );
+		if ( !unbound.ContainsKey( normal ) || parms.Select( ( x, i ) => x == Expression.DefaultParm( i ) ).All( x => x ) )
+			return name;
+		// In ten thousandths: names lose what's after a dot, as if it were an extension
+		var text = string.Join( "_", parms.Select( x => ((int)MathF.Round( x * ParmScale )).ToString( System.Globalization.CultureInfo.InvariantCulture ) ) );
+		return $"{normal}{ParmsMark}{text}";
+	}
+
+	/// <summary>
+	/// A material by name, which can be that of an image if it wasn't declared, or one bound with parms of its own (see
+	/// <see cref="WithParms"/>). Gives null if it's none of those.
 	/// </summary>
 	public MaterialDecl FindMaterial( string name )
 	{
+		int mark = name.IndexOf( ParmsMark );
+		if ( mark >= 0 )
+		{
+			if ( bound.TryGetValue( name, out var known ) )
+				return known;
+			if ( !unbound.TryGetValue( DeclName.Normalize( name[..mark] ), out var declared ) )
+				return FindMaterial( name[..mark] );
+			var parms = name[(mark + 1)..].Split( '_' ).Select( x => int.Parse( x, System.Globalization.CultureInfo.InvariantCulture ) / (float)ParmScale ).ToArray();
+			return bound[name] = declared.Bind( name, parms );
+		}
+
 		name = DeclName.Normalize( name );
 		if ( materials.TryGetValue( name, out var material ) )
 			return material;
