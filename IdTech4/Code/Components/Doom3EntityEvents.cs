@@ -104,6 +104,16 @@ static class Doom3EntityEvents
 			case "unbind":
 				go.SetParent( null, true );
 				return true;
+			case "restorePosition":
+			{
+				// gamex86.dll 0x1001f8f0: back to its "origin" key, turned by its "rotation" key or else its "angle" yaw.
+				// The game hands those to Teleport, which for a bound entity would be in its master; scripts unbind
+				// first, and the mount uses the world.
+				var spawn = new Formats.MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
+				go.WorldPosition = spawn.Origin;
+				go.WorldRotation = spawn.Get( "rotation" ) is not null ? spawn.Rotation : Rotation.FromYaw( spawn.Float( "angle" ) );
+				return true;
+			}
 		}
 		return false;
 	}
