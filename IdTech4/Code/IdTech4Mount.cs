@@ -153,6 +153,49 @@ public abstract class IdTech4Mount : BaseGameMount
 	static string SoundPath( string shader ) => $"sounds/{shader.ToLowerInvariant()}.sound";
 
 	/// <summary>
+	/// The scripts that the game compiles, in order. gamex86.dll compiles <c>script/doom_main.script</c>; Resurrection of
+	/// Evil's then adds <c>script/&lt;fs_game_base&gt;_main.script</c> and <c>script/&lt;fs_game&gt;_main.script</c> if
+	/// they're there (d3xp/gamex86.dll 0x10042b3e), which is <c>script/d3xp_main.script</c>.
+	/// </summary>
+	protected virtual IReadOnlyList<string> ScriptFiles => ["script/doom_main.script"];
+
+	readonly object scriptsLock = new();
+	Scripting.ScriptProgram scripts;
+	bool scriptsFailed;
+
+	/// <summary>The game's scripts, compiled the first time they're needed, or null if they don't compile.</summary>
+	internal Scripting.ScriptProgram Scripts
+	{
+		get
+		{
+			lock ( scriptsLock )
+			{
+				if ( scripts is not null || scriptsFailed || Files is null )
+					return scripts;
+				var watch = System.Diagnostics.Stopwatch.StartNew();
+				try
+				{
+					var preprocessor = new Scripting.ScriptPreprocessor( path => Files.Has( path ) ? Files.ReadText( path ) : null );
+					var compiler = new Scripting.ScriptCompiler();
+					foreach ( var file in ScriptFiles.Where( Files.Has ) )
+					{
+						preprocessor.Add( file );
+						compiler.Compile( preprocessor.TakeTokens() );
+					}
+					scripts = compiler.Program;
+					Log.Info( $"{Title}: compiled {scripts.Functions.Count} script functions in {watch.ElapsedMilliseconds} ms" );
+				}
+				catch ( Scripting.ScriptCompileException ex )
+				{
+					scriptsFailed = true;
+					Log.Warning( $"{Title}: scripts don't compile: {ex.Message}" );
+				}
+				return scripts;
+			}
+		}
+	}
+
+	/// <summary>
 	/// The path of a sound file that a sound shader lists. Some are listed as wav files that are only there as ogg files
 	/// (such as the soul cube's <c>energize_01</c>), so those are taken instead.
 	/// </summary>

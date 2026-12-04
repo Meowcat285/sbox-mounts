@@ -15,7 +15,7 @@ namespace IdTech4;
 /// </list>
 /// </summary>
 [Title( "Doom 3 Door" ), Category( "Doom 3" ), Icon( "door_sliding" )]
-public sealed class Doom3Door : Component, IDoom3Activatable
+public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 {
 	/// <summary>Doors with the same team move together.</summary>
 	[Property] public string Team { get; set; }
@@ -223,6 +223,41 @@ public sealed class Doom3Door : Component, IDoom3Activatable
 		}
 		LocalPosition = closed + move * fraction;
 	}
+
+	/// <summary>
+	/// The door events that scripts call. What they do is taken from the comments in <c>doom_events.script</c> and
+	/// assumed to apply to the whole team; not checked in gamex86.dll.
+	/// </summary>
+	bool IDoom3ScriptEvents.OnScriptEvent( ref Scripting.ScriptCall call )
+	{
+		Init();
+		switch ( call.Name )
+		{
+			case "open":
+				if ( Master.state is State.Closed or State.Closing )
+					foreach ( var door in TeamMembers() )
+						door.StartMoving( State.Opening );
+				return true;
+			case "close":
+				if ( Master.state is State.Open or State.Opening )
+					foreach ( var door in TeamMembers() )
+						door.StartMoving( State.Closing );
+				return true;
+			case "lock":
+				foreach ( var door in TeamMembers() )
+					door.Locked = (int)call.Float( 0 );
+				return true;
+			case "isOpen":
+				call.Return( Master.state != State.Closed );
+				return true;
+			case "isLocked":
+				call.Return( (float)Locked );
+				return true;
+		}
+		return false;
+	}
+
+	bool IDoom3ScriptEvents.IsScriptBusy => state is State.Opening or State.Closing;
 
 	/// <summary>Whether a player is in the way of it closing. What's bound to it isn't checked.</summary>
 	bool IsBlocked()

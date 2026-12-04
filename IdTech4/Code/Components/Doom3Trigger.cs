@@ -80,7 +80,7 @@ public sealed class Doom3Trigger : Component, Component.ITriggerListener, IDoom3
 		if ( entity is null )
 			return;
 		if ( delay <= 0 )
-			entity.ActivateTargets( activator );
+			entity.Fire( activator );
 		else
 			_ = FireLater( entity, activator, delay );
 	}
@@ -89,7 +89,7 @@ public sealed class Doom3Trigger : Component, Component.ITriggerListener, IDoom3
 	{
 		await Task.DelaySeconds( delay );
 		if ( entity.IsValid() )
-			entity.ActivateTargets( activator );
+			entity.Fire( activator );
 	}
 }
 
@@ -119,7 +119,7 @@ public sealed class Doom3CountTrigger : Component, IDoom3Activatable
 		if ( entity is null )
 			return;
 		if ( Delay <= 0 )
-			entity.ActivateTargets( activator );
+			entity.Fire( activator );
 		else
 			_ = FireLater( entity, activator );
 	}
@@ -128,7 +128,7 @@ public sealed class Doom3CountTrigger : Component, IDoom3Activatable
 	{
 		await Task.DelaySeconds( Delay );
 		if ( entity.IsValid() )
-			entity.ActivateTargets( activator );
+			entity.Fire( activator );
 	}
 }
 
