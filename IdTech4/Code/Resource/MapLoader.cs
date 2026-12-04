@@ -363,6 +363,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				key = null;
 				go = AddModelEntity( entity, model, Value );
 			}
+			go = AddGuis( entity, go, key is not null ? proc.Models.GetValueOrDefault( key ) : GuiSurfacesOf( model ), Value ) ?? go;
 		}
 		go = AddBehavior( entity, spawnClass, go, key, Value ) ?? go;
 
@@ -740,6 +741,98 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( !surfaces.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
 			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 		return child;
+	}
+
+	/// <summary>The surfaces of a model that GUIs could be drawn on: those of models without a skeleton.</summary>
+	List<Surface3D> GuiSurfacesOf( string model ) => FindModel( model ) is { IsSkinned: false } found ? SurfacesOf( found.Path ) : null;
+
+	/// <summary>
+	/// Puts a GUI on each of an entity's surfaces whose material has <c>guiSurf</c>: the one its <c>gui</c>,
+	/// <c>gui2</c> or <c>gui3</c> key names for <c>guiSurf entity</c>, <c>entity2</c> or <c>entity3</c>, or the file the
+	/// material names. Each is an object under the entity's, so it moves with it. Gives the entity's object, which is
+	/// made for it if it had none (a brush of nothing but a GUI's surface).
+	/// </summary>
+	/// <param name="surfaces">The entity's surfaces, where they are about its origin.</param>
+	GameObject AddGuis( MapEntity entity, GameObject go, IReadOnlyList<Surface3D> surfaces, Func<string, string> value )
+	{
+		if ( surfaces is null )
+			return go;
+		int count = 0;
+		foreach ( var surface in surfaces )
+		{
+			if ( Decls.FindMaterial( surface.Material ) is not { IsGui: true } decl )
+				continue;
+			var path = decl.GuiSurf switch
+			{
+				"entity" => value( "gui" ),
+				"entity2" => value( "gui2" ),
+				"entity3" => value( "gui3" ),
+				{ } named when named.EndsWith( ".gui" ) => named,
+				_ => null
+			};
+			if ( string.IsNullOrWhiteSpace( path ) || GuiPlacement( surface ) is not { } placement )
+				continue;
+
+			go ??= Place( entity, IsStatic( entity ) );
+			var child = new GameObject( go, true, $"gui {++count}" );
+			child.LocalTransform = placement;
+			var panel = child.AddComponent<WorldPanel>();
+			panel.PanelSize = Doom3Gui.PanelSize;
+			panel.Lighting = false;
+			var gui = child.AddComponent<Doom3Gui>();
+			gui.Mount = mount.Ident;
+			gui.GuiPath = GameFiles.Normalize( path );
+			// All of the keys for GUIs, for what interaction will need; they read only gui_parm keys.
+			gui.Parms = entity.Values.Where( x => x.Key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
+				.ToDictionary( x => x.Key.ToLowerInvariant(), x => x.Value );
+		}
+		return go;
+	}
+
+	/// <summary>How far in front of its surface a GUI is drawn, so that what's on the same plane doesn't show through.</summary>
+	const float GuiOffset = 0.05f;
+
+	/// <summary>
+	/// Where a GUI is on its surface, from Doom3.exe (0x4c7060 and its caller 0x4c75e0): its 640 by 480 covers one
+	/// unit of texture coordinates, from the whole numbers below the middle of the surface's (floor of the midpoint of
+	/// their least and greatest). Across is along the direction that s grows in, down along t, both worked out from
+	/// the surface's first triangle. Gives the transform of an object whose <see cref="WorldPanel"/> covers that, facing
+	/// the side the GUI reads right from, or null if the surface's coordinates don't span it.
+	/// </summary>
+	static Transform? GuiPlacement( Surface3D surface )
+	{
+		if ( surface.Indices is not { Length: >= 3 } || surface.TexCoords is not { Length: > 0 } texCoords )
+			return null;
+		var min = texCoords[0];
+		var max = texCoords[0];
+		foreach ( var st in texCoords )
+		{
+			min = new Vector2( MathF.Min( min.x, st.x ), MathF.Min( min.y, st.y ) );
+			max = new Vector2( MathF.Max( max.x, st.x ), MathF.Max( max.y, st.y ) );
+		}
+		var corner = new Vector2( MathF.Floor( (min.x + max.x) * 0.5f ), MathF.Floor( (min.y + max.y) * 0.5f ) );
+
+		int a = surface.Indices[0], b = surface.Indices[1], c = surface.Indices[2];
+		var p0 = surface.Positions[a];
+		Vector3 d1 = surface.Positions[b] - p0, d2 = surface.Positions[c] - p0;
+		Vector2 st0 = texCoords[a], t1 = texCoords[b] - st0, t2 = texCoords[c] - st0;
+		float area = t1.x * t2.y - t1.y * t2.x;
+		if ( MathF.Abs( area ) < 1e-8f )
+			return null;
+		var across = (d1 * t2.y - d2 * t1.y) / area;
+		var down = (d2 * t1.x - d1 * t2.x) / area;
+		var front = Vector3.Cross( down, across );
+		if ( across.Length < 1e-4f || down.Length < 1e-4f || front.Length < 1e-6f )
+			return null;
+		front = front.Normal;
+
+		var origin = p0 + across * (corner.x - st0.x) + down * (corner.y - st0.y);
+		var middle = origin + across * 0.5f + down * 0.5f + front * GuiOffset;
+		var rotation = Rotation.LookAt( front, -down.Normal );
+		// A world panel's pixels are ScreenToWorldScale units each.
+		float unitsAcross = Doom3Gui.PanelSize.x * Sandbox.UI.WorldPanel.ScreenToWorldScale;
+		float unitsDown = Doom3Gui.PanelSize.y * Sandbox.UI.WorldPanel.ScreenToWorldScale;
+		return new Transform( middle, rotation, new Vector3( 1, across.Length / unitsAcross, down.Length / unitsDown ) );
 	}
 
 	GameObject AddModelEntity( MapEntity entity, string name, Func<string, string> value )

@@ -120,6 +120,11 @@ public sealed class MaterialDecl
 	public bool IsNonSolid { get; private set; }
 	public bool IsCollisionOnly { get; private set; }
 	public bool IsGui { get; private set; }
+	/// <summary>
+	/// What <c>guiSurf</c> says is drawn on it: <c>entity</c>, <c>entity2</c> or <c>entity3</c> for the GUI that the
+	/// entity's <c>gui</c>, <c>gui2</c> or <c>gui3</c> names, or a <c>.gui</c> file's path.
+	/// </summary>
+	public string GuiSurf { get; private set; }
 	public bool IsLight { get; private set; }
 	public LightKind LightKind { get; private set; }
 
@@ -196,7 +201,7 @@ public sealed class MaterialDecl
 		var material = new MaterialDecl( name )
 		{
 			IsTranslucentKeyword = IsTranslucentKeyword, IsForcedOpaque = IsForcedOpaque, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
-			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, IsLight = IsLight, LightKind = LightKind,
+			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
 			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
 			HasUnsmoothedTangents = HasUnsmoothedTangents, CastsShadows = CastsShadows, Repeat = Repeat, Deform = Deform,
 			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage,
@@ -253,7 +258,11 @@ public sealed class MaterialDecl
 			case "blendlight": IsLight = true; LightKind = LightKind.Blend; break;
 			case "ambientlight": IsLight = true; LightKind = LightKind.Ambient; break;
 			case "playerclip": IsPlayerClip = true; break;
-			case "guisurf": IsGui = true; lexer.SkipLine(); break;
+			case "guisurf":
+				IsGui = true;
+				GuiSurf = lexer.IsSameLine && !lexer.Peek.Is( "{" ) && !lexer.Peek.Is( "}" ) ? lexer.Next().Text.ToLowerInvariant() : "entity";
+				lexer.SkipLine();
+				break;
 			case "diffusemap": Stages.Add( new MaterialStage { Kind = StageKind.Diffuse, Image = ImageProgram.Parse( lexer ) } ); break;
 			case "specularmap": Stages.Add( new MaterialStage { Kind = StageKind.Specular, Image = ImageProgram.Parse( lexer ) } ); break;
 			case "bumpmap": Stages.Add( new MaterialStage { Kind = StageKind.Bump, Image = ImageProgram.Parse( lexer ) } ); break;
