@@ -1,0 +1,355 @@
+using IdTech4.Formats;
+using Sandbox.UI;
+
+namespace IdTech4.Gui;
+
+/// <summary>
+/// A panel for each window of a GUI, in the same tree, so that the UI lays them out, clips them and (later) finds
+/// which is under the cursor. Each that can draw anything draws its own window (<see cref="DrawWindow"/>), as Doom3.exe's
+/// Redraw (0x54fe40) does: its back colour and background material, then its border, then its text clipped to it.
+/// Its children are clipped to it unless it's <c>noclip</c>. Windows that only hold others are plain panels, as the
+/// UI calls every panel's own drawing each frame, which costs even when it draws nothing.
+/// </summary>
+public class GuiPanel : Panel
+{
+	public GuiWindow Window { get; }
+	readonly GuiResources resources;
+	readonly List<GuiPanel> children = [];
+
+	/// <summary>How far the window's children are moved in by its border, which the UI doesn't know about.</summary>
+	float inset;
+	bool flipX, flipY;
+	(float Rotate, float ShearX, float ShearY) transform;
+
+	/// <summary>The panel for a window: one that draws, if the window ever can.</summary>
+	public static GuiPanel Create( GuiWindow window, GuiResources resources ) =>
+		window.Gui.CanDraw( window ) ? new DrawingPanel( window, resources ) : new GuiPanel( window, resources );
+
+	sealed class DrawingPanel( GuiWindow window, GuiResources resources ) : GuiPanel( window, resources )
+	{
+		public override void OnDraw( Painter painter ) => DrawWindow( painter );
+	}
+
+	protected GuiPanel( GuiWindow window, GuiResources resources )
+	{
+		Window = window;
+		this.resources = resources;
+		Style.Position = PositionMode.Absolute;
+		// Nothing's interactive yet; the tree is there for when it is.
+		Style.PointerEvents = PointerEvents.None;
+		Style.TransformOriginX = Length.Percent( 50 );
+		Style.TransformOriginY = Length.Percent( 50 );
+		bool clips = window.Get( "noclip" ) is not { } noclip || noclip[0] == 0;
+		Style.OverflowX = Style.OverflowY = clips ? OverflowMode.Clip : OverflowMode.Visible;
+		foreach ( var child in window.Children )
+		{
+			var panel = Create( child, resources );
+			children.Add( panel );
+			AddChild( panel );
+		}
+	}
+
+	/// <summary>Nothing's left out: for what's turned or sheared, whose visible part isn't a rect in its own coordinates.</summary>
+	static readonly Rect Everywhere = new( -1e6f, -1e6f, 2e6f, 2e6f );
+
+	/// <summary>
+	/// The part of the window that the windows around it don't clip away, in its own coordinates, or
+	/// <see cref="Everywhere"/>. Scrolling text is mostly clipped by its parents, and the UI draws each glyph even when
+	/// it's clipped, so what isn't in here isn't drawn.
+	/// </summary>
+	Rect visibleRect = Everywhere;
+
+	/// <summary>
+	/// Brings the panel up to date with its window's position, size, visibility and transform.
+	/// <paramref name="parentVisible"/> is what's visible of the parent, in the coordinates the window's rect is in
+	/// (the parent's, before its border).
+	/// </summary>
+	/// <param name="origin">Where the parent's client rect starts, in the parent panel's coordinates.</param>
+	/// <param name="withText">Where the windows that are shown with text go, for the GUI's <see cref="GuiTextAtlas"/>.</param>
+	public void Sync( Vector2 origin, Rect parentVisible, List<GuiPanel> withText )
+	{
+		bool visible = Window.Visible[0] != 0;
+
+		// From 0x5419d0: the rect is relative to the parent's client rect. A negative width or height draws the
+		// window mirrored, as the game's pictures do.
+		var rect = Window.RectVar;
+		float x = rect[0] + origin.x, y = rect[1] + origin.y, w = rect[2], h = rect[3];
+		flipX = w < 0;
+		flipY = h < 0;
+		if ( flipX ) { x += w; w = -w; }
+		if ( flipY ) { y += h; h = -h; }
+
+		// A window that clips and is wholly clipped away by its parents is left out, with everything in it.
+		bool clips = Window.Get( "noclip" ) is not { } noclip || noclip[0] == 0;
+		var now = (Window.Rotate[0], Window.Shear[0], Window.Shear[1]);
+		bool transformed = now != default || parentVisible == Everywhere;
+		if ( !transformed && clips && !Overlaps( parentVisible, new Rect( x, y, w, h ) ) )
+			visible = false;
+
+		Style.Display = visible ? DisplayMode.Flex : DisplayMode.None;
+		if ( !visible )
+			return;
+
+		Style.Left = Length.Pixels( x );
+		Style.Top = Length.Pixels( y );
+		Style.Width = Length.Pixels( w );
+		Style.Height = Length.Pixels( h );
+
+		visibleRect = transformed ? Everywhere : new Rect( parentVisible.Left - x, parentVisible.Top - y, parentVisible.Width, parentVisible.Height );
+		if ( !transformed && clips )
+			visibleRect = Intersect( visibleRect, new Rect( 0, 0, w, h ) );
+
+		// From 0x544980: rotated about the middle of its rect, then sheared; what's inside goes with it.
+		if ( now != transform )
+		{
+			transform = now;
+			if ( now == default )
+			{
+				Style.Transform = null;
+			}
+			else
+			{
+				var built = new PanelTransform();
+				if ( now.Item2 != 0 || now.Item3 != 0 )
+					built.AddSkew( MathF.Atan( now.Item2 ).RadianToDegree(), MathF.Atan( now.Item3 ).RadianToDegree(), 0 );
+				if ( now.Item1 != 0 )
+					built.AddRotation( 0, 0, now.Item1 );
+				Style.Transform = built;
+			}
+		}
+
+		// From 0x5419d0: with a border, the client rect is moved in by its size.
+		var border = Window.Get( "bordersize" );
+		inset = border is not null && border[0] > 0 && Window.BorderColor[3] > 0 ? border[0] : 0;
+		// A mirrored window's children start from its corner as it's written (its right or bottom edge here), and
+		// aren't left out, which wouldn't be worth working out for so few.
+		var childOrigin = new Vector2( inset + (flipX ? w : 0), inset + (flipY ? h : 0) );
+		var forChildren = flipX || flipY ? Everywhere : visibleRect;
+		PrepareText( w, h );
+		PrepareDrawing();
+		if ( Text is not null )
+			withText.Add( this );
+		foreach ( var child in children )
+			child.Sync( childOrigin, forChildren, withText );
+	}
+
+	static bool Overlaps( Rect a, Rect b ) => a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom;
+
+	static Rect Intersect( Rect a, Rect b )
+	{
+		float left = MathF.Max( a.Left, b.Left ), top = MathF.Max( a.Top, b.Top );
+		float right = MathF.Min( a.Right, b.Right ), bottom = MathF.Min( a.Bottom, b.Bottom );
+		return new Rect( left, top, MathF.Max( right - left, 0 ), MathF.Max( bottom - top, 0 ) );
+	}
+
+	/// <summary>The background's material, looked up again only when its name changes.</summary>
+	GuiMaterial material;
+	string materialName;
+
+	/// <summary>Whether it draws anything itself, as of the last <see cref="Sync"/> (most windows only hold others).</summary>
+	bool drawsAnything;
+
+	void PrepareDrawing()
+	{
+		var name = Window.Background.ReadText( Window.Gui );
+		if ( name != materialName )
+		{
+			materialName = name;
+			material = resources.Material( name );
+		}
+		drawsAnything = Window.BackColor[3] > 0 || material is not null && Window.MatColor[3] > 0 || Text is not null
+			|| (Window.Get( "bordersize" )?[0] ?? 0) > 0 && Window.BorderColor[3] > 0;
+	}
+
+	protected void DrawWindow( Painter painter )
+	{
+		if ( !drawsAnything )
+			return;
+		// The painter draws in the panel's pixels, which are the GUI's own units times the UI's scale (2 on world panels).
+		float scale = ScaleToScreen;
+		var size = painter.Bounds.Size / scale;
+		if ( size.x <= 0 || size.y <= 0 )
+			return;
+		using var scope = painter.Scope();
+		painter.Scale( scale );
+		var bounds = new Rect( 0, 0, size.x, size.y );
+
+		painter.Stroke = Stroke.None;
+		var back = ColorOf( Window.BackColor );
+		if ( back.a > 0 )
+		{
+			painter.Fill = back;
+			painter.Rect( bounds );
+		}
+
+		if ( Window.MatColor[3] > 0 && material is not null )
+			DrawMaterial( painter, material, bounds );
+
+		DrawBorder( painter, bounds );
+		DrawText( painter );
+	}
+
+	static Color ColorOf( GuiVariable variable ) => new( variable[0], variable[1], variable[2], Math.Clamp( variable[3], 0, 1 ) );
+
+	readonly float[] parms = new float[Expression.ParmCount];
+
+	void DrawMaterial( Painter painter, GuiMaterial material, Rect bounds )
+	{
+		var matColor = Window.MatColor;
+		for ( int i = 0; i < 4; i++ )
+			parms[i] = matColor[i];
+		float time = Window.Gui.DrawTime / 1000;
+		float scaleX = Window.Get( "matscalex" )?[0] ?? 1, scaleY = Window.Get( "matscaley" )?[0] ?? 1;
+
+		foreach ( var layer in material.Layers )
+		{
+			if ( layer.Condition.Evaluate( time, parms ) == 0 )
+				continue;
+			var tint = new Color( layer.Color[0].Evaluate( time, parms ), layer.Color[1].Evaluate( time, parms ),
+				layer.Color[2].Evaluate( time, parms ), Math.Clamp( layer.Color[3].Evaluate( time, parms ), 0, 1 ) );
+			if ( layer.Blend == BlendMode.Lighten && layer.IgnoresAlpha )
+				tint = tint.WithAlpha( 1 );
+			if ( tint.a <= 0 && layer.Blend != BlendMode.Multiply )
+				continue;
+
+			// The picture's coordinates are 0 to matscale across the window, then moved by the stage.
+			var m = layer.Matrix;
+			float m00 = m.M00.Evaluate( time, parms ) * scaleX, m01 = m.M01.Evaluate( time, parms ) * scaleY, m02 = m.M02.Evaluate( time, parms );
+			float m10 = m.M10.Evaluate( time, parms ) * scaleX, m11 = m.M11.Evaluate( time, parms ) * scaleY, m12 = m.M12.Evaluate( time, parms );
+
+			using var scope = painter.Scope();
+			painter.BlendMode = layer.Blend;
+			if ( flipX || flipY )
+			{
+				painter.Translate( bounds.Width * 0.5f, bounds.Height * 0.5f );
+				painter.Scale( flipX ? -1 : 1, flipY ? -1 : 1 );
+				painter.Translate( -bounds.Width * 0.5f, -bounds.Height * 0.5f );
+			}
+			if ( Tile( bounds, m00, m01, m02, m10, m11, m12 ) is not { } tile )
+				continue;
+			var fill = Fill.Image( layer.Texture, tint, Length.Pixels( tile.Size.x ), Length.Pixels( tile.Size.y ),
+				Length.Pixels( tile.Position.x ), Length.Pixels( tile.Position.y ), layer.Clamps ? BackgroundRepeat.Clamp : BackgroundRepeat.Repeat );
+			if ( tile.Angle != 0 )
+				fill = fill.WithRotation( tile.Angle );
+			painter.Fill = fill;
+			painter.Rect( bounds );
+		}
+	}
+
+	/// <summary>
+	/// Where one repeat of the picture is in the window, and how it's turned, for coordinates
+	/// <c>(m00·u + m01·v + m02, m10·u + m11·v + m12)</c> with u and v from 0 to 1 across the window. The UI can only
+	/// scale, move and turn pictures, so a matrix that shears is drawn by its nearest such transform.
+	/// </summary>
+	static (Vector2 Position, Vector2 Size, float Angle)? Tile( Rect bounds, float m00, float m01, float m02, float m10, float m11, float m12 )
+	{
+		float scaleX = MathF.Sqrt( m00 * m00 + m10 * m10 ), scaleY = MathF.Sqrt( m01 * m01 + m11 * m11 );
+		if ( scaleX < 1e-5f || scaleY < 1e-5f )
+			return null;
+		float angle = MathF.Atan2( m10, m00 );
+		// Where the middle of a repeat (0.5, 0.5 in the picture) is in the window's coordinates.
+		float det = m00 * m11 - m01 * m10;
+		if ( MathF.Abs( det ) < 1e-8f )
+			return null;
+		float px = 0.5f - m02, py = 0.5f - m12;
+		float u = (m11 * px - m01 * py) / det, v = (-m10 * px + m00 * py) / det;
+		var size = new Vector2( bounds.Width / scaleX, bounds.Height / scaleY );
+		var middle = new Vector2( u * bounds.Width, v * bounds.Height );
+		// Turning the coordinates one way turns the picture the other.
+		return (middle - size * 0.5f, size, -angle.RadianToDegree());
+	}
+
+	void DrawBorder( Painter painter, Rect bounds )
+	{
+		float width = Window.Get( "bordersize" )?[0] ?? 0;
+		var color = ColorOf( Window.BorderColor );
+		if ( width <= 0 || color.a <= 0 )
+			return;
+		painter.Fill = color;
+		painter.Rect( new Rect( 0, 0, bounds.Width, width ) );
+		painter.Rect( new Rect( 0, bounds.Height - width, bounds.Width, width ) );
+		painter.Rect( new Rect( 0, width, width, bounds.Height - width * 2 ) );
+		painter.Rect( new Rect( bounds.Width - width, width, width, bounds.Height - width * 2 ) );
+	}
+
+	/// <summary>The text as of the last <see cref="Sync"/>, or null if there's none.</summary>
+	internal GuiTextLayout? Text { get; private set; }
+
+	/// <summary>Where its text is in the GUI's <see cref="GuiTextAtlas"/>, and as what (drawn glyph by glyph if that isn't its text now).</summary>
+	internal (Texture Texture, Rect Region, float Density, GuiTextLayout Layout)? Atlas { get; set; }
+
+	string fontName;
+	GuiFont font;
+
+	/// <summary>Works out the window's text.</summary>
+	void PrepareText( float width, float height )
+	{
+		Text = null;
+		var written = Window.Text.ReadText( Window.Gui );
+		if ( string.IsNullOrEmpty( written ) )
+			return;
+		written = resources.Localize( written );
+		if ( written.Contains( '\\' ) )
+			written = written.Replace( "\\n", "\n" ).Replace( "\\t", "\t" );
+		// Looked up again only when the name changes: finding a font by name makes strings.
+		var fontName = Window.Get( "font" )?.ReadText( Window.Gui );
+		if ( fontName != this.fontName || font is null )
+		{
+			this.fontName = fontName;
+			font = resources.Font( fontName );
+		}
+		if ( font is null )
+			return;
+
+		// From 0x5419d0: the text's rect is the client rect moved in 2 and by textalignx and textaligny.
+		float alignX = Window.Get( "textalignx" )?[0] ?? 0, alignY = Window.Get( "textaligny" )?[0] ?? 0;
+		var rect = new Rect( inset + 2 + alignX, inset + 2 + alignY, width - inset - 2, height - inset - 2 );
+		var clip = new Rect( inset, inset, width - inset, height - inset );
+		bool clips = Window.Get( "noclip" ) is not { } noclip || noclip[0] == 0;
+		var style = new GuiTextStyle( font, Window.TextScale[0], (int)(Window.Get( "textalign" )?[0] ?? 0), Window.Get( "nowrap" ) is { } nowrap && nowrap[0] != 0 );
+		float shadow = Window.Get( "shadow" )?[0] ?? 0;
+		Text = new GuiTextLayout( written, style, rect, clip, shadow, clips );
+	}
+
+	/// <summary>The lines of the text as last laid out, which is again only when it changes.</summary>
+	List<GuiTextLine> lines;
+	GuiTextLayout? linesOf;
+
+	internal void DrawGlyphs( Painter painter, GuiTextLayout layout, Color color, Rect visible )
+	{
+		if ( linesOf != layout )
+		{
+			lines = GuiText.Layout( layout.Text, layout.Rect, layout.Style );
+			linesOf = layout;
+		}
+		if ( layout.Shadow != 0 )
+			GuiText.Draw( painter, resources, lines, new Vector2( layout.Shadow, layout.Shadow ), layout.Style, Color.Black.WithAlpha( color.a ), false, visible );
+		GuiText.Draw( painter, resources, lines, Vector2.Zero, layout.Style, color, true, visible );
+	}
+
+	void DrawText( Painter painter )
+	{
+		if ( Text is not { } layout )
+			return;
+		var color = ColorOf( Window.ForeColor );
+		if ( color.a <= 0 )
+			return;
+
+		using var scope = painter.Scope();
+		if ( Atlas is { } atlas && atlas.Layout == layout && atlas.Texture.IsValid() )
+		{
+			// The atlas, placed so that the text's region of it lands on the clip rect.
+			var texture = atlas.Texture;
+			painter.Fill = Fill.Image( texture, color, Length.Pixels( texture.Width / atlas.Density ), Length.Pixels( texture.Height / atlas.Density ),
+				Length.Pixels( -atlas.Region.Left / atlas.Density ), Length.Pixels( -atlas.Region.Top / atlas.Density ) );
+			painter.Rect( layout.Clip );
+			return;
+		}
+		if ( layout.Clips )
+			painter.Clip( layout.Clip );
+		DrawGlyphs( painter, layout, color, visibleRect );
+	}
+}
+
+/// <summary>A window's text as it's laid out: what it is, how, where, and what it's clipped to (in the window's coordinates).</summary>
+internal readonly record struct GuiTextLayout( string Text, GuiTextStyle Style, Rect Rect, Rect Clip, float Shadow, bool Clips );

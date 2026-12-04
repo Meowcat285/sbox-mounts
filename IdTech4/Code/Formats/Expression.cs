@@ -91,6 +91,17 @@ public abstract record Expression
 		_ => throw new InvalidOperationException()
 	};
 
+	/// <summary>Worked out with parms of its own, without binding them in (for what changes them every frame).</summary>
+	public float Evaluate( float time, IReadOnlyList<float> parms ) => this switch
+	{
+		Constant x => x.Value,
+		Time => time,
+		Binary x => Apply( x.Operation, x.A.Evaluate( time, parms ), x.B.Evaluate( time, parms ) ),
+		Lookup x => x.Table.Lookup( x.Index.Evaluate( time, parms ) ),
+		Parm x => x.Index < parms.Count ? parms[x.Index] : DefaultParm( x.Index ),
+		_ => throw new InvalidOperationException()
+	};
+
 	/// <summary>Whether it reads any parm.</summary>
 	public bool HasParms => this switch
 	{

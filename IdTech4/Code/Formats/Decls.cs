@@ -415,6 +415,16 @@ public sealed class Decls
 		return ImageProgram.FindFile( files, name ) is null ? null : MaterialDecl.Implicit( name );
 	}
 
+	/// <summary>
+	/// A material as it was declared, still reading its parms (which GUIs give each frame), or null if it wasn't
+	/// declared.
+	/// </summary>
+	public MaterialDecl FindDeclaredMaterial( string name )
+	{
+		name = DeclName.Normalize( name );
+		return unbound.GetValueOrDefault( name ) ?? materials.GetValueOrDefault( name );
+	}
+
 	/// <summary>What a model has, including what it gets from those that it's based on.</summary>
 	public (string Mesh, string Skin, Vector3 Offset, IReadOnlyList<(string Name, IReadOnlyList<string> Paths)> Animations) Resolve( ModelDecl model )
 	{
