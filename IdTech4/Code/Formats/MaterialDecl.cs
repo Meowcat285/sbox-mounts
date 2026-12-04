@@ -56,6 +56,10 @@ public sealed class MaterialStage
 	/// <summary>Whether the cube's faces are named by where a camera points, rather than by their axes.</summary>
 	public bool IsCameraCube;
 	public bool IsVideo;
+	/// <summary>A <c>videoMap</c>'s file, with <c>video/</c> in front when it has no folder, as Doom3.exe does (0x4751a6).</summary>
+	public string Video;
+	/// <summary>Whether the video starts again at its end (<c>videoMap loop</c>).</summary>
+	public bool VideoLoops;
 	public bool IsRenderMap;
 	/// <summary>The name of the fragment program that draws it, if it has one of its own.</summary>
 	public string Program;
@@ -89,7 +93,7 @@ public sealed class MaterialStage
 	{
 		var stage = new MaterialStage
 		{
-			Kind = Kind, Image = Image, Cube = Cube, IsCameraCube = IsCameraCube, IsVideo = IsVideo, IsRenderMap = IsRenderMap,
+			Kind = Kind, Image = Image, Cube = Cube, IsCameraCube = IsCameraCube, IsVideo = IsVideo, Video = Video, VideoLoops = VideoLoops, IsRenderMap = IsRenderMap,
 			Program = Program, Source = Source, Dest = Dest, IsIgnoringAlphaTest = IsIgnoringAlphaTest, VertexColor = VertexColor,
 			TexGen = TexGen, Repeat = Repeat, Mask = Mask, HasPolygonOffset = HasPolygonOffset,
 		};
@@ -328,9 +332,20 @@ public sealed class MaterialDecl
 					stage.Cube = ParseImage( stage, lexer ).Name;
 					break;
 				case "videomap":
+				{
+					// From 0x48900c: an optional "loop", then the file.
 					stage.IsVideo = true;
+					var file = lexer.Next().Text;
+					if ( file.Equals( "loop", StringComparison.OrdinalIgnoreCase ) && lexer.IsSameLine )
+					{
+						stage.VideoLoops = true;
+						file = lexer.Next().Text;
+					}
+					file = file.Replace( '\\', '/' );
+					stage.Video = file.Contains( '/' ) ? file : "video/" + file;
 					lexer.SkipLine();
 					break;
+				}
 				case "soundmap" or "remoterendermap" or "mirrorrendermap" or "xrayrendermap":
 					stage.IsRenderMap = true;
 					lexer.SkipLine();
