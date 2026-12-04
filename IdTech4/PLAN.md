@@ -1,0 +1,331 @@
+# Doom 3 mount: plan for playable maps in Sandbox
+
+Written 2026-12-03 for future sessions. It covers making the campaign maps playable inside the existing Sandbox game, in the way Half-Life 2 could be played in Garry's Mod. The script VM comes first, and the weapons get redone on top of it, mainly for feel. Weapons, NPCs and likely other entities also have to work outside the maps. Update this file as phases land, and record what was verified, what was assumed and what was skipped.
+
+## Goals and boundaries
+
+- **Target:** the 28 single-player maps in `base/maps/game/` and Resurrection of Evil's 12 (see "Resurrection of Evil" below), played in Sandbox (`facepunch.sandbox`, the mount's `ParentPackage`), solo first and multiplayer later.
+- **Resurrection of Evil is in scope (user, 2026-12-03).** Since id merged its Steam listings in August 2022, every Steam owner of Doom 3 or BFG Edition also owns RoE (app 9070), so it can be treated as always available.
+- **BFG Edition is out of scope (user, 2026-12-03):** it's less well documented and understood. That includes The Lost Mission, which only ships with BFG.
+- **Upstream:** the mount is meant to go to Facepunch/sbox-mounts eventually. Their GoldSrc mount is the model to follow: Half-Life playable in Sandbox, built on the engine's own gameplay types. See "Precedent" below.
+- **Stays in the mount:** whatever makes Doom 3 content work in any host game: entities, movers, GUIs, weapons, monsters (AI included), map scripts, level changes.
+- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, PDA, objectives UI, main menu, difficulty. The question to ask of each feature is "would the map look broken in Sandbox without it?"
+- **Works outside the maps (user, 2026-12-03):** weapons, NPCs and likely other entities must work on their own too: spawned from Sandbox's spawn menu, placed in any scene, or used in another mount's map. A Doom 3 map is one place they appear, not something they depend on. Concretely:
+  - Each spawnable thing is a mount prefab (as weapons and ammo already are), built from its entityDef, with everything it needs on it.
+  - Nothing reaches for a map-only object (`MapInstance`, the map's script namespace, `Doom3Entity` names) without working when it's missing.
+  - Anything shared (the script runtime, entity name lookup) belongs to the scene, not the map.
+- **Clean-room rule:** never read or reference id's GPL Doom 3 source (or source ports' source). Work only from the shipped game files and from disassembly of `Doom3.exe` / `gamex86.dll`. Running dhewm3 as a black box for reference shots is fine (skills `doom3-reference-shots`, `doom3-gui-reference`).
+- **Check, don't assume:** every behaviour taken from the game names where it was confirmed (file, or exe/dll address). Anything else is listed as an assumption.
+
+## Precedent: upstream GoldSrc (`upstream/main`, `GoldSrc/Code/`)
+
+- **Player:** the engine's `PlayerController`, so it works with whatever the host spawns.
+- **Health:** `MapState.PlayerVitals( player )` finds the host's vitals through `Component.IDamageable` with `MaxHealth > 0`. The mount never references Sandbox's player class.
+- **Weapons and ammo:** `BaseInventoryComponent` / `BaseInventoryItem`, with touch pickup through the holder's inventory.
+- **Monsters:** `Sandbox.Npcs.BaseNpc` subclasses.
+- **Level changes** (`ChangeLevel.cs`):
+  - Solo (`MapState.SoloCampaign`, meaning host, one connection, not dedicated): swaps `MapInstance.MapName` in place and carries the player and NPCs over.
+  - Multiplayer: `LaunchArguments.Map = …; Game.Load( Game.Ident, keepClients: true )`.
+- **Checkpoints:** found Sandbox's `Sandbox.SaveSystem` by name through `TypeLibrary` and saved a per-entity snapshot (`MapState.Checkpoint.cs`). This is the way to reach the host game without referencing it.
+
+How a game or host can reach mount code: mount assemblies' exposed types go into the game's TypeLibrary without a package dependency (`sbox-public/engine/Sandbox.Engine/Game/Mount/Directory.cs`, `AddAssembly` / `AddTypeAssembly`). Libraries (`Project.Libraries`) are deprecated, so don't build on them.
+
+## What's there now (2026-12-03)
+
+- **Maps:** `MapLoader` builds scenes from `.proc` / `.cm` / `.map`. `info_player_start` and `info_player_deathmatch` already become `SpawnPoint`s (`MapLoader.cs`, `spawnClasses`).
+- **Entities:**
+  - `Doom3Door`, `Doom3Rotating`, `Doom3Trigger`, `Doom3CountTrigger`, `Doom3DoorTrigger`
+  - `Doom3Entity` (names and targets), bind
+  - `Doom3Gui` (GUIs, RoQ video)
+  - `Doom3Projectile`, particles
+- **Weapons:** `Doom3Weapon : BaseCombatWeapon`, with each `weapon_*.script` translated by hand into C# iterators in `Doom3Weapon.Scripts.cs`. See "Weapons" below.
+- **Missing:**
+  - no script execution: most locked doors stay locked, and movers, elevators and cinematics don't run
+  - no `func_mover`, `idSound`, `idTarget_*` or emitters with logic
+  - no level changes
+  - no health or armor items
+  - monsters idle
+
+### What the maps use
+
+Spawn classes over the 28 single-player maps, resolved through entityDef `inherit` (counted 2026-12-03):
+
+| Spawn class | Count | | Spawn class | Count |
+|---|---|---|---|---|
+| idStaticEntity | 13,981 | | idTarget_Remove | 308 |
+| idLight | 12,816 | | idAFEntity_Generic | 258 |
+| idSound | 5,227 | | idTarget_FadeEntity | 253 |
+| idItem | 3,133 | | idExplodingBarrel | 227 |
+| idTrigger_Multi | 1,613 | | idAnimated | 189 |
+| idDoor | 1,317 | | idSpawnableEntity | 181 |
+| idMover | 1,252 | | idTrigger_Hurt | 177 |
+| idMoveable | 1,221 | | idPDAItem | 151 |
+| idFuncEmitter | 1,065 | | idAI (plus ~1,869 `monster_*` that didn't resolve) | 125 |
+| idPathCorner | 673 | | idCameraAnim / idCameraView | 103 / 52 |
+| idLocationEntity | 601 | | idTrigger_Count | 103 |
+| idEntityFx | 515 | | idPlayerStart | 75 |
+
+`target_endLevel` (spawn class `idTarget_EndLevel`, keys `nextMap`, `guiName`, `endOfGame`; `def/target.def`) appears 30 times. The `?trigger` / `?monster` rows of the count didn't resolve a spawn class; check how their defs inherit before relying on these numbers.
+
+### The game's scripts
+
+The game ships about 103 `.script` files in the `.pk4`s, under `script/`:
+
+- `doom_main.script` includes everything else, starting with `doom_defs`, `doom_events`, `doom_util`, `weapon_base` and `ai_base`.
+- `doom_events.script` declares **410 native events** (`scriptEvent <type> <name>( … )`). The game's scripts call about 396 of them; this count was matched by name and may include a few false positives. Weapons use 59, maps 93 and AI 210.
+- **28 `map_*.script`** (about 630 KB, 833 functions), each in its own `namespace map_<name>`.
+  - The natives they use most are `trigger`, `time`, `waitFor`, `rotateOnce`, `wait` and `move`, then `decelTime`, `accelTime`, `bind`, `startSoundShader`, `moveTo` and `getEntity`.
+  - After those come `setShaderParm`, `setGuiParm`, `getColor`/`setColor`, `hide`/`show`, `fadeSound`, `remove` and `killthread`.
+- **36 `ai_*.script`** (about 480 KB). Objects such as `monster_base : ai` and `monster_demon_imp : monster_base`.
+- **13 `weapon_*.script`**: `object weapon_base` declares the fields the game sets (`WEAPON_ATTACK`, `WEAPON_RELOAD`, `WEAPON_RAISEWEAPON`, `WEAPON_LOWERWEAPON`, the `WEAPON_NET*` flags) and the functions it calls (`EnterCinematic`, `OwnerDied`, `UpdateSkin`, `GetFireAnim`, …).
+- **Constructs, counted with rough grep:**
+  - about 678 `#define`, with no `#if`
+  - `#include`, `namespace` (32), `::` scoping (about 1,450)
+  - `$name` entity references (about 8,800)
+  - `thread` (about 745), `eachFrame` (92), `switch` (13)
+  - `object` declarations with single inheritance
+  - types `float`, `vector`, `string`, `entity`, `boolean`, `void` and object types
+
+### Resurrection of Evil (checked 2026-12-03)
+
+- **Install:** `Doom 3/d3xp/` in the same install (the app 9070 manifest's `installdir` is "Doom 3"). Six pk4s (`pak000`–`pak001`, `game00`–`game03`), 5,211 files, 67 of which replace a base file. It's a mod over `base`: load base, then d3xp on top.
+- **The mount today:** `Doom3Mount` mounts only `base` and says RoE "is another game". `Formats/Ase.cs` already looks under `/d3xp/` for one thing. Decide between a second mount (ident `d3xp`, folders `base` then `d3xp`) and one mount that serves both; the GoldSrc and Source mounts' per-game mounts are the precedent for the first.
+- **Its own game code:** `d3xp/gamex86.dll` (2.3 MB, against base's 2.2 MB). Every behaviour checked in base's dll has to be checked again in RoE's before it's assumed to be the same.
+- **Maps:** 12 single-player maps (`erebus1`–`erebus6`, `phobos1`–`phobos4`, `deltax`, `hell`) and 8 multiplayer maps (`d3ctf1`–`4`, `d3xpdm1`–`4`).
+  - Spawn classes the base maps don't use: `idAFEntity_Harvest` (146), `idShockwave` (16), `idPortalSky` (6).
+  - Many `monster_*` / `trigger_*` / `func_*` classnames didn't resolve in this count either, so check how their defs inherit.
+- **Scripts:** 51 `.script` files (about 630 KB). `d3xp_main.script` includes 40 files, starting with `d3xp_events.script`.
+  - **New weapons:** `weapon_shotgun_double`, `weapon_grabber`, `weapon_bloodstone_passive`, `weapon_bloodstone_active1`–`3` (the Artifact).
+  - **New AI:** the hunters (helltime, berserk, invul), Maledict, bruiser, sentry, forgotten one, the RoE vulgar, trite jump, ancient turret and others.
+  - **New map scripts:** 16 `map_*.script`.
+- **Natives:** `d3xp_events.script` declares 52 events, 51 of them new. The rest come from base's `doom_events.script`.
+  - **Gameplay:** helltime / powerups (`isPowerupActive`, `setPowerupTime`, `stopHelltime`), the grabber (`grabberGrabDistance`).
+  - **Weapon effects:** `startWeaponLight` / `Particle` / `Smoke`, `ejectBrass`, `launchProjectilesEllipse`.
+  - **Emitters:** `startEmitter` / `stopEmitter`.
+  - **GUIs:** `getGuiParm`, `setGui`, `guiNamedEvent`.
+  - **Physics:** `setGravity`, `setVelocity`, `setTorque`.
+  - **Rendering and inventory:** bloom, `startWarp`, inventory items.
+  - **Maths:** `randomInt`, `asin`, `acos`, `rotateVector`.
+- **Unknown:** both dlls name only `script/doom_main.script` and `script/doom_defs.script`. `d3xp` doesn't ship its own `doom_main.script`, and nothing in base or d3xp includes `d3xp_main.script`. Find in `d3xp/gamex86.dll` how RoE's script set is put together before the VM loads it.
+- **Order:** build the VM against base first, then run RoE's scripts through the same compiler as the first test that it isn't overfitted to base.
+
+## Phase 1: script VM (first)
+
+The VM unblocks map progression, lets the weapons run their real scripts, and gives AI a home. It also replaces the hand-translated id code in the repo, which matters for upstreaming.
+
+### Design
+
+- **Pipeline:** preprocessor (`#include`, `#define`) → lexer (reuse `Formats/Lexer.cs` if it fits) → parser → type-checked program → **bytecode**, run by a stack VM.
+  - Use a VM rather than C# closures or iterators for three reasons. Threads suspend inside nested calls (`wait`, `waitFor`, `waitFrame`), and a VM with an explicit stack per thread makes that trivial. A thread's state can be serialized for checkpoints. And no codegen is needed (Reflection.Emit and expression compilation aren't available to game code anyway).
+  - Compile once per mount, at mount time or lazily on first use, and cache it on `IdTech4Mount`. The compiled program is shared and read-only.
+- **Runtime per scene, not per map:** a `GameObjectSystem` (or an equivalent) owns the threads, globals and object instances for one scene. It's created on demand by whatever needs it first: a map loading, a weapon being equipped, an NPC spawning. So a Doom 3 weapon in Sandbox's own map or a Doom 3 imp in another mount's map runs exactly as it would in a Doom 3 map.
+  - Map scripts are just one user of it: a map's `main` (if that's what the game calls) starts when the map loads, in that map's namespace.
+  - When several Doom 3 maps are loaded into one scene, each map's `$name` lookups resolve within its own map instance first. Entities spawned outside any map (from the spawn menu, say) resolve scene-wide.
+- **Program model:**
+  - globals and namespaces
+  - functions, with typed parameters and locals
+  - `object` types with fields, methods and single inheritance, where a method on a derived object replaces the base one (check how calls dispatch in the dll)
+  - `scriptEvent` declarations become a native table keyed by name
+- **Threads:** a scheduler on the host, ticked once per game frame.
+  - Features: `thread f()`, `sys.wait`, `sys.waitFor( entity )` (until the entity's mover or animation is done), `waitFrame`, `killthread`, `sys.terminate`, `eachFrame`.
+  - Bound each tick by an instruction budget so a broken script can't hang the editor.
+  - Assumption to check: the game runs scripts at its 60 Hz frame (`GAME_FPS` in `doom_defs.script`), not per render frame.
+- **Entities:**
+  - `$name` resolves through `Doom3Entity` names in the map instance.
+  - An entity whose def has a `scriptobject` key gets an instance of that object, with `self` set to it (weapons, AI, some map entities).
+  - Map functions are named by `call` keys on triggers and by script-related keys on entities. Find every key that names a function in the defs before wiring them.
+- **Natives:**
+  - An internal `IScriptEntity` interface on mount components handles events by name. `sys.` events go to a system object.
+  - An unknown event logs once per name and returns a default value, so maps degrade without crashing.
+  - Track coverage as a counter: events implemented / events called by scripts.
+- **Networking:**
+  - Map and AI scripts run on the host only, and their effects replicate through the components' synced state (movers already move on every client; make them host-driven).
+  - Weapons: see Phase 2.
+- **Save state:** keep the VM state (globals, object fields, thread stacks, wait conditions) plain data, so it can go into a GoldSrc-style checkpoint later.
+
+### Facts to take from the dll, not guess
+
+The script compiler and interpreter are in `gamex86.dll`. Use string xrefs from the compiler's error messages to find it. Check:
+
+- number semantics (float only? integer division?)
+- `vector` ops and component access (`v_x`)
+- string + float formatting
+- whether `&&` / `||` short-circuit
+- how `boolean` converts
+- operator precedence and associativity
+- how a method call on an object is dispatched, and what happens when a field is read on a null entity
+- whether `$name` is resolved at compile time or run time
+- `eachFrame` semantics
+- what `sys.wait( 0 )` does
+- the order threads run in within a frame
+
+### Verification
+
+- An offline harness (net10 console referencing `Code/Formats`, like the one used for the format parsers) compiles every `.script` with no errors and prints, per file, the natives it uses that aren't implemented yet.
+- In the editor:
+  - Mars City 1 runs its script without errors.
+  - Admin's locked doors that scripts unlock do open.
+  - An elevator (`func_mover` with `moveTo`) completes and its `waitFor` returns.
+- Measure the per-frame VM cost on a heavy map.
+
+### Map natives, in priority order
+
+1. Threads and time: `wait`, `waitFor`, `waitFrame`, `thread`, `killthread`, `time`, `random`, `getEntity`, `print`.
+2. Movers (`idMover`, 1,252 in maps): `move`, `moveTo`, `rotateOnce`, `rotate`, `rotateUpTo`, `time`, `speed`, `accelTime`, `decelTime`, `restorePosition`, `setOrigin`, `getOrigin`. This is also where `func_bobbing`'s DECELSINE curve gets worked out from the dll.
+3. Activation: `trigger`, `activate`, `On`/`Off`, `enable`/`disable`, doors' `open`, `close` and `lock`, plus the `idTarget_*` classes (Remove, FadeEntity, SetShaderParm, LockDoor, SetInfluence).
+4. Presentation: `startSoundShader`, `fadeSound` and `idSound` speakers (5,227); `setShaderParm`; `setGuiParm` (into `Doom3Gui`); `setColor`/`getColor`; `fadeInLight`; `hide`, `show`, `remove`; `bind`/`unbind`; `setKey`/`getFloatKey`.
+5. Later: `idCameraView` / `idCameraAnim` cinematics, `idFuncEmitter`, `idEntityFx`.
+
+## Phase 2: weapons rework, on the VM
+
+### Why
+
+- `Doom3Weapon.Scripts.cs` (644 lines) is a hand translation of id's `weapon_*.script`. That's id's code reproduced in the repo, which is a provenance problem for upstreaming.
+- It branches on `Script` in every state and only covers the 11 base-game weapons. The soul cube, the PDA and any Resurrection of Evil (d3xp) or mod weapon would each need new hand-written code.
+- It leaves out lowering, cinematics, invisibility skins, the BFG's GUI and glow, the flashlight's dimming, and the `WEAPON_NET*` paths. The grenade waits for ammo, where the game switches weapons.
+- **The user's verdict (2026-12-03): mostly the feel.** It's hard to put into words, so they'd rather redo the weapons than patch them. Treat this as a rewrite: reuse pieces where they hold up, but don't preserve structure for its own sake.
+
+### Feel: find out what's different, and measure it
+
+"Feel" is the sum of many small things, so make it measurable instead of guessing.
+
+**What the game has that the mount ignores.** None of these keys is read by `IdTech4/Code` today (checked 2026-12-03 with a grep):
+- weapon defs: `muzzle_kick_angles`, `muzzle_kick_offset`, `muzzle_kick_time`, `muzzle_kick_maxtime`, `recoilAngles`, `recoilTime`, `weaponAngleOffsetAverages`, `weaponAngleOffsetScale`, `weaponAngleOffsetMax`, `weaponOffsetTime`, `weaponOffsetScale`, `hide_distance`, `hide_time`, `def_ejectbrass`, `ejectBrassDelay`, `smoke_muzzle`, `continuousSmoke`, the `nozzle*` glow keys
+- `player_base`: `pm_walkbob` 0.3, `pm_runbob` 0.4, `pm_crouchbob` 0.5, view heights, and the `weaponN_best` / `cycle` / `toggle` / `allowempty` switching rules
+
+Find in `gamex86.dll` how each is used, especially how the view weapon is placed from bob, the lag and sway offsets, muzzle kick and recoil. Note the addresses here.
+
+**Other things that change feel:**
+- **Timing.** The game runs scripts and the view weapon at a fixed 60 Hz (`GAME_FPS`). The current code runs once per `OnControl`, so `animDone`, waits and blend frames shift with the frame rate. Decide whether the VM ticks weapons at a fixed 60 Hz with interpolation.
+- **The view.** The 73.74° lens squash is already done in `Doom3WeaponView`. Check the field of view the game renders the view model with, and the near plane.
+- **Animation.** Blend frames, the speed of the raise and lower animations, and cycle wrap (the current code skips lowering entirely).
+- **Input.** When the press reaches the script relative to the frame; whether the fire key is sampled at 60 Hz.
+- **Sound.** The local player's weapon sounds are made non-spatial now. Check the game's channels, volumes and which sounds override which.
+- **The host player.** Sandbox's `PlayerController` camera bob, view punch and speeds stack on top of the weapon. Decide what's turned off while a Doom 3 weapon is held, and whether Doom 3's player bob values replace Sandbox's.
+
+**How to compare:**
+- Capture the same actions in dhewm3 (black box) and in s&box: idle, walk, run, fire, sustained fire, reload, switch weapons. Record view model screen position and angles over time, plus the timestamps of sounds and animation events.
+- Compare the curves, not impressions. Extend the `doom3-reference-shots` skill to record sequences if it can't already.
+- Ask the user to try each weapon after each change. Feel is ultimately their call; the measurements just tell us where to look.
+
+### Shape
+
+- **Works on its own.** A weapon runs the same in a Doom 3 map, in Sandbox's own maps, or spawned from the spawn menu. The prefab carries everything, the script runtime is the scene's (Phase 1), and nothing assumes a map.
+- **A new `Doom3Weapon`, built as a thin host on the VM.** It keeps:
+  - the `BaseCombatWeapon` integration: inventory, ammo and clip bookkeeping (the "clip counts as carried" mapping in `AmmoAvailable`), holder, drop, NPC `PrimaryAttack`
+  - view model creation and placement, with `Doom3WeaponView` rewritten to apply the bob, lag, kick and recoil found above
+  - sounds, the muzzle flash light and the flashlight
+  - `Doom3Projectile` launching
+- **On equip** it instantiates the weapon's `scriptobject` in the VM, sets the `WEAPON_*` fields from input each frame, and calls the game-called functions at the right moments (find when the game calls them in the dll).
+- **The 59 weapon natives** map onto what's there:
+  - `playAnim`, `playCycle`, `animDone`
+  - `launchProjectiles`, `melee`, `createProjectile`
+  - `addToClip`, `ammoInClip`, `ammoAvailable`, `useAmmo`, `clipSize`, `totalAmmoCount`
+  - `startSound` / `stopSound`, `setSkin`, `flashlight`, `setLightParm`, `setGuiParm`
+  - `weaponState`, `weaponReady`, `weaponRising`, `weaponLowering`, `weaponHolstered`, `weaponReloading`, `weaponOutOfAmmo`
+  - `nextWeapon`, `selectWeapon`, `getIdealWeapon`, `getPreviousWeapon` (onto Sandbox's inventory)
+  - `isMultiplayer`, `isClient`, `netReload`, `netEndReload`
+  - `inPDA` and `openPDA` return false or do nothing
+- **Delete `Doom3Weapon.Scripts.cs`** once every weapon runs on the VM. Keep `WeaponDecls`, `WeaponPrefabs`, `ModelSkins` and the per-index material override trick (`Doom3Weapon.UseGroup`: choosing a material group by name made the chaingun's muzzle flash draw with the gun's material).
+- **Networking:** the owner runs the weapon's script for responsiveness. Ammo, projectiles and damage stay host-authoritative through RPCs, as now. Proxies don't run the script; they get the view and world animation from synced state. Decide whether the `WEAPON_NET*` paths are worth emulating or the owner/host split replaces them.
+- **Verify:**
+  - With the same list as the current weapons (every state of every weapon on alphalabs1), plus lowering, the soul cube, and the grenade switching away when it's empty.
+  - Every weapon spawned from the spawn menu in a non-Doom map: Sandbox's own, or another mount's.
+  - The dhewm3 comparison curves line up.
+  - The user signs off on the feel.
+
+## Phase 3: level flow
+
+- **`idTarget_EndLevel`:** on trigger, go to `nextMap`.
+  - Solo: swap the map in place, carrying the player.
+  - Multiplayer: `Game.Load( Game.Ident, keepClients: true )`, as GoldSrc does.
+  - Show `guiName` if the GUI system can draw it full screen; otherwise skip it.
+  - `endOfGame` goes back to the start or does nothing.
+  - **Check in the dll** what carries between maps (inventory, ammo, health, armor). Doom 3 has no landmarks, so the player is placed at the next map's start.
+- **Map order:** mapDefs in `def/` and the `nextMap` keys.
+- **Checkpoints later**, using GoldSrc's `SaveSystem` lookup by name. The VM state has to be saveable for this, which is why Phase 1 keeps it plain data.
+
+## Phase 4: player vitals and items
+
+- **Health:** through `Component.IDamageable` on the host's player (GoldSrc's `PlayerVitals` pattern).
+- **Armor** isn't in `IDamageable`, so keep it mount-side per player, applied in damage the way the game does. Check the absorption rule in the dll.
+- **Items:** `idItem` health and armor pickups (ammo and weapons are done). Medkit or health station GUIs are driven by script and GUI parms.
+- **`idTrigger_Hurt`**, exploding barrels (`idExplodingBarrel`, 227), `idMoveable` damage.
+- **Skip:** `idPDAItem` (151) and objectives, or reduce them to a log line, until there's a reason for a UI.
+
+## Phase 5: AI
+
+- **Host:** monsters become `BaseNpc` subclasses (as GoldSrc's `CreatureNpc` and the others), with the def's `scriptobject` running on the VM.
+- **Works on its own:** every `monster_*` (and characters, where it makes sense) is a mount prefab, spawnable from Sandbox's spawn menu, that fights in any scene: Sandbox's maps, other mounts' maps, an empty plane. So:
+  - Targets come from the engine's NPC systems (dispositions, factions, `IDamageable`), not only from the Doom 3 player. A Doom 3 imp should fight a Sandbox player, a GoldSrc marine or another mount's NPC the same way.
+  - Map-only inputs are optional: `idPathCorner` routes, `idCombatNode` hints, `target`/`trigger` wiring, ambush flags. An NPC with none of them still wanders, notices, attacks and dies.
+  - Navigation uses whatever navmesh the scene has; behaviour without one is defined (stand and shoot, or move straight).
+- **Natives:** about 210 AI natives are called. The VM's per-name coverage report decides the order.
+- **Navigation:** use the engine's navmesh, not the game's `.aas` files (AAS only exists for Doom 3's own maps). `idPathCorner` (673) and `idCombatNode` (121) become hints when they're there.
+- **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
+- **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
+
+## Phase 6: the rest
+
+Cinematics (`idCameraAnim`, `idCameraView`), `idFuncEmitter` / `idEntityFx`, `idSpawnableEntity`, `idBrittleFracture`, location entities (sound and area names). RoE's extras: helltime and the other Artifact powers, the grabber's physics, `idAFEntity_Harvest`, `idShockwave`, `idPortalSky`.
+
+**Spawnable entities.** The same "works on its own" rule likely applies beyond weapons and NPCs. Candidates for spawn-menu prefabs:
+- exploding barrels (`idExplodingBarrel`), `idMoveable` props, `idAFEntity_Generic` ragdolls
+- health and armor items, emitters and `idEntityFx`
+- lights with their light materials (flicker tables)
+- GUI screens (`Doom3Gui` on a panel model)
+
+For each one, decide whether it's worth a prefab, and check it doesn't need a map to run. Ask the user before adding to this list.
+
+## Validation skills
+
+Reference data comes from a modified dhewm3 build in batch mode. Another agent builds those tools; sessions working on the mount use only the built program, its docs and its output (PNG/JSON), never dhewm3's source (clean-room rule).
+
+**Caveat:** dhewm3 isn't `Doom3.exe`. It fixes some bugs and runs its own build of the game code. When a result matters and could differ (timing, bugs the game has that dhewm3 fixed), the disassembly of the original exe and dlls is the authority. Use dhewm3 to find where to look and to check results, not to settle questions alone. Every skill must work with `-Game d3xp` for RoE.
+
+### There already
+
+- **`doom3-reference-shots`**: still frames of a map from exact cameras, lit and fullbright, with a JSON of the camera. `maplogic 0/1`, frozen time.
+- **`doom3-gui-reference`**: GUIs flat or framed in the world, plus a JSON dump of the window tree and its state.
+
+### Proposed (for the other agent to build)
+
+Every new skill records **timelines**: one JSON record per game tic (60 Hz) or per event, using a schema written down in the skill. That way the mount can produce the same schema from s&box and a script can diff the two. Each skill also needs **scripted input**: a list of timed actions such as `at 2.0 trigger <entity>`, `at 3.5 teleport player x y z yaw`, `hold attack 0.0-1.5`, `press use`, `give <item>`, `damage player <damageDef>`, `spawn <def> x y z yaw`. The timelines only mean something if both sides are given the same inputs.
+
+1. **`doom3-script-probe`**: ground truth for the script language, for Phase 1.
+   - Runs a small test `.script` written by the agent, from a temp mod folder, never the install. It captures `sys.print`/`println` output and the order threads ran in, per tic.
+   - This answers language questions by experiment, alongside the disassembly: float formatting in string concatenation, integer-looking maths, vector ops, `&&`/`||` short-circuit, boolean conversion, operator precedence, how a method on a derived object is dispatched, `wait( 0 )`, `waitFrame`, `eachFrame`, thread order within a tic, `killthread`, and reading fields on a null entity.
+   - Also useful: a "compile only" mode that reports the game's own compile errors and warnings for a file. Our compiler should reject what the game rejects.
+2. **`doom3-script-trace`**: what the real scripts do, for Phases 1 and 3.
+   - Runs a map with `maplogic 1` and the scripted input, then logs every script event call: tic, thread name/number, `self` entity, event name, arguments, return value. Plus thread start, end and kill, and which `call` keys or triggers started a function.
+   - This is the reference for each native's arguments and results, and for what a map's script does in what order. Diff it against the VM's own trace of the same input.
+3. **`doom3-entity-trace`**: the state of entities over time, for Phases 1, 3, 4 and 6.
+   - For a chosen set of entities (by name, class or bounds), per tic: origin, angles, hidden or removed, bind parent, mover state (moving, accel/decel phase), door state and locked flag, light colour, radius and shader parms, entity shader parms, GUI parms, and sound starts and stops (shader, channel, volume).
+   - Validates movers (`move`, `moveTo`, `rotateOnce`, the accel/decel curves, `func_bobbing`), doors, lights fading, `idTarget_*`, and level-wide sequences such as an elevator ride or an unlock driven by a GUI.
+4. **`doom3-weapon-capture`**: feel, for Phase 2.
+   - With a chosen weapon in a quiet spot (a test map, or a known open area), it plays the scripted input: idle, walk, run, crouch, fire once, sustained fire, reload, switch, lower and raise, empty clip. Per tic it records:
+     - the view weapon's origin and axis relative to the eye, split into bob, lag/sway, kick and recoil if the build can separate them
+     - the view angles (to see recoil and kick on the camera), the animation name, frame and blend
+     - script state changes (`weaponState`), sounds started, projectiles launched (origin, direction, speed), muzzle flash light on and off, ammo and clip
+   - Optionally a PNG sequence of the view with the gun shown (`ui_showGun 1`) at a fixed frame rate, so curves can be checked against the picture.
+   - This is the main tool for "the feel is off": it turns the difference into curves.
+5. **`doom3-player-state`**: health, armor and inventory, for Phases 3 and 4.
+   - Dumps the player's health, armor, inventory (weapons, ammo, clips, items, powerups for RoE) and stamina before and after scripted actions.
+   - Answers questions such as: what `target_endLevel` carries to the next map (dump at the end of one map and at the start of the next); how armor absorbs a given damageDef at given health and armor; what pickups give and where they cap.
+6. **`doom3-ai-trace`**: monster behaviour, for Phase 5.
+   - Spawns a monster (or uses one placed in the map) with a target: the player standing still, the player moving along a path, or a scripted dummy. Per tic it records position and facing, the AI script's state (`setState` names) and animation, enemy and visibility, attacks started, projectiles, damage dealt and taken, pain and death.
+   - Run on a few classic encounters per monster class, base and RoE.
+
+### On our side
+
+- **A matching recorder in the mount:** a debug-only component or console command that writes the same timeline schemas from s&box (entities, weapon view, script event calls, player state).
+- **A diff script** (in the scratchpad or a tools folder, not shipped) that lines up two timelines by tic and reports the first divergence and the largest error per field.
+- **Mount-side checks that need no reference:** the VM compiles every base and RoE script without errors; the native coverage report; every spawnable prefab spawns in an empty scene without errors.
+
+## Open questions
+
+- Which other entities need to work outside the maps (Phase 6 list).
+- Whether RoE is a second mount (`d3xp`) or the same mount serving both games.
+- How RoE's dll assembles its scripts (see "Resurrection of Evil").
+- Whether Doom 3's player script (`player_base` / `player` objects) should run at all in Sandbox. Probably only the pieces weapons need, such as `GetFireAnim`.
+- An upstream branch: probably a frozen branch as with Skyrim.
