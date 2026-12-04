@@ -182,8 +182,13 @@ public sealed class GuiVariable
 		}
 		var start = Values( from );
 		var end = Values( to );
+		// It keeps the value it has until the next tick works the transition out: dhewm3 shows the old value, not
+		// "from", on the tick a transition starts (comm1.gui's logo at 16, 816 and 1696 ms).
+		var current = new float[values.Length];
+		for ( int i = 0; i < current.Length; i++ )
+			current[i] = Read( gui, i );
 		Clear();
-		start.CopyTo( values, 0 );
+		current.CopyTo( values, 0 );
 		transition = new Transition( start, end, now, Math.Max( duration, 0 ), accel, decel );
 		if ( duration <= 0 )
 			Update( gui, window, now );
