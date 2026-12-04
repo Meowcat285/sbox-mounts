@@ -59,6 +59,12 @@ public interface IScriptEventHandler
 
 	/// <summary>Whether a thread that <c>sys.waitFor</c>s this entity has to keep waiting (a mover still moving).</summary>
 	bool IsBusy => false;
+
+	/// <summary>
+	/// A thread called <c>sys.waitFor</c> on this entity: whether it has to wait (then until <see cref="IsBusy"/> is
+	/// false). Movers answer this as the game does, which isn't simply whether they're moving.
+	/// </summary>
+	bool StartWaiting() => IsBusy;
 }
 
 /// <summary>A native event that a script calls, with its arguments, for a handler to answer.</summary>

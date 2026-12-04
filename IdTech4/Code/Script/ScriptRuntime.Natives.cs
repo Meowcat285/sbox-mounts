@@ -16,7 +16,7 @@ public sealed partial class ScriptRuntime
 		SetSystemNative( "waitFor", static ( ref ScriptCall c ) =>
 		{
 			var entity = c.Entity( 0 );
-			if ( entity?.Handler?.IsBusy == true )
+			if ( entity?.Handler?.StartWaiting() == true )
 				c.Thread.WaitUntilIdle( entity );
 		} );
 		SetSystemNative( "waitForThread", static ( ref ScriptCall c ) =>

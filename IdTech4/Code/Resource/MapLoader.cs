@@ -390,7 +390,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>Those that move, whose colliders follow them.</summary>
-	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater";
+	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater" or "idMover" or "idBobber" or "idPendulum";
 
 	/// <summary>Whether an entity is never moved: of a class that isn't, and not bound to anything, which might be.</summary>
 	bool IsStatic( MapEntity entity ) => staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null;
@@ -413,6 +413,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				break;
 			case "idRotater" when go is not null:
 				behavior = AddRotater( go, value );
+				break;
+			case "idMover" or "idBobber" or "idPendulum":
+				go ??= Place( entity, false );
+				behavior = AddMover( spawnClass, go, value );
 				break;
 			case "idTrigger_Multi":
 				go ??= Place( entity, false );
@@ -500,6 +504,49 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		rotating.Speed = Flag( value( "x_axis" ) ) ? new Angles( 0, 0, speed ) : Flag( value( "y_axis" ) ) ? new Angles( speed, 0, 0 ) : new Angles( 0, speed, 0 );
 		rotating.StartOn = Flag( value( "start_on" ) );
 		return rotating;
+	}
+
+	/// <summary>
+	/// A func_mover, func_bobbing or func_pendulum. Keys and defaults from base gamex86.dll: idMover::Spawn (0x1005c200)
+	/// reads <c>move_time</c> (1), <c>accel_time</c>, <c>decel_time</c> and <c>move_speed</c> (0); idBobber (0x10060100)
+	/// <c>speed</c> (4), <c>height</c> (32), <c>phase</c> and <c>x_axis</c>/<c>y_axis</c> (else up); idPendulum
+	/// (0x100603e0) <c>speed</c> (30), <c>phase</c> and <c>freq</c>, which without the key is
+	/// sqrt(gravity / (3·length)) / 2π with gravity 1066 (g_gravity's default) and length how far its model reaches
+	/// below its origin, at least 8.
+	/// </summary>
+	Doom3Mover AddMover( string spawnClass, GameObject go, Func<string, string> value )
+	{
+		var mover = go.AddComponent<Doom3Mover>();
+		mover.MoveTime = Number( value( "move_time" ), 1 );
+		mover.AccelTime = Number( value( "accel_time" ), 0 );
+		mover.DecelTime = Number( value( "decel_time" ), 0 );
+		mover.MoveSpeed = Number( value( "move_speed" ), 0 );
+		mover.Phase = Number( value( "phase" ), 0 );
+		if ( spawnClass == "idBobber" )
+		{
+			mover.Kind = Doom3Mover.MoverKind.Bobbing;
+			mover.BobSpeed = Number( value( "speed" ), 4 );
+			float height = Number( value( "height" ), 32 );
+			mover.BobHeight = Flag( value( "x_axis" ) ) ? new Vector3( height, 0, 0 ) : Flag( value( "y_axis" ) ) ? new Vector3( 0, height, 0 ) : new Vector3( 0, 0, height );
+		}
+		else if ( spawnClass == "idPendulum" )
+		{
+			mover.Kind = Doom3Mover.MoverKind.Pendulum;
+			mover.SwingSpeed = Number( value( "speed" ), 30 );
+			if ( value( "freq" ) is { } freq )
+			{
+				mover.SwingFrequency = Number( freq, 0 );
+				if ( mover.SwingFrequency <= 0 )
+					Log.Warning( $"Invalid frequency on entity '{go.Name}'" );
+			}
+			else
+			{
+				var model = go.Components.Get<ModelRenderer>()?.Model ?? go.Components.Get<ModelCollider>()?.Model;
+				float length = model is null ? 8 : MathF.Max( MathF.Abs( (model.Physics is not null ? model.PhysicsBounds : model.Bounds).Mins.z ), 8 );
+				mover.SwingFrequency = MathF.Sqrt( 1066 / (3 * length) ) / (2 * MathF.PI);
+			}
+		}
+		return mover;
 	}
 
 	/// <summary>

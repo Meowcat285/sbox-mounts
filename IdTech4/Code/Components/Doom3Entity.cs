@@ -16,6 +16,9 @@ public interface IDoom3ScriptEvents
 
 	/// <summary>Whether a script that <c>sys.waitFor</c>s the entity has to keep waiting.</summary>
 	bool IsScriptBusy => false;
+
+	/// <summary>A script started to <c>sys.waitFor</c> the entity: whether it has to wait (then while <see cref="IsScriptBusy"/>).</summary>
+	bool StartScriptWait() => IsScriptBusy;
 }
 
 /// <summary>
@@ -114,4 +117,12 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	}
 
 	bool IScriptEventHandler.IsBusy => Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ).Any( x => x.IsScriptBusy );
+
+	bool IScriptEventHandler.StartWaiting()
+	{
+		bool wait = false;
+		foreach ( var handler in Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ) )
+			wait |= handler.StartScriptWait();
+		return wait;
+	}
 }

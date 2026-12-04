@@ -18,7 +18,16 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	readonly Dictionary<string, ScriptRuntime> runtimes = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, List<Doom3Entity>> entities = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
+	readonly List<Doom3Mover> physics = [];
 	double time, accumulated;
+	long frame;
+
+	/// <summary>
+	/// Game time in milliseconds, which movers run on: frames at 60 a second, rounded up to whole milliseconds as dhewm3
+	/// does (16, 17, 17, ...). The original game adds 16 ms a frame (gamex86.dll 0x1003c0aa), so it runs 4% slower than
+	/// real time; the mount keeps to real time, as the scripts' clock does.
+	/// </summary>
+	public int GameTime => (int)Math.Ceiling( frame * 1000.0 / 60 );
 
 	public Doom3ScriptSystem( Scene scene ) : base( scene )
 	{
@@ -46,17 +55,33 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	void Update()
 	{
-		if ( runtimes.Count == 0 || Scene.IsEditor || !Runs )
+		if ( runtimes.Count == 0 && physics.Count == 0 || Scene.IsEditor || !Runs )
 			return;
 		accumulated = Math.Min( accumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
 		while ( accumulated >= FrameTime )
 		{
 			accumulated -= FrameTime;
 			time += FrameTime;
+			frame++;
+			// The game runs entities' physics before script threads in a frame, so a mover a script moves starts on the
+			// next frame and a script waiting for one carries on in the frame it stops.
+			int now = GameTime;
+			foreach ( var mover in physics.ToArray() )
+				if ( mover.IsValid() )
+					mover.RunPhysics( now );
 			foreach ( var runtime in runtimes.Values )
 				runtime.RunFrame( time );
 		}
 	}
+
+	/// <summary>Run a mover's physics in this scene's frames.</summary>
+	internal void AddPhysics( Doom3Mover mover )
+	{
+		if ( !physics.Contains( mover ) )
+			physics.Add( mover );
+	}
+
+	internal void RemovePhysics( Doom3Mover mover ) => physics.Remove( mover );
 
 	internal void Register( Doom3Entity entity )
 	{
