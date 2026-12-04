@@ -1,3 +1,4 @@
+using IdTech4.Formats;
 using IdTech4.Gui;
 using Sandbox.UI;
 
@@ -46,11 +47,23 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	bool isShown;
 	readonly GuiTextAtlas atlas = new();
 	readonly List<GuiPanel> withText = [];
+	readonly List<GuiVideo> videos = [];
+	readonly GuiVideoSounds sounds = new();
+
+	/// <summary>
+	/// Whether the sound inside its videos is played, from the middle of the GUI (where the object is). Doom 3 never plays it (Doom3.exe skips
+	/// RoQ sound chunks), and only id's and Nerve's logos have any; the game plays videos' sound from sound shaders.
+	/// </summary>
+	[Property] public bool PlayVideoSound { get; set; } = true;
+
+	/// <summary>How loud the sound of its videos is.</summary>
+	[Property, Range( 0, 1 )] public float VideoVolume { get; set; } = 1;
 
 	IdTech4Mount GameMount => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 
 	protected override void OnDisabled()
 	{
+		sounds.Stop();
 		atlas.Dispose();
 		isShown = false;
 		root?.Delete( true );
@@ -72,6 +85,8 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		root.Style.Display = shown ? DisplayMode.Flex : DisplayMode.None;
 		if ( !shown )
 		{
+			// Its videos stop with it, as they're only played while drawn.
+			sounds.Stop();
 			isShown = false;
 			// Its text's texture is only kept for a while after it's out of sight.
 			if ( hiddenSince > 5 && atlas.Texture is not null )
@@ -82,11 +97,30 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		bool wasShown = isShown;
 		isShown = true;
 		// Nothing changes between its ticks but the time materials are drawn at.
-		if ( !Gui.Tick( Now ) && wasShown )
+		if ( Gui.Tick( Now ) || !wasShown )
+		{
+			withText.Clear();
+			videos.Clear();
+			desktop.Sync( Vector2.Zero, new Rect( 0, 0, Width, Height ), withText, videos );
+			atlas.Update( withText );
+		}
+		if ( PlayVideoSound )
+			sounds.Update( videos, WorldPosition, VideoVolume );
+		else
+			sounds.Stop();
+	}
+
+	/// <summary>
+	/// <c>resetCinematics</c>, from Doom3.exe (0x540ec0): the videos of the background of the window whose script it is
+	/// start again from when they're next drawn.
+	/// </summary>
+	void OnGuiCommand( GuiWindow window, GuiCommand.Other command )
+	{
+		if ( !command.Name.Equals( "resetcinematics", StringComparison.OrdinalIgnoreCase ) || GameMount?.Guis is not { } resources )
 			return;
-		withText.Clear();
-		desktop.Sync( Vector2.Zero, new Rect( 0, 0, Width, Height ), withText );
-		atlas.Update( withText );
+		if ( resources.Material( window.Background.ReadText( window.Gui ) ) is { } material )
+			foreach ( var video in material.Videos )
+				video.Reset();
 	}
 
 	/// <summary>Makes the GUI and its panels once the mount and the world panel are ready. Gives whether they are.</summary>
@@ -106,7 +140,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 				failed = true;
 				return false;
 			}
-			Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) );
+			Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand };
 		}
 
 		root = new Panel();

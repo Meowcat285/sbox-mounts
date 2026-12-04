@@ -66,7 +66,8 @@ public class GuiPanel : Panel
 	/// </summary>
 	/// <param name="origin">Where the parent's client rect starts, in the parent panel's coordinates.</param>
 	/// <param name="withText">Where the windows that are shown with text go, for the GUI's <see cref="GuiTextAtlas"/>.</param>
-	public void Sync( Vector2 origin, Rect parentVisible, List<GuiPanel> withText )
+	/// <param name="videos">Where the videos of the windows that are shown go, for their sound.</param>
+	public void Sync( Vector2 origin, Rect parentVisible, List<GuiPanel> withText, List<GuiVideo> videos )
 	{
 		bool visible = Window.Visible[0] != 0;
 
@@ -131,8 +132,10 @@ public class GuiPanel : Panel
 		PrepareDrawing();
 		if ( Text is not null )
 			withText.Add( this );
+		if ( material is { Videos.Length: > 0 } && Window.MatColor[3] > 0 && w > 0 && h > 0 )
+			videos.AddRange( material.Videos );
 		foreach ( var child in children )
-			child.Sync( childOrigin, forChildren, withText );
+			child.Sync( childOrigin, forChildren, withText, videos );
 	}
 
 	static bool Overlaps( Rect a, Rect b ) => a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom;
@@ -229,7 +232,9 @@ public class GuiPanel : Panel
 			}
 			if ( Tile( bounds, m00, m01, m02, m10, m11, m12 ) is not { } tile )
 				continue;
-			var fill = Fill.Image( layer.Texture, tint, Length.Pixels( tile.Size.x ), Length.Pixels( tile.Size.y ),
+			if ( layer.TextureAt( Window.Gui.DrawTime ) is not { } texture )
+				continue;
+			var fill = Fill.Image( texture, tint, Length.Pixels( tile.Size.x ), Length.Pixels( tile.Size.y ),
 				Length.Pixels( tile.Position.x ), Length.Pixels( tile.Position.y ), layer.Clamps ? BackgroundRepeat.Clamp : BackgroundRepeat.Repeat );
 			if ( tile.Angle != 0 )
 				fill = fill.WithRotation( tile.Angle );

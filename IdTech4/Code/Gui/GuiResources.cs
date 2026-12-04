@@ -2,11 +2,22 @@ using IdTech4.Formats;
 
 namespace IdTech4.Gui;
 
-/// <summary>One stage of a GUI's background material, as GUIs draw it: a texture, how it's blended, its colour and how its coordinates move.</summary>
-public sealed record GuiLayer( Texture Texture, BlendMode Blend, Expression[] Color, TextureMatrix Matrix, Expression Condition, bool Clamps, bool IgnoresAlpha = false );
+/// <summary>
+/// One stage of a GUI's background material, as GUIs draw it: a texture (or a video, whose texture changes), how it's
+/// blended, its colour and how its coordinates move.
+/// </summary>
+public sealed record GuiLayer( Texture Texture, BlendMode Blend, Expression[] Color, TextureMatrix Matrix, Expression Condition, bool Clamps, bool IgnoresAlpha = false, GuiVideo Video = null )
+{
+	/// <summary>The picture at a time in the GUI's milliseconds, or null if there's none to draw.</summary>
+	public Texture TextureAt( float time ) => Video is { } video ? video.Frame( time ) : Texture;
+}
 
 /// <summary>A material that GUIs draw backgrounds with.</summary>
-public sealed record GuiMaterial( string Name, GuiLayer[] Layers );
+public sealed record GuiMaterial( string Name, GuiLayer[] Layers )
+{
+	/// <summary>Its videos, if it has any.</summary>
+	public GuiVideo[] Videos { get; } = Layers.Select( x => x.Video ).Where( x => x is not null ).ToArray();
+}
 
 /// <summary>
 /// What a game's GUIs are made of, read once and shared by all that are shown: the files, their fonts and the
@@ -65,8 +76,8 @@ public sealed class GuiResources( IdTech4Mount mount )
 	public string Localize( string text ) => mount.Localize( text );
 
 	/// <summary>
-	/// The material a window's <c>background</c> names. One that's declared is drawn by its stages that have an image
-	/// and aren't lit (GUIs have no lights); an image that isn't declared is drawn as Doom3.exe makes such materials:
+	/// The material a window's <c>background</c> names. One that's declared is drawn by its stages that have an image or a
+	/// video and aren't lit (GUIs have no lights); an image that isn't declared is drawn as Doom3.exe makes such materials:
 	/// <c>blend blend; colored; map "image"; clamp</c>. Null if there's nothing to draw.
 	/// </summary>
 	public GuiMaterial Material( string name )
@@ -82,6 +93,13 @@ public sealed class GuiResources( IdTech4Mount mount )
 		{
 			foreach ( var stage in decl.Stages )
 			{
+				if ( stage.IsVideo && stage.Video is not null && stage.Kind == StageKind.Ambient && !stage.IsOff )
+				{
+					var video = new GuiVideo( stage.Video, stage.VideoLoops, path => mount.Files.Read( GameFiles.Normalize( path ) ) );
+					layers.Add( new GuiLayer( null, BlendOf( stage.Source, stage.Dest ), stage.Color, stage.Matrix, stage.Condition,
+						(stage.Repeat ?? decl.Repeat) is not TextureRepeat.Wrap, stage.Source == BlendFactor.One && stage.Dest == BlendFactor.One, video ) );
+					continue;
+				}
 				if ( stage.Kind != StageKind.Ambient || stage.Image is null || stage.IsVideo || stage.IsRenderMap || stage.Cube is not null
 					|| stage.TexGen != TexGen.Explicit || stage.IsOff
 					// maskcolor stages write only alpha, for later stages that blend by it, which the UI can't do.
