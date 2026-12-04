@@ -1,0 +1,259 @@
+using IdTech4.Physics;
+using IdTech4.Scripting;
+
+namespace IdTech4;
+
+/// <summary>
+/// A <c>func_mover</c> (idMover) that scripts move and turn, or a <c>func_bobbing</c> (idBobber) or <c>func_pendulum</c>
+/// (idPendulum), which move on their own. The motion is <see cref="MoverMotion"/>, taken from base gamex86.dll; this
+/// puts it on the GameObject, in what it's bound to (its parent), so that what's bound to it rides along. It runs in
+/// <see cref="Doom3ScriptSystem"/>'s frames, before the scripts, as the game runs physics before script threads. It needs
+/// nothing from a Doom 3 map: a mover in any scene moves when a script tells it to.
+/// </summary>
+[Title( "Doom 3 Mover" ), Category( "Doom 3" ), Icon( "open_with" )]
+public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatable
+{
+	public enum MoverKind
+	{
+		/// <summary>idMover: still until a script moves it.</summary>
+		Mover,
+
+		/// <summary>idBobber: bobs along <see cref="BobHeight"/> for ever.</summary>
+		Bobbing,
+
+		/// <summary>idPendulum: swings about its roll for ever.</summary>
+		Pendulum,
+	}
+
+	[Property] public MoverKind Kind { get; set; }
+
+	/// <summary>Seconds a move or rotation takes (<c>move_time</c>, 1 by default; idMover::Spawn 0x1005c200).</summary>
+	[Property] public float MoveTime { get; set; } = 1;
+
+	/// <summary>Seconds spent speeding up and slowing down (<c>accel_time</c>, <c>decel_time</c>).</summary>
+	[Property] public float AccelTime { get; set; }
+	[Property] public float DecelTime { get; set; }
+
+	/// <summary>Units a second for moves (<c>move_speed</c>), or 0 to use <see cref="MoveTime"/>.</summary>
+	[Property] public float MoveSpeed { get; set; }
+
+	/// <summary>func_bobbing: seconds of its cycle's quarter times two (<c>speed</c>), the axis and size (<c>height</c>, x_axis/y_axis), and where in the cycle it starts.</summary>
+	[Property] public float BobSpeed { get; set; } = 4;
+	[Property] public Vector3 BobHeight { get; set; } = new( 0, 0, 32 );
+
+	/// <summary>func_pendulum: degrees a second (<c>speed</c>) and swings a second (<c>freq</c>, or worked out from its length).</summary>
+	[Property] public float SwingSpeed { get; set; } = 30;
+	[Property] public float SwingFrequency { get; set; } = 0.5f;
+
+	/// <summary>0 to 1, where in its cycle a bobber or pendulum starts.</summary>
+	[Property] public float Phase { get; set; }
+
+	MoverMotion motion;
+	Vector3 appliedPosition;
+	Rotation appliedRotation;
+
+	/// <summary>The motion, made the first time something needs it.</summary>
+	public MoverMotion Motion
+	{
+		get
+		{
+			Init();
+			return motion;
+		}
+	}
+
+	protected override void OnStart() => Init();
+
+	protected override void OnEnabled() => Doom3ScriptSystem.Get( Scene )?.AddPhysics( this );
+
+	protected override void OnDisabled() => Doom3ScriptSystem.Get( Scene )?.RemovePhysics( this );
+
+	void Init()
+	{
+		if ( motion is not null )
+			return;
+		var system = Doom3ScriptSystem.Get( Scene );
+		motion = new MoverMotion( LocalPosition, AnglesOf( LocalRotation ), system?.GameTime ?? 0 )
+		{
+			MoveTime = MoverMotion.Milliseconds( MoveTime ),
+			AccelTime = MoverMotion.Milliseconds( AccelTime ),
+			DecelTime = MoverMotion.Milliseconds( DecelTime ),
+			Speed = MoveSpeed,
+		};
+		if ( Kind == MoverKind.Bobbing )
+			motion.StartBobbing( BobSpeed, Phase, BobHeight );
+		else if ( Kind == MoverKind.Pendulum )
+			motion.StartSwinging( SwingSpeed, Phase, SwingFrequency );
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>
+	/// Doom 3's angles (pitch, yaw, roll) of a rotation. s&amp;box's agree with the game's on the rotation keys that were
+	/// compared; that they match idMat3::ToAngles for every rotation is assumed.
+	/// </summary>
+	static Vector3 AnglesOf( Rotation rotation )
+	{
+		var a = rotation.Angles();
+		return new Vector3( a.pitch, a.yaw, a.roll );
+	}
+
+	static Rotation RotationOf( Vector3 angles ) => Rotation.From( new Angles( angles.x, angles.y, angles.z ) );
+
+	/// <summary>One game frame of physics, at a game time in milliseconds.</summary>
+	internal void RunPhysics( int time )
+	{
+		Init();
+		// Something else placed it (setOrigin, restorePosition, the editor): carry on from there.
+		if ( LocalPosition != appliedPosition || LocalRotation != appliedRotation )
+			motion.Teleport( LocalPosition, LocalRotation != appliedRotation ? AnglesOf( LocalRotation ) : motion.Angles );
+		motion.Step( time );
+		var position = motion.Origin;
+		var rotation = RotationOf( motion.Angles );
+		if ( position != LocalPosition )
+			LocalPosition = position;
+		if ( rotation != LocalRotation )
+			LocalRotation = rotation;
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>A point in the world, in what it's bound to (idEntity::GetLocalCoordinates, 0x10021c80).</summary>
+	Vector3 ToLocal( Vector3 world ) => GameObject.Parent is { } parent ? parent.WorldTransform.PointToLocal( world ) : world;
+
+	/// <summary>A direction in the world, in what it's bound to (idEntity::GetLocalVector, 0x10021d50).</summary>
+	Vector3 DirectionToLocal( Vector3 world ) => GameObject.Parent is { } parent ? parent.WorldRotation.Inverse * world : world;
+
+	/// <summary>
+	/// The script events of idMover (its event table at gamex86.dll 0x101e3330). Warnings are those the game gives; it
+	/// carries on after them, as here.
+	/// </summary>
+	bool IDoom3ScriptEvents.OnScriptEvent( ref ScriptCall call )
+	{
+		Init();
+		var m = motion;
+		switch ( call.Name )
+		{
+			case "time":
+				// 0x1005af70: the time replaces the speed.
+				if ( call.Float( 0 ) <= 0 )
+					call.Runtime.Warn( call.Thread, "Cannot set time less than or equal to 0." );
+				m.Speed = 0;
+				m.MoveTime = MoverMotion.Milliseconds( call.Float( 0 ) );
+				return true;
+			case "speed":
+				// 0x1005af30: the speed replaces the time.
+				if ( call.Float( 0 ) <= 0 )
+					call.Runtime.Warn( call.Thread, "Cannot set speed less than or equal to 0." );
+				m.Speed = call.Float( 0 );
+				m.MoveTime = 0;
+				return true;
+			case "accelTime":
+				if ( call.Float( 0 ) < 0 )
+					call.Runtime.Warn( call.Thread, "Cannot set acceleration time less than 0." );
+				m.AccelTime = MoverMotion.Milliseconds( call.Float( 0 ) );
+				return true;
+			case "decelTime":
+				if ( call.Float( 0 ) < 0 )
+					call.Runtime.Warn( call.Thread, "Cannot set deceleration time less than 0." );
+				m.DecelTime = MoverMotion.Milliseconds( call.Float( 0 ) );
+				return true;
+			case "move":
+				m.Move( m.MoveDirection( call.Float( 0 ), DirectionToLocal ), call.Float( 1 ) );
+				return true;
+			case "moveTo":
+				// 0x1005d3a0: to where the entity is in the world. The game stops with an error for a null entity.
+				if ( call.Entity( 0 )?.Handler is not Doom3Entity target || !target.IsValid() )
+				{
+					call.Runtime.Warn( call.Thread, "Entity not found" );
+					return true;
+				}
+				m.MoveTo( ToLocal( target.WorldPosition ) );
+				return true;
+			case "moveToPos":
+				m.MoveTo( ToLocal( call.Vector( 0 ) ) );
+				return true;
+			case "rotateOnce":
+				m.RotateOnce( call.Vector( 0 ) );
+				return true;
+			case "rotate":
+				m.Rotate( call.Vector( 0 ) );
+				return true;
+			case "rotateTo":
+				m.RotateTo( call.Vector( 0 ) );
+				return true;
+			case "rotateUpTo":
+			case "rotateDownTo":
+			{
+				int axis = (int)call.Float( 0 );
+				if ( axis < 0 || axis > 2 )
+				{
+					// The game warns and goes on to write outside the angles; the mount stops there.
+					call.Runtime.Warn( call.Thread, "Invalid axis" );
+					return true;
+				}
+				m.RotateAxisTo( axis, call.Float( 1 ), call.Name == "rotateUpTo" );
+				return true;
+			}
+			case "stopMoving":
+				m.StopMoving();
+				return true;
+			case "stopRotating":
+				m.StopRotating();
+				return true;
+			case "isMoving":
+				// 0x1005b0c0 / 0x1005b0f0: whether its position or angles are on a curve at all.
+				call.Return( m.IsMoving );
+				return true;
+			case "isRotating":
+				call.Return( m.IsRotating );
+				return true;
+			case "bob":
+				m.Bob( call.Float( 0 ), call.Float( 1 ), call.Vector( 2 ) );
+				return true;
+			case "sway":
+				m.Sway( call.Float( 0 ), call.Float( 1 ), call.Vector( 2 ) );
+				return true;
+			case "startSpline":
+				StartSpline( call.Entity( 0 )?.Handler as Doom3Entity );
+				return true;
+			case "stopSpline":
+				m.StopSpline();
+				return true;
+			case "enableSplineAngles":
+				m.UseSplineAngles = true;
+				return true;
+			case "disableSplineAngles":
+				m.UseSplineAngles = false;
+				return true;
+			case "removeInitialSplineAngles":
+				m.RemoveInitialSplineAngles();
+				return true;
+			case "accelSound":
+			case "decelSound":
+			case "moveSound":
+				// idMover answers these with a function that does nothing (0x100f39a0).
+				return true;
+			case "openPortal":
+			case "closePortal":
+				// Area portals aren't in the mount; nothing to open or close.
+				return true;
+		}
+		return false;
+	}
+
+	bool IDoom3ScriptEvents.IsScriptBusy => motion is not null && motion.IsWaitedOn;
+
+	bool IDoom3ScriptEvents.StartScriptWait() => Motion.StartWaiting();
+
+	/// <summary>Being activated (0x10061430) shows it and starts it along its own curve, if it has one.</summary>
+	public void Activate( GameObject activator ) => StartSpline( Components.Get<Doom3Entity>() );
+
+	void StartSpline( Doom3Entity path )
+	{
+		// The curve's points are in the world, which is what the mover's own space is unless it's bound to something.
+		if ( path is null || !path.IsValid() || SplineMotion.FromKeys( path.Keys ) is not { } spline )
+			return;
+		Motion.StartSpline( spline );
+	}
+}
