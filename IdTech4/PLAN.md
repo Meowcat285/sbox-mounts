@@ -106,12 +106,50 @@ The game ships about 103 `.script` files in the `.pk4`s, under `script/`:
   - **Physics:** `setGravity`, `setVelocity`, `setTorque`.
   - **Rendering and inventory:** bloom, `startWarp`, inventory items.
   - **Maths:** `randomInt`, `asin`, `acos`, `rotateVector`.
-- **Unknown:** both dlls name only `script/doom_main.script` and `script/doom_defs.script`. `d3xp` doesn't ship its own `doom_main.script`, and nothing in base or d3xp includes `d3xp_main.script`. Find in `d3xp/gamex86.dll` how RoE's script set is put together before the VM loads it.
-- **Order:** build the VM against base first, then run RoE's scripts through the same compiler as the first test that it isn't overfitted to base.
+- **How RoE's scripts are put together (found 2026-12-04, d3xp/gamex86.dll 0x10042b3e and 0x100fcf96):** it compiles `script/doom_main.script` (base's, with d3xp's 67 replaced files layered over it), then `script/<fs_game_base>_main.script` and `script/<fs_game>_main.script` if they exist, which for RoE is `script/d3xp_main.script`. `#define`s carry over from one to the next (d3xp_main uses `true` without including doom_defs).
+- **Order:** build the VM against base first, then run RoE's scripts through the same compiler as the first test that it isn't overfitted to base. Done 2026-12-04: RoE compiled with no changes beyond what base needed.
 
 ## Phase 1: script VM (first)
 
 The VM unblocks map progression, lets the weapons run their real scripts, and gives AI a home. It also replaces the hand-translated id code in the repo, which matters for upstreaming.
+
+### Status (2026-12-04)
+
+**Done, engine-free, in `Code/Script/`** (namespace `IdTech4.Scripting`):
+- `ScriptLexer`, `ScriptPreprocessor` (`#include`, `#define` with parameters, `#undef`, `#if`/`#ifdef`/`#ifndef`/`#else`/`#endif`; `TakeTokens()` keeps defines for the next compile), `ScriptCompiler` (single pass, declare before use, as the game), `ScriptOperators` (the dll's operator table), `ScriptProgram` (functions, objects, events, globals, constants), `ScriptRuntime` + `ScriptThread` (stack VM, scheduler, built-in natives), `ScriptEntity` (name, script object fields, event handler), `ScriptMath`.
+- **Compiles everything:** base `doom_main` (1,713 functions, 51 objects, 396 events, 74,668 instructions, about 300 ms), RoE `doom_main` + `d3xp_main` (2,578 functions, 70 objects, 449 events), and every multiplayer map's `maps/game/mp/*.script` on top of each.
+- **Matches the game's compiler on 160 of 161 test scripts** (ok or error). The one difference: the game rejects a `scriptEvent` its C++ code doesn't have ("Unknown event"); we can't know that list beyond `doom_events.script`.
+- **Matches the game at run time:** three probe scripts (about 230 printed lines: operators, formatting, vectors, booleans, strings, threads, waits, `killthread`, method dispatch, constructors and destructors, null entities) print exactly what dhewm3 prints, tic by tic and thread by thread. Only thread numbers differ (the game also runs player and weapon threads).
+- **In the editor (2026-12-04, play mode, Mars City 1):** the mount compiles the scripts in about 230 ms on first use; 1,906 entities get a `Doom3Entity`; worldspawn starts `map_marscity1::main`, which does exactly what its source says (three `cacheSoundShader`, one `sys.trigger`). Firing the map's 5 entities with `call` keys ran their functions with waits, `waitFor`, `sys.trigger` and door `open`/`close`/`lock`, and no script warnings. Of the 18 events they called, 8 are implemented; the other 10 are movers (`rotateOnce`, `time`, `accelTime`, `decelTime`, `move`, `startSpline`), `setShaderParm`, `startSoundShader`/`stopSound` and `setGuiParm`. Not tried: Admin's locked doors, an elevator, multiplayer, a heavy map's per-frame cost.
+- **Engine side:** `Doom3ScriptSystem` (a `GameObjectSystem`, one runtime per mount per scene, made on first use, ticked at 60 Hz on the host, `$name` lookup that prefers the asker's own map), `Doom3Entity` now on every map entity with its keys, `Mount` and a lazily made `ScriptEntity`; worldspawn's `call`/`callN` keys start the map script; triggers run their `call` key after their targets; `IDoom3ScriptEvents` lets components answer events (doors: `open`, `close`, `lock`, `isOpen`, `isLocked`, and `waitFor` while moving); `Doom3EntityEvents` has origin/angles, hide/show, remove, activate, keys, targets, bind; `sys.trigger`. Console commands `doom3_script_coverage` and `doom3_script_threads`. `IdTech4Mount.Scripts` compiles once per mount (`ScriptFiles` is virtual for RoE).
+- **Coverage, offline:** base scripts call 290 distinct events (42 `sys.`), RoE 344. The runtime answers 32 / 36 of them by itself (threads, time, printing, maths, strings); the engine side adds about 25 more.
+
+**Not done yet:**
+- Movers (`idMover`: `move`, `moveTo`, `rotateOnce`, `time`, `accelTime`, …), sounds/speakers, `setShaderParm`, `setGuiParm`, lights, `idTarget_*`: the priority list below from item 2 on.
+- Entities with `hide` aren't built at all by `MapLoader`, so scripts can't `show` them yet.
+- Script objects on map entities (`scriptobject` key: constructors), `sys.spawn`, `onSignal`, `sys.setSpawnArg`.
+- MP maps' own `maps/<map>.script` (global `main`) isn't compiled or run in the mount yet (the harness compiles them).
+- A recorder that writes the trace schema from the VM (`IScriptTracer` is there to hang it on) to diff map runs against `doom3-script-trace`.
+- Checkpoint serialisation of runtime state (threads are plain data except entity references).
+
+**Language facts found (beyond the list in "Facts to take from the dll"), from probes in dhewm3 and gamex86.dll:**
+- Operator priorities from the dll's opcode table (0x101e7c98): 1 `++ -- .`, 2 calls, 3 `* / % & |`, 4 `+ -`, 5 comparisons, 6 assignments (right-assoc), 7 `&& ||`. So `&` binds tighter than `+` and `==`, and assignment tighter than `&&`.
+- Unary `! - ~` parse their operand at priority 5 (0x10134650): `!0 + 1` is 0, `-y + 3` is `-(y+3)`, `-y < 3` is `-(y<3)`. A minus right before a number literal makes a negative constant instead.
+- `x++` gives the new value (pre-increment). `v++` on a vector adds 1 to x. No prefix `++`, no unary `+`, no `?:`, `switch`, `<<`, `>>`, `^` (the compiler's punctuation table at 0x101e7c00 hasn't got them).
+- `%`, `&`, `|`, `~`, `int()` truncate to int (x87 style: out of range gives INT_MIN). `/` or `%` by a variable zero warns and gives 1e30; by a constant zero it's a compile error (constants are folded).
+- Number to string: whole numbers that fit in an int without decimals, others `%f`. Vector to string: each component `%.2f` with trailing zeros trimmed. Integer literals wrap as unsigned 32-bit (`10000000000` is 1410065408).
+- `boolean` doesn't mix with float in `+` or `==`; storing a float in one gives 0 or 1. String + boolean/entity doesn't compile.
+- Conditions: a vector is true when its x isn't 0 (`'0 0 1'` is false) but `!v` tests all three; a string when it isn't empty.
+- Strings: `\n`, `\t`, `\\` escape; `\"` doesn't. Adjacent strings concatenate.
+- Locals are function-wide, zeroed on every call (not per block). A variable can't reuse a name visible from where it's declared (globals, outer namespaces), but a method's local can shadow a field. Globals only take literal initialisers. Every declared function must be defined. A method can be defined outside its object without being declared there, declared twice, or defined inline in the object.
+- `thread f()` runs the new thread at once until it waits; its value is the thread number. Threads that the game starts (constructors, `call` keys) run later in the same frame. Threads run in the order they last started waiting. `sys.wait( 0 )` never returns. The runaway limit is 5,000,000 instructions per run (0x1013875d).
+- Methods are virtual. A derived `init` calls the base `init` first and a derived `destroy` the base one last (compiler, 0x10136589 / 0x10136678). Assigning an entity to an object variable checks its script object's type at run time and gives null if it doesn't match. Fields of null objects read 0 and ignore writes; methods and events on null do nothing.
+- Events are global names, so events on `self` can be called unqualified only inside methods ("Built-in functions cannot be called without an object" elsewhere).
+- RoE: see "Resurrection of Evil" above.
+
+**Assumptions still open:** `%` by zero behaves like `/`; string `==` is case-sensitive; `getFrameTime` (the runtime gives 1/60; doom_defs says 16 ms, dhewm3 17 ms); `VecToAngles` and `angTo*` follow the Quake convention; the order of a trigger's targets and `call`; door event semantics are from `doom_events.script` comments.
+
+**Tools:** the offline harness (net10 console in the session scratchpad, not kept) compiles `Code/Script` and `Formats/GameFiles.cs` against `Sandbox.System.dll`; modes `compile` (everything, plus a per-file events report), `compileprobes <dirs>` (compares with the game's `compile.json`), `probe <script>` (runs a probe with a stand-in host and prints in the probe skill's format). A Doom 3 disassembler (Iced) did the dll work: `ops <va> <n>` dumps 7-dword tables.
 
 ### Design
 
