@@ -87,12 +87,15 @@ public sealed class GuiResources( IdTech4Mount mount )
 					// maskcolor stages write only alpha, for later stages that blend by it, which the UI can't do.
 					|| stage.Mask.HasFlag( ColorMask.Color ) )
 					continue;
-				if ( mount.FindTexture( stage.Image ) is not { } texture )
+				// blend add is One, One: neither the stage's alpha nor the image's counts. The UI adds by alpha, so it's
+				// given the image with its alpha made 255 (the additive overlays of the game's screens have alpha that
+				// isn't, and drew too faintly next to dhewm3's).
+				bool ignoresAlpha = stage.Source == BlendFactor.One && stage.Dest == BlendFactor.One;
+				var image = ignoresAlpha ? Opaque( stage.Image ) : stage.Image;
+				if ( mount.FindTexture( image ) is not { } texture )
 					continue;
 				layers.Add( new GuiLayer( texture, BlendOf( stage.Source, stage.Dest ), stage.Color, stage.Matrix, stage.Condition,
-					(stage.Repeat ?? decl.Repeat) is not TextureRepeat.Wrap,
-					// blend add is One, One: the stage's alpha doesn't count.
-					stage.Source == BlendFactor.One && stage.Dest == BlendFactor.One ) );
+					(stage.Repeat ?? decl.Repeat) is not TextureRepeat.Wrap, ignoresAlpha ) );
 			}
 		}
 		else if ( mount.FindTexture( ImageProgram.Of( name ) ) is { } texture )
@@ -102,6 +105,10 @@ public sealed class GuiResources( IdTech4Mount mount )
 		}
 		return materials[name] = layers.Count == 0 ? null : new GuiMaterial( name, layers.ToArray() );
 	}
+
+	/// <summary>An image with its alpha made 255, by the game's own image functions: alpha scaled to 0, then inverted.</summary>
+	static ImageProgram Opaque( ImageProgram image ) =>
+		new( "invertalpha", [new ImageProgram( "scale", [image], [1, 1, 1, 0] )], [] );
 
 	/// <summary>
 	/// The UI's blend that's nearest to a stage's. The UI has alpha blending, multiplying and adding by alpha

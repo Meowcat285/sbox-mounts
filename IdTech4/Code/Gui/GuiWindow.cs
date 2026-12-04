@@ -86,14 +86,21 @@ public sealed class GuiWindow : IGuiScope
 			: new GuiVariable( GuiVariableKind.Number );
 	}
 
-	/// <summary>Gives the variables the values the file gives them, once all windows exist so they can follow each other.</summary>
+	/// <summary>
+	/// Gives the variables the values the file gives them, once all windows exist so they can follow each other.
+	/// Variables the file declares (<c>float "runonce" 1</c>) start at 0 whatever value is written after them: checked
+	/// with dhewm3 on test GUIs (quoted and bare names, <c>definefloat</c>, an expression, in a child window) and on
+	/// the game's storagecontrol.gui, whose <c>onEvent</c> only does what the game shows if <c>runonce</c> starts at 0.
+	/// </summary>
 	internal void Assign()
 	{
 		foreach ( var (name, value) in Decl.Properties )
 		{
+			bool declared = Decl.Declared.TryGetValue( name, out int parts );
 			if ( !variables.TryGetValue( name, out var variable ) )
-				variables[name] = variable = Make( name, Decl.Declared.GetValueOrDefault( name ) );
-			variable.Assign( value, Gui, this );
+				variables[name] = variable = Make( name, parts );
+			if ( !declared )
+				variable.Assign( value, Gui, this );
 		}
 		foreach ( var child in Children )
 			child.Assign();
