@@ -10,11 +10,15 @@ static class Doom3EntityEvents
 {
 	public static void AddSystemNatives( ScriptRuntime runtime, Doom3ScriptSystem system )
 	{
-		// Like a trigger activating it, with the player as the activator (as the trace tool describes sys.trigger).
+		// From idThread::Event_Trigger (gamex86.dll 0x101419b0): activated with the player as the activator, then its GUIs
+		// are triggered.
 		runtime.SetSystemNative( "trigger", ( ref ScriptCall c ) =>
 		{
 			if ( c.Entity( 0 )?.Handler is Doom3Entity entity && entity.IsValid() )
+			{
 				entity.Activate( Player( system.Scene ) );
+				entity.TriggerGuis();
+			}
 		} );
 	}
 

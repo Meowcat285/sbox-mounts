@@ -844,6 +844,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var gui = child.AddComponent<Doom3Gui>();
 			gui.Mount = mount.Ident;
 			gui.GuiPath = GameFiles.Normalize( path );
+			// Scripts number an entity's GUIs by their key; a GUI its material names isn't one of them.
+			gui.Slot = decl.GuiSurf switch { "entity" => 1, "entity2" => 2, "entity3" => 3, _ => 0 };
 			// All of the keys for GUIs, for what interaction will need; they read only gui_parm keys.
 			gui.Parms = entity.Values.Where( x => x.Key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
 				.ToDictionary( x => x.Key.ToLowerInvariant(), x => x.Value );

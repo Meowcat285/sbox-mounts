@@ -143,6 +143,30 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		return thread;
 	}
 
+	/// <summary>
+	/// Start a thread on a script function with no self, as a GUI's runScript does (gamex86.dll 0x10024cc6). The runtime is
+	/// that of the mount the object's map entity, or failing that the first, belongs to.
+	/// </summary>
+	internal ScriptThread RunScript( string function, string cause, GameObject from )
+	{
+		if ( !Runs )
+			return null;
+		var entity = from?.Components.GetInAncestorsOrSelf<Doom3Entity>();
+		var runtime = entity is not null ? RuntimeFor( entity ) : runtimes.Values.FirstOrDefault();
+		runtime ??= RuntimeFor( from?.Components.GetInAncestorsOrSelf<Doom3Gui>()?.GameMount );
+		if ( runtime is null )
+			return null;
+		var target = runtime.Program.FindFunction( function.Trim() );
+		if ( target is null )
+		{
+			Log.Warning( $"Doom 3 script: can't find function '{function}' for gui in {cause}" );
+			return null;
+		}
+		var thread = runtime.Start( target );
+		thread.Cause = cause;
+		return thread;
+	}
+
 	public ScriptEntity FindEntity( string name, ScriptThread thread )
 	{
 		var near = (thread?.Self?.Handler as Doom3Entity)?.GameObject;

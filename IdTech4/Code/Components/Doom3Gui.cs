@@ -1,15 +1,41 @@
 using IdTech4.Formats;
 using IdTech4.Gui;
+using IdTech4.Scripting;
 using Sandbox.UI;
 
 namespace IdTech4;
+
+/// <summary>What happens to a GUI, sent to the host and from it to everyone (see <see cref="Doom3Gui"/>).</summary>
+public enum Doom3GuiEvent
+{
+	/// <summary>The cursor was put at (X, Y) in the GUI's 640 by 480.</summary>
+	Cursor,
+	/// <summary>The first mouse button went down (On) or up.</summary>
+	Button,
+	/// <summary>A player started (On) or stopped looking at it.</summary>
+	Focus,
+	/// <summary>Its entity was triggered.</summary>
+	Trigger,
+	/// <summary>A named event (Name).</summary>
+	Named,
+	/// <summary>A state value was set (Name, Value), as <c>setGuiParm</c> does.</summary>
+	State,
+	/// <summary>It gained (On) or lost focus: what the host decides from <see cref="Focus"/>.</summary>
+	Activate,
+}
 
 /// <summary>
 /// A Doom 3 GUI on a surface, drawn by the <see cref="Sandbox.WorldPanel"/> on the same object: a panel for each of its
 /// windows, run by its own time. The object is placed so that the panel covers the GUI's 640 by 480 (see
 /// <c>MapBuilder.AddGuis</c>). Only its file and the state the entity gives it are saved; the rest is made when it's
 /// enabled. Like the game, it only runs while it could be seen: nearer than <see cref="DrawDistance"/> and in front.
-/// Nothing reacts to the cursor or the use key yet; <see cref="Gui"/> has the windows' events for when it does.
+/// <para>
+/// Players use it as in Doom 3 (<see cref="Doom3GuiFocus"/>): looking at it from near enough focuses it and puts the
+/// cursor where they look, and attack (or use) clicks. In multiplayer there's one GUI for everyone: whatever happens to it
+/// goes to the host, which runs it, carries out the commands its scripts give (scripts run on the host only) and sends it
+/// on to every client, whose copy runs it too, so they stay the same. Clients that join later don't get what happened
+/// before they joined.
+/// </para>
 /// </summary>
 [Title( "Doom 3 GUI" ), Category( "Doom 3" ), Icon( "tv" )]
 public sealed class Doom3Gui : Component, Component.ExecuteInEditor
@@ -20,6 +46,9 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>The root panels of world panels have a scale of 2, so a panel of 640 by 480 covers twice that.</summary>
 	public static readonly Vector2 PanelSize = new( Width * 2, Height * 2 );
 
+	/// <summary>How big the cursor is drawn in the GUI's coordinates (DrawCursor 0x53eb30: 64, or 32 for menus).</summary>
+	const float CursorSize = 64;
+
 	[Property] public string Mount { get; set; } = "doom3";
 
 	/// <summary>The <c>.gui</c> file.</summary>
@@ -27,6 +56,15 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 	/// <summary>The entity's keys that GUIs read: <c>gui_parm1</c> and on, and <c>gui_noninteractive</c>.</summary>
 	[Property] public Dictionary<string, string> Parms { get; set; } = [];
+
+	/// <summary>
+	/// Which of its entity's GUIs it is: 1 for its <c>gui</c> key, 2 for <c>gui2</c>, 3 for <c>gui3</c>, which scripts number
+	/// them by; 0 for one its material names, which isn't the entity's.
+	/// </summary>
+	[Property] public int Slot { get; set; } = 1;
+
+	/// <summary>Whether players can use it at all (with its GUI's own rules on top).</summary>
+	[Property] public bool Interactive { get; set; } = true;
 
 	/// <summary>How far away it still runs and is drawn.</summary>
 	[Property] public float DrawDistance { get; set; } = 2048;
@@ -40,15 +78,27 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>The running GUI, once it's been made.</summary>
 	public GuiInstance Gui { get; private set; }
 
+	/// <summary>The map entity whose GUI it is, if any.</summary>
+	public Doom3Entity Entity { get; private set; }
+
+	/// <summary>Whether the local player has it focused, so the cursor is drawn.</summary>
+	public bool LocallyFocused { get; internal set; }
+
 	Panel root;
 	GuiPanel desktop;
+	Panel cursor;
+	int cursorType = -1;
 	bool failed;
 	RealTimeSince hiddenSince;
 	bool isShown;
+	bool changed;
 	readonly GuiTextAtlas atlas = new();
 	readonly List<GuiPanel> withText = [];
 	readonly List<GuiVideo> videos = [];
 	readonly GuiVideoSounds sounds = new();
+
+	/// <summary>The connections that have it focused, on the host: it's active while any has.</summary>
+	readonly HashSet<Guid> focusedBy = [];
 
 	/// <summary>
 	/// Whether the sound inside its videos is played, from the middle of the GUI (where the object is). Doom 3 never plays it (Doom3.exe skips
@@ -59,18 +109,39 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>How loud the sound of its videos is.</summary>
 	[Property, Range( 0, 1 )] public float VideoVolume { get; set; } = 1;
 
-	IdTech4Mount GameMount => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
+	internal IdTech4Mount GameMount => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
+
+	/// <summary>What it's known by on every machine: its entity's name and its object's, or its object's id.</summary>
+	public string Key => key ??= Entity.IsValid() && !string.IsNullOrEmpty( Entity.EntityName ) ? $"{Entity.EntityName}/{GameObject.Name}" : GameObject.Id.ToString();
+
+	string key;
+
+	protected override void OnEnabled()
+	{
+		Entity = GameObject.Parent?.Components.GetInAncestorsOrSelf<Doom3Entity>();
+		key = null;
+		Entity?.AddGui( this );
+		if ( !Scene.IsEditor )
+			Doom3GuiFocus.Get( Scene )?.Register( this );
+	}
 
 	protected override void OnDisabled()
 	{
+		Entity?.RemoveGui( this );
+		if ( !Scene.IsEditor )
+			Doom3GuiFocus.Get( Scene )?.Unregister( this );
 		sounds.Stop();
 		atlas.Dispose();
 		isShown = false;
 		root?.Delete( true );
 		root = null;
 		desktop = null;
+		cursor = null;
+		cursorType = -1;
 		Gui = null;
 		failed = false;
+		LocallyFocused = false;
+		focusedBy.Clear();
 	}
 
 	/// <summary>The GUI's time: the scene's while playing, so that GUIs of the same file stay in step as in the game.</summary>
@@ -96,31 +167,110 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		hiddenSince = 0;
 		bool wasShown = isShown;
 		isShown = true;
-		// Nothing changes between its ticks but the time materials are drawn at.
-		if ( Gui.Tick( Now ) || !wasShown )
+		// Nothing changes between its ticks but the time materials are drawn at, and what players do to it.
+		if ( Gui.Tick( Now ) || !wasShown || changed )
 		{
+			changed = false;
 			withText.Clear();
 			videos.Clear();
 			desktop.Sync( Vector2.Zero, new Rect( 0, 0, Width, Height ), withText, videos );
 			atlas.Update( withText );
 		}
+		UpdateCursor();
 		if ( PlayVideoSound )
 			sounds.Update( videos, WorldPosition, VideoVolume );
 		else
 			sounds.Stop();
 	}
 
+	/// <summary>Whether a player could focus it now: from the game (0x100715a0), only through its entity's first GUI being interactive.</summary>
+	public bool CanFocus
+	{
+		get
+		{
+			if ( !Interactive || Slot == 0 || !EnsureGui() )
+				return false;
+			var first = Slot == 1 || !Entity.IsValid() ? this : Entity.Guis.FirstOrDefault( x => x.Slot == 1 );
+			return first is not null && first.EnsureGui() && first.Gui.IsInteractive;
+		}
+	}
+
+	/// <summary>The cursor, drawn last (after the windows, as the desktop's Redraw does) while the local player has it focused.</summary>
+	void UpdateCursor()
+	{
+		bool show = LocallyFocused && Gui.ShowsCursor;
+		if ( !show )
+		{
+			if ( cursor is not null )
+				cursor.Style.Display = DisplayMode.None;
+			return;
+		}
+		if ( cursor is null )
+		{
+			cursor = new Panel();
+			cursor.Style.Position = PositionMode.Absolute;
+			cursor.Style.Width = Length.Pixels( CursorSize );
+			cursor.Style.Height = Length.Pixels( CursorSize );
+			cursor.Style.PointerEvents = PointerEvents.None;
+			cursor.Style.BackgroundSizeX = Length.Percent( 100 );
+			cursor.Style.BackgroundSizeY = Length.Percent( 100 );
+			root.AddChild( cursor );
+		}
+		int type = Gui.CursorType == 1 ? 1 : 0;
+		if ( type != cursorType && GameMount?.Guis is { } resources )
+		{
+			cursorType = type;
+			// The images the game loads for its cursors (0x521711, 0x521735).
+			var image = type == 1 ? "ui/assets/guicursor_hand" : "ui/assets/guicursor_arrow";
+			cursor.Style.BackgroundImage = resources.Material( image )?.Layers.FirstOrDefault()?.Texture;
+		}
+		// From DrawCursor (0x522480): the image's corner is at the cursor, which is kept on the GUI.
+		cursor.Style.Display = DisplayMode.Flex;
+		cursor.Style.Left = Length.Pixels( Math.Clamp( Gui.CursorX, 0, Width ) );
+		cursor.Style.Top = Length.Pixels( Math.Clamp( Gui.CursorY, 0, Height ) );
+	}
+
 	/// <summary>
-	/// <c>resetCinematics</c>, from Doom3.exe (0x540ec0): the videos of the background of the window whose script it is
-	/// start again from when they're next drawn.
+	/// Script commands the GUI leaves to the game: <c>resetCinematics</c> (0x540ec0: the videos of the window's background
+	/// start again from when they're next drawn) and <c>localSound</c> (0x533250: a sound played straight to the player, not
+	/// from anywhere, which only the player whose doing it was hears).
 	/// </summary>
 	void OnGuiCommand( GuiWindow window, GuiCommand.Other command )
 	{
-		if ( !command.Name.Equals( "resetcinematics", StringComparison.OrdinalIgnoreCase ) || GameMount?.Guis is not { } resources )
+		if ( GameMount is not { } mount )
 			return;
-		if ( resources.Material( window.Background.ReadText( window.Gui ) ) is { } material )
-			foreach ( var video in material.Videos )
-				video.Reset();
+		if ( command.Name == "resetcinematics" )
+		{
+			if ( mount.Guis?.Material( window.Background.ReadText( window.Gui ) ) is { } material )
+				foreach ( var video in material.Videos )
+					video.Reset();
+		}
+		else if ( command.Name == "localsound" && hearsLocalSounds && !Application.IsDedicatedServer
+			&& command.Arguments.FirstOrDefault() is { } shader && mount.FindSound( shader ) is { } sound )
+		{
+			var handle = Sound.Play( sound );
+			if ( handle.IsValid() )
+				handle.SpacialBlend = 0;
+		}
+	}
+
+	/// <summary>Whether the event being run is the local player's doing, so its local sounds are heard here.</summary>
+	bool hearsLocalSounds;
+
+	/// <summary>Makes the running GUI if it isn't there yet, so that it can take events before it's ever drawn.</summary>
+	bool EnsureGui()
+	{
+		if ( Gui is not null )
+			return true;
+		if ( failed || GameMount is not { IsMounted: true, Guis: { } resources } )
+			return false;
+		if ( resources.Load( GuiPath ) is not { } decl )
+		{
+			failed = true;
+			return false;
+		}
+		Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand };
+		return true;
 	}
 
 	/// <summary>Makes the GUI and its panels once the mount and the world panel are ready. Gives whether they are.</summary>
@@ -128,20 +278,8 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	{
 		if ( root.IsValid() )
 			return true;
-		if ( GameMount is not { IsMounted: true, Guis: { } resources } )
+		if ( Components.Get<Sandbox.WorldPanel>()?.GetPanel() is not { } parent || !EnsureGui() || GameMount?.Guis is not { } resources )
 			return false;
-		if ( Components.Get<Sandbox.WorldPanel>()?.GetPanel() is not { } parent )
-			return false;
-
-		if ( Gui is null )
-		{
-			if ( resources.Load( GuiPath ) is not { } decl )
-			{
-				failed = true;
-				return false;
-			}
-			Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand };
-		}
 
 		root = new Panel();
 		root.Style.Position = PositionMode.Absolute;
@@ -157,6 +295,8 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		parent.AddChild( root );
 		desktop = GuiPanel.Create( Gui.Desktop, resources );
 		root.AddChild( desktop );
+		cursor = null;
+		cursorType = -1;
 		return true;
 	}
 
@@ -184,5 +324,342 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		// Big enough on screen to make anything out (taking the field of view as horizontal, which errs towards bigger).
 		float pixels = 2 * radius / distance * (Screen.Width * 0.5f) / tangent;
 		return pixels >= MinScreenSize;
+	}
+
+	/// <summary>
+	/// Where a ray from <paramref name="eye"/> meets the GUI, within <paramref name="range"/>, from the side it's read
+	/// from: the distance and the point in the GUI's 640 by 480. The game traces the GUI's surface (GuiTrace, Doom3.exe
+	/// 0x4b35c0); this takes the surface to be the GUI's rect.
+	/// </summary>
+	public bool Trace( Vector3 eye, Vector3 direction, float range, out float distance, out Vector2 point )
+	{
+		distance = 0;
+		point = default;
+		var normal = WorldRotation.Forward;
+		float facing = Vector3.Dot( direction, normal );
+		if ( facing >= 0 )
+			return false;
+		distance = Vector3.Dot( WorldPosition - eye, normal ) / facing;
+		if ( distance < 0 || distance > range )
+			return false;
+		// From GuiPlacement: across is the object's left (local y), down its -z, and the panel spans PanelSize pixels.
+		var local = WorldTransform.PointToLocal( eye + direction * distance );
+		float across = PanelSize.x * Sandbox.UI.WorldPanel.ScreenToWorldScale, down = PanelSize.y * Sandbox.UI.WorldPanel.ScreenToWorldScale;
+		float u = local.y / across + 0.5f, v = 0.5f - local.z / down;
+		if ( u < 0 || u > 1 || v < 0 || v > 1 )
+			return false;
+		point = new Vector2( u * Width, v * Height );
+		return true;
+	}
+
+	// ---- Events: everything that changes the GUI goes through the host, then to everyone.
+
+	static bool IsHostHere => !Networking.IsActive || Networking.IsHost;
+
+	static Guid LocalConnection => Connection.Local?.Id ?? Guid.Empty;
+
+	/// <summary>Something the local player did to it: run on the host, then on everyone's copy.</summary>
+	internal void Send( Doom3GuiEvent kind, float x = 0, float y = 0, bool on = false, string name = "", string value = "" )
+	{
+		if ( IsHostHere )
+			OnHost( kind, x, y, on, name ?? "", value ?? "", LocalConnection );
+		else
+			HostReceive( Key, (int)kind, x, y, on, name ?? "", value ?? "" );
+	}
+
+	// The event goes over the network as an int: a mount's own enum isn't in the TypeLibrary unless it's exposed, and
+	// RPCs then throw "Unhandled type" (play mode in Sandbox is always networked, so even alone).
+	[Rpc.Host]
+	static void HostReceive( string key, int kind, float x, float y, bool on, string name, string value )
+	{
+		var caller = Rpc.Caller?.Id ?? Guid.Empty;
+		if ( Game.ActiveScene is { } scene && Doom3GuiFocus.Get( scene )?.Find( key ) is { } gui )
+			gui.OnHost( (Doom3GuiEvent)kind, x, y, on, name, value, caller );
+	}
+
+	[Rpc.Broadcast]
+	static void ClientsApply( string key, int kind, float x, float y, bool on, string name, string value, Guid by )
+	{
+		if ( Networking.IsHost )
+			return;
+		if ( Game.ActiveScene is { } scene && Doom3GuiFocus.Get( scene )?.Find( key ) is { } gui )
+			gui.Apply( (Doom3GuiEvent)kind, x, y, on, name, value, by );
+	}
+
+	/// <summary>
+	/// On the host: focus counts are kept here (it's active while anyone looks at it), the event runs on the host's GUI,
+	/// the commands its scripts give are carried out, and it goes on to the clients.
+	/// </summary>
+	void OnHost( Doom3GuiEvent kind, float x, float y, bool on, string name, string value, Guid by )
+	{
+		if ( kind == Doom3GuiEvent.Focus )
+		{
+			if ( on )
+				GiveFocusState( by );
+			bool wasActive = focusedBy.Count > 0;
+			if ( on )
+				focusedBy.Add( by );
+			else
+				focusedBy.Remove( by );
+			bool active = focusedBy.Count > 0;
+			if ( active == wasActive )
+				return;
+			kind = Doom3GuiEvent.Activate;
+			on = active;
+		}
+		var commands = Apply( kind, x, y, on, name, value, by );
+		if ( !string.IsNullOrWhiteSpace( commands ) )
+			RunCommands( commands, by );
+		if ( Networking.IsActive )
+			ClientsApply( Key, (int)kind, x, y, on, name, value, by );
+	}
+
+	/// <summary>
+	/// From idPlayer::UpdateFocus (0x10071bfe on): when a player focuses an entity's GUI, its state gets the player's
+	/// inventory count, health, stamina and armor, and the entity's <c>gui_parm</c> keys again. A host's player has no
+	/// stamina or armor that the mount knows of, so they're full and none.
+	/// </summary>
+	void GiveFocusState( Guid by )
+	{
+		var vitals = PlayerOf( by )?.Components.GetInDescendantsOrSelf<Component.IDamageable>();
+		int health = vitals is { MaxHealth: > 0 } ? (int)vitals.Health : 100;
+		OnHost( Doom3GuiEvent.State, 0, 0, false, "inv_count", "0", by );
+		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_health", health.ToString(), by );
+		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_stamina", "100%", by );
+		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_armor", "0%", by );
+		IEnumerable<KeyValuePair<string, string>> keys = Entity.IsValid() ? Entity.Keys : Parms;
+		foreach ( var (key, value) in keys.ToArray() )
+			if ( key.StartsWith( "gui_parm", StringComparison.OrdinalIgnoreCase ) )
+				OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, by );
+	}
+
+	/// <summary>Runs an event on this machine's GUI. Gives the commands its scripts gave, which only the host carries out.</summary>
+	string Apply( Doom3GuiEvent kind, float x, float y, bool on, string name, string value, Guid by )
+	{
+		if ( !EnsureGui() )
+			return "";
+		changed = true;
+		hearsLocalSounds = by == LocalConnection;
+		try
+		{
+			switch ( kind )
+			{
+				case Doom3GuiEvent.Cursor:
+					return Gui.MoveCursorTo( x, y );
+				case Doom3GuiEvent.Button:
+					return Gui.MouseButton( on );
+				case Doom3GuiEvent.Activate:
+					return Gui.Activate( on );
+				case Doom3GuiEvent.Trigger:
+					Gui.Trigger();
+					return "";
+				case Doom3GuiEvent.Named:
+					return Gui.NamedEvent( name );
+				case Doom3GuiEvent.State:
+					Gui.State.Set( name, value );
+					return "";
+			}
+			return "";
+		}
+		finally
+		{
+			hearsLocalSounds = false;
+		}
+	}
+
+	/// <summary>The player of a connection (the host's own for an empty one), as the activator of what the GUI does.</summary>
+	GameObject PlayerOf( Guid connection )
+	{
+		PlayerController first = null;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			first ??= player;
+			var owner = player.Network.Owner?.Id ?? Guid.Empty;
+			if ( owner == connection || connection == LocalConnection && !player.IsProxy )
+				return player.GameObject;
+		}
+		return first?.GameObject;
+	}
+
+	static readonly HashSet<string> reported = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Carries out the commands a GUI's scripts gave, as idEntity::HandleGuiCommands (gamex86.dll 0x10024910) does with the
+	/// player as the one doing it: commands are split by ';'.
+	/// </summary>
+	void RunCommands( string text, Guid by )
+	{
+		var player = PlayerOf( by );
+		var words = new List<string>();
+		foreach ( var command in Split( text ) )
+		{
+			words.Clear();
+			words.AddRange( command );
+			if ( words.Count == 0 )
+				continue;
+			var name = words[0];
+			switch ( name.ToLowerInvariant() )
+			{
+				// activate [entity]: the named entity is activated (no GUIs triggered), or the GUI's entity's targets are,
+				// which triggers their GUIs.
+				case "activate":
+					if ( words.Count > 1 )
+						Doom3ScriptSystem.Get( Scene )?.Find( words[1], GameObject )?.Activate( player );
+					else
+						Entity?.ActivateTargets( player );
+					break;
+				// runScript function: a thread on the function, with no self.
+				case "runscript":
+					if ( words.Count > 1 )
+						Doom3ScriptSystem.Get( Scene )?.RunScript( string.Concat( words.Skip( 1 ) ), $"{Key} gui runScript", GameObject );
+					break;
+				// play shader: from the GUI's entity, for everyone.
+				case "play":
+					if ( words.Count > 1 )
+						PlayEverywhere( Key, words[1] );
+					break;
+				// setkeyval entity key value.
+				case "setkeyval":
+					if ( words.Count > 3 && Doom3ScriptSystem.Get( Scene )?.Find( words[1], GameObject ) is { } target )
+						target.Keys[words[2]] = words[3];
+					break;
+				case "print":
+					Log.Info( $"Doom 3 gui {Key}: {string.Join( ' ', words.Skip( 1 ) )}" );
+					break;
+				case "close":
+					break;
+				// From idPlayer's HandleSingleGuiCommand (0x1007c96d): a health station gives up to 10 of what gui_parm1 holds,
+				// up to full health, and keeps the rest.
+				case "addhealth":
+					AddHealth( player );
+					break;
+				default:
+					if ( reported.Add( name ) )
+						Log.Info( $"Doom 3 gui {Key}: '{name}' isn't handled yet" );
+					break;
+			}
+		}
+	}
+
+	/// <summary>Commands as words: split by ';' and white space, with quoted words kept whole.</summary>
+	static IEnumerable<List<string>> Split( string text )
+	{
+		var words = new List<string>();
+		int i = 0;
+		while ( i < text.Length )
+		{
+			char c = text[i];
+			if ( c == ';' )
+			{
+				yield return words;
+				words = [];
+				i++;
+			}
+			else if ( char.IsWhiteSpace( c ) )
+			{
+				i++;
+			}
+			else if ( c == '"' )
+			{
+				int end = text.IndexOf( '"', i + 1 );
+				if ( end < 0 )
+					end = text.Length;
+				words.Add( text[(i + 1)..end] );
+				i = end + 1;
+			}
+			else
+			{
+				int start = i;
+				while ( i < text.Length && text[i] != ';' && !char.IsWhiteSpace( text[i] ) )
+					i++;
+				words.Add( text[start..i] );
+			}
+		}
+		yield return words;
+	}
+
+	void AddHealth( GameObject player )
+	{
+		if ( player?.Components.GetInDescendantsOrSelf<Component.IDamageable>() is not { } vitals || vitals.MaxHealth <= 0 || vitals.Health >= vitals.MaxHealth )
+			return;
+		var key = "gui_parm1";
+		int stored = Lexer.TryParse( Entity?.Key( key ) ?? Parms.GetValueOrDefault( key ) ?? "0", out float parsed ) ? (int)parsed : 0;
+		int given = Math.Min( 10, stored );
+		SetState( key, (stored - given).ToString() );
+		vitals.Health = MathF.Min( vitals.Health + given, vitals.MaxHealth );
+	}
+
+	[Rpc.Broadcast]
+	static void PlayEverywhere( string key, string shader )
+	{
+		if ( Application.IsDedicatedServer || Game.ActiveScene is not { } scene || Doom3GuiFocus.Get( scene )?.Find( key ) is not { } gui )
+			return;
+		if ( gui.GameMount?.FindSound( shader ) is { } sound )
+			gui.GameObject.PlaySound( sound );
+	}
+
+	// ---- Script events (on the host): the entity's GUIs answer the GUI natives.
+
+	/// <summary>
+	/// A state value set from the game, on the host, for everyone. From setGuiParm (0x1001cb40): keys that start with
+	/// <c>gui_</c> are also kept as the entity's keys, which are given to the GUI again each time a player focuses it.
+	/// </summary>
+	public void SetState( string key, string value )
+	{
+		if ( key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
+		{
+			if ( Entity.IsValid() )
+				Entity.Keys[key] = value;
+			Parms[key.ToLowerInvariant()] = value;
+		}
+		OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, Guid.Empty );
+	}
+
+	/// <summary>Its entity was triggered (idEntity::ActivateTargets 0x1001f100, sys.trigger 0x101419b0): onTrigger runs, for everyone.</summary>
+	public void Trigger()
+	{
+		if ( IsHostHere )
+			OnHost( Doom3GuiEvent.Trigger, 0, 0, false, "", "", Guid.Empty );
+	}
+
+	/// <summary>Answers a GUI event for an entity, from its GUIs. Gives whether it was one.</summary>
+	internal static bool EntityEvent( Doom3Entity entity, ref ScriptCall call )
+	{
+		var guis = entity.Guis;
+		switch ( call.Name )
+		{
+			// setGuiParm (0x1001cb40) and setGuiFloat (0x1001cbc0, "%f"): every GUI of the entity.
+			case "setGuiParm":
+			case "setGuiFloat":
+			{
+				var key = call.String( 0 );
+				var value = call.Name == "setGuiFloat" ? call.Float( 1 ).ToString( "F6", System.Globalization.CultureInfo.InvariantCulture ) : call.String( 1 );
+				foreach ( var gui in guis.ToArray() )
+					if ( gui.Slot is >= 1 and <= 3 )
+						gui.SetState( key, value );
+				return true;
+			}
+			// RoE's (d3xp gamex86.dll): numbered from 1.
+			case "getGuiParm":
+				call.Return( Numbered( guis, call.Float( 0 ) ) is { } read && read.EnsureGui() ? read.Gui.State.Get( call.String( 1 ) ) : "" );
+				return true;
+			case "getGuiParmFloat":
+				call.Return( Numbered( guis, call.Float( 0 ) ) is { } number && number.EnsureGui() && Lexer.TryParse( number.Gui.State.Get( call.String( 1 ) ), out float f ) ? f : 0f );
+				return true;
+			case "guiNamedEvent":
+				if ( Numbered( guis, call.Float( 0 ) ) is { } named )
+					named.OnHost( Doom3GuiEvent.Named, 0, 0, false, call.String( 1 ), "", Guid.Empty );
+				return true;
+		}
+		return false;
+	}
+
+	static Doom3Gui Numbered( List<Doom3Gui> guis, float number )
+	{
+		int slot = (int)number;
+		foreach ( var gui in guis )
+			if ( gui.Slot == slot )
+				return gui;
+		return null;
 	}
 }
