@@ -16,9 +16,17 @@ public sealed class Lexer
 	static readonly string[] Operators = ["==", "!=", "<=", ">=", "&&", "||"];
 
 	readonly List<Token> tokens;
+	readonly bool hasPaths;
 	int position;
 
-	public Lexer( string text ) => tokens = Split( text );
+	/// <param name="text">What to split up.</param>
+	/// <param name="hasPaths">Whether names can be paths, with <c>/</c> and <c>-</c> in them. GUIs' expressions
+	/// divide with <c>/</c> right after a name (<c>x/2</c>), so they're read without.</param>
+	public Lexer( string text, bool hasPaths = true )
+	{
+		this.hasPaths = hasPaths;
+		tokens = Split( text );
+	}
 
 	public bool AtEnd => position >= tokens.Count;
 
@@ -95,7 +103,7 @@ public sealed class Lexer
 	public static bool TryParse( string text, out float value ) =>
 		float.TryParse( text.EndsWith( 'f' ) ? text[..^1] : text, NumberStyles.Float, CultureInfo.InvariantCulture, out value ) && float.IsFinite( value );
 
-	static List<Token> Split( string text )
+	List<Token> Split( string text )
 	{
 		var tokens = new List<Token>();
 		int line = 1;
@@ -163,12 +171,16 @@ public sealed class Lexer
 	}
 
 	/// <summary>Whether a character is part of a name, which can be a path.</summary>
-	static bool IsName( string text, int start, int i )
+	bool IsName( string text, int start, int i )
 	{
 		char c = text[i];
 		if ( char.IsAsciiLetterOrDigit( c ) || c is '_' or '.' or '\\' || c >= 128 )
 			return true;
-		if ( c is ':' or '/' )
+		if ( c == ':' )
+			return i > start;
+		if ( !hasPaths )
+			return false;
+		if ( c == '/' )
 			return i > start;
 		// Only paths have hyphens.
 		return c == '-' && i > start && text.AsSpan( start, i - start ).IndexOfAny( '/', '\\' ) >= 0;

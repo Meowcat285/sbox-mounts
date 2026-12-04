@@ -29,6 +29,11 @@ public abstract class IdTech4Mount : BaseGameMount
 	internal GameFiles Files { get; private set; }
 	internal Decls Decls { get; private set; }
 
+	Gui.GuiResources guis;
+
+	/// <summary>The game's GUIs, their fonts and the materials of their backgrounds.</summary>
+	internal Gui.GuiResources Guis => Files is null ? null : guis ??= new Gui.GuiResources( this );
+
 	protected override void Initialize( InitializeContext context )
 	{
 		if ( !context.IsAppInstalled( AppId ) )
@@ -261,7 +266,7 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	/// <summary>The game's text for a name that stands in for it (<c>#str_</c>), or the text itself if it isn't one.</summary>
 	internal string Localize( string text ) =>
-		text?.StartsWith( '#' ) == true ? (strings ??= ReadStrings()).GetValueOrDefault( text, text ) : text;
+		text?.StartsWith( '#' ) == true && Files is not null ? (strings ??= ReadStrings()).GetValueOrDefault( text, text ) : text;
 
 	/// <summary>The game's text in English, by the names that stand in for it.</summary>
 	Dictionary<string, string> ReadStrings()
@@ -407,6 +412,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		Files?.Dispose();
 		Files = null;
 		Decls = null;
+		guis = null;
 		textures.Clear();
 		materials.Clear();
 		programs.Clear();
