@@ -71,13 +71,15 @@ public class GuiPanel : Panel
 		bool visible = Window.Visible[0] != 0;
 
 		// From 0x5419d0: the rect is relative to the parent's client rect. A negative width or height draws the
-		// window mirrored, as the game's pictures do.
+		// window mirrored over the same place, from the same corner: checked against dhewm3, where the game's many
+		// full-screen overlays written as "0, 0, -640, 480" cover the screen, and frames built of mirrored corners
+		// (uac_doorparm.gui's TopBox) close up.
 		var rect = Window.RectVar;
 		float x = rect[0] + origin.x, y = rect[1] + origin.y, w = rect[2], h = rect[3];
 		flipX = w < 0;
 		flipY = h < 0;
-		if ( flipX ) { x += w; w = -w; }
-		if ( flipY ) { y += h; h = -h; }
+		if ( flipX ) w = -w;
+		if ( flipY ) h = -h;
 
 		// A window that clips and is wholly clipped away by its parents is left out, with everything in it.
 		bool clips = Window.Get( "noclip" ) is not { } noclip || noclip[0] == 0;
@@ -121,9 +123,9 @@ public class GuiPanel : Panel
 		// From 0x5419d0: with a border, the client rect is moved in by its size.
 		var border = Window.Get( "bordersize" );
 		inset = border is not null && border[0] > 0 && Window.BorderColor[3] > 0 ? border[0] : 0;
-		// A mirrored window's children start from its corner as it's written (its right or bottom edge here), and
-		// aren't left out, which wouldn't be worth working out for so few.
-		var childOrigin = new Vector2( inset + (flipX ? w : 0), inset + (flipY ? h : 0) );
+		// A mirrored window's children start from its corner as it's written, which is where it's drawn too, and
+		// aren't left out, which wouldn't be worth working out for so few (not checked against the game).
+		var childOrigin = new Vector2( inset, inset );
 		var forChildren = flipX || flipY ? Everywhere : visibleRect;
 		PrepareText( w, h );
 		PrepareDrawing();
