@@ -80,6 +80,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
+		// The world starts the map's script.
+		if ( map.Entities.FirstOrDefault( x => x.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) ) is { } worldspawn )
+			AddInfo( worldspawn, world, "world" ).IsWorld = true;
 		AddReflections( world );
 		AddSky( world );
 		// The copy of what's drawn that heat haze bends
@@ -370,7 +373,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// A light with a model is one entity in the game.
 		if ( light is not null && go is not null )
 			light.SetParent( go, true );
-		Remember( go ?? light );
+
+		// Scripts and triggers find entities by name, so every named one is there, even with nothing to show.
+		var made = go ?? light;
+		if ( made is null && !string.IsNullOrEmpty( entity.Name ) )
+			made = Place( entity, false );
+		if ( made is not null )
+			AddInfo( entity, made, entity.Name );
+		Remember( made );
 
 		void Remember( GameObject made )
 		{
@@ -419,15 +429,20 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			default:
 				return go;
 		}
-		if ( behavior is null )
-			return go;
+		return go;
+	}
 
-		var info = go.AddComponent<Doom3Entity>();
-		info.EntityName = entity.Name;
+	/// <summary>An entity's name, keys and targets, for scripts and what activates it.</summary>
+	Doom3Entity AddInfo( MapEntity entity, GameObject go, string name )
+	{
+		var info = go.Components.Get<Doom3Entity>() ?? go.AddComponent<Doom3Entity>();
+		info.EntityName = name;
+		info.Mount = mount.Ident;
+		info.Keys = entity.Values.ToDictionary( x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase );
 		// The game's targets are the keys that start with "target".
 		info.Targets = entity.Values.Where( x => x.Key.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) && x.Key[6..].All( char.IsAsciiDigit ) )
 			.Select( x => x.Value ).Where( x => !string.IsNullOrWhiteSpace( x ) ).ToList();
-		return go;
+		return info;
 	}
 
 	static float Number( string text, float fallback ) => text is not null && Lexer.TryParse( text.Trim(), out float value ) ? value : fallback;
