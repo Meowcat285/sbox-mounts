@@ -13,7 +13,11 @@ public sealed record GuiValue( GuiExpression[] Parts, string Text )
 public abstract record GuiCommand
 {
 	/// <summary><c>set "Window::variable" "value"</c>; the value may be more than one word.</summary>
-	public sealed record Set( GuiRef Target, string Value ) : GuiCommand;
+	public sealed record Set( GuiRef Target, string Value ) : GuiCommand
+	{
+		/// <summary>The value's words as they're written, each of which may name a variable (<c>set "cmd" "changefloor" "gui::gui_parm1"</c>).</summary>
+		public string[] Parts { get; init; } = [];
+	}
 
 	/// <summary><c>transition "variable" "from" "to" "milliseconds" ["accel" "decel"]</c>.</summary>
 	public sealed record Transition( GuiRef Target, string From, string To, int Duration, float Accel, float Decel ) : GuiCommand;
@@ -23,7 +27,7 @@ public abstract record GuiCommand
 
 	public sealed record If( GuiExpression Condition, GuiCommand[] Then, GuiCommand[] Else ) : GuiCommand;
 
-	/// <summary>One that does nothing here yet (<c>runScript</c>, <c>localSound</c>, <c>resetCinematics</c> …).</summary>
+	/// <summary>Any other (<c>runScript</c>, <c>showCursor</c>, <c>localSound</c>, <c>resetCinematics</c> …).</summary>
 	public sealed record Other( string Name, string[] Arguments ) : GuiCommand;
 }
 
@@ -245,7 +249,7 @@ public sealed class GuiDecl
 		switch ( name )
 		{
 			case "set" when arguments.Count >= 1:
-				return new GuiCommand.Set( GuiRef.Parse( arguments[0] ), string.Join( ' ', arguments.Skip( 1 ) ) );
+				return new GuiCommand.Set( GuiRef.Parse( arguments[0] ), string.Join( ' ', arguments.Skip( 1 ) ) ) { Parts = arguments.Skip( 1 ).ToArray() };
 			case "transition" when arguments.Count >= 4:
 				return new GuiCommand.Transition( GuiRef.Parse( arguments[0] ), arguments[1], arguments[2], (int)Number( arguments[3] ),
 					arguments.Count > 4 ? Number( arguments[4] ) : 0, arguments.Count > 5 ? Number( arguments[5] ) : 0 );
