@@ -178,7 +178,164 @@ public sealed class GuiWindow : IGuiScope
 		NoTime.Set( "0", Gui, this );
 	}
 
-	/// <summary>Runs one of its events, if it has it (<c>onaction</c>, <c>onmouseenter</c> …). Nothing calls this yet but scripts' own.</summary>
+	/// <summary>Whether it's shown and takes events (<c>visible</c> and not <c>noevents</c>).</summary>
+	bool TakesEvents => Visible[0] != 0 && (Get( "noevents" )?[0] ?? 0) == 0;
+
+	/// <summary>
+	/// How far its children are moved in by its border, as <see cref="GuiPanel"/> draws them (from 0x5419d0, with a
+	/// border that's drawn).
+	/// </summary>
+	float Inset => Get( "bordersize" ) is { } border && border[0] > 0 && BorderColor[3] > 0 ? border[0] : 0;
+
+	bool? isSimple;
+
+	/// <summary>
+	/// Whether the game makes it a simple window, which is only drawn and never hears of the cursor or clicks
+	/// (idWindow::IsSimple, Doom3.exe 0x542ff0): it has no windows inside it, none of the eleven event scripts, no
+	/// <c>onTime</c>, and no expressions to work out. Two flags it also checks (0x180) aren't set by anything in a file.
+	/// Not checked: whether <c>onNamedEvent</c> counts (here a window with one isn't simple), and which values count as
+	/// expressions (here anything but a constant or one variable).
+	/// </summary>
+	internal bool IsSimple => isSimple ??= Children.Count == 0 && Decl.Events.Count == 0 && Decl.NamedEvents.Count == 0
+		&& Decl.Timeline.Count == 0 && !Decl.Properties.Any( x => x.Value.Parts.Any( p => p is not (GuiExpression.Constant or GuiExpression.Variable) ) );
+
+	/// <summary>Where its rect is on the GUI's 640 by 480: its own rect moved by its parents' client rects.</summary>
+	public Rect ScreenRect
+	{
+		get
+		{
+			float x = RectVar[0], y = RectVar[1];
+			for ( var parent = Parent; parent is not null; parent = parent.Parent )
+			{
+				float inset = parent.Inset;
+				x += parent.RectVar[0] + inset;
+				y += parent.RectVar[1] + inset;
+			}
+			return new Rect( x, y, RectVar[2], RectVar[3] );
+		}
+	}
+
+	/// <summary>
+	/// Whether a point of the GUI is on its rect, as idRectangle's Contains (0x5385c0): edges included, nothing for a
+	/// rect of no size, and nothing for a negative width or height (mirrored windows never take the cursor).
+	/// </summary>
+	public bool Contains( float x, float y )
+	{
+		var rect = ScreenRect;
+		if ( rect.Width == 0 && rect.Height == 0 )
+			return false;
+		return x >= rect.Left && rect.Left + rect.Width >= x && y >= rect.Top && rect.Top + rect.Height >= y;
+	}
+
+	/// <summary>The child that the cursor was last over (the game's overChild).</summary>
+	GuiWindow over;
+
+	/// <summary>
+	/// The cursor moved, from RouteMouseCoords (Doom3.exe 0x548060). The topmost child that's shown, takes events and has
+	/// the cursor gets the cursor's type; if it isn't the child the cursor was over, that one's <c>onMouseExit</c> runs and
+	/// this one's <c>onMouseEnter</c>, and that's all for this move (the windows inside it hear of the cursor on the next
+	/// move); if it is, the move goes on into it. With no such child, the one it was over has <c>onMouseExit</c>.
+	/// </summary>
+	internal void RouteMouse( float x, float y )
+	{
+		for ( int i = Children.Count - 1; i >= 0; i-- )
+		{
+			var child = Children[i];
+			if ( child.IsSimple || !child.TakesEvents || !child.Contains( x, y ) )
+				continue;
+			Gui.CursorType = (int)(child.Get( "cursor" )?[0] ?? 0);
+			if ( child != over )
+			{
+				over?.MouseExit();
+				over = child;
+				child.MouseEnter();
+				return;
+			}
+			child.RouteMouse( x, y );
+			return;
+		}
+		if ( over is not null )
+		{
+			over.MouseExit();
+			over = null;
+		}
+	}
+
+	/// <summary>From 0x5414d0 and 0x5414f0: the events run unless it's <c>noevents</c>.</summary>
+	void MouseEnter()
+	{
+		if ( (Get( "noevents" )?[0] ?? 0) == 0 )
+			RunEvent( "onmouseenter" );
+	}
+
+	void MouseExit()
+	{
+		if ( (Get( "noevents" )?[0] ?? 0) == 0 )
+			RunEvent( "onmouseexit" );
+	}
+
+	/// <summary>
+	/// The first mouse button went down or up, from window HandleEvent (0x54f520). The children that are shown, take events
+	/// and have the cursor hear of it first, topmost first, and the windows in them before them; the first of all those
+	/// windows with <c>onAction</c> (<c>onActionRelease</c> when it goes up) runs it, and no other does. Once a child's
+	/// scripts have given the game a command, nothing else hears of it.
+	/// </summary>
+	/// <param name="ran">Whether a window has run its script already in this event.</param>
+	internal void MouseButton( bool down, float x, float y, ref bool ran )
+	{
+		if ( !TakesEvents )
+			return;
+		for ( int i = Children.Count - 1; i >= 0; i-- )
+		{
+			var child = Children[i];
+			if ( child.IsSimple || !child.TakesEvents || !child.Contains( x, y ) )
+				continue;
+			int before = Gui.CommandLength;
+			child.MouseButton( down, x, y, ref ran );
+			if ( Gui.CommandLength != before )
+				return;
+		}
+		if ( !ran && Decl.Events.TryGetValue( down ? "onaction" : "onactionrelease", out var script ) )
+		{
+			ran = true;
+			Run( script );
+		}
+	}
+
+	/// <summary>Whether it or a window inside it has <c>onAction</c>, which is what makes a GUI interactive (0x543050).</summary>
+	internal bool HasAction => Decl.Events.ContainsKey( "onaction" ) || Children.Any( x => x.HasAction );
+
+	/// <summary>From 0x5443c0: <c>onActivate</c> or <c>onDeactivate</c> runs in it, then in the windows inside it.</summary>
+	internal void Activate( bool active )
+	{
+		RunEvent( active ? "onactivate" : "ondeactivate" );
+		foreach ( var child in Children )
+			child.Activate( active );
+	}
+
+	/// <summary>From 0x541510: <c>onTrigger</c> runs in it, then in the windows inside it.</summary>
+	internal void Trigger()
+	{
+		RunEvent( "ontrigger" );
+		foreach ( var child in Children )
+			child.Trigger();
+	}
+
+	/// <summary>
+	/// A word of a script's command as the game reads it: a variable's value when it names one (<c>gui::gui_parm5</c>,
+	/// <c>$name</c>), otherwise the word itself.
+	/// </summary>
+	string Resolve( string word )
+	{
+		if ( string.IsNullOrEmpty( word ) || !word.StartsWith( '$' ) && !word.StartsWith( "gui::", StringComparison.OrdinalIgnoreCase ) )
+			return word ?? "";
+		var name = GuiRef.Parse( word );
+		if ( name.IsState )
+			return Gui.State.Get( name.Name );
+		return Gui.Find( this, name )?.ReadText( Gui ) ?? word;
+	}
+
+	/// <summary>Runs one of its events, if it has it (<c>onaction</c>, <c>onmouseenter</c> …).</summary>
 	public bool RunEvent( string name )
 	{
 		if ( !Decl.Events.TryGetValue( name, out var script ) )
@@ -206,8 +363,20 @@ public sealed class GuiWindow : IGuiScope
 		{
 			switch ( command )
 			{
+				// From the set command (0x5338e0): setting cmd gives the game a command, made of the value's words.
+				case GuiCommand.Set set when !set.Target.IsState && set.Target.Name == "cmd":
+					Gui.AddCommand( string.Join( ' ', set.Parts.Select( Resolve ) ) );
+					break;
 				case GuiCommand.Set set:
 					Gui.Set( this, set.Target, set.Value );
+					break;
+				// From 0x533b70: runScript gives the game "runScript" and its argument's value.
+				case GuiCommand.Other { Name: "runscript" } run:
+					Gui.AddCommand( "runScript " + Resolve( run.Arguments.FirstOrDefault() ) );
+					break;
+				// From 0x5331f0: showCursor turns the desktop's nocursor flag off or on.
+				case GuiCommand.Other { Name: "showcursor" } show:
+					Gui.NoCursor = !(Lexer.TryParse( Resolve( show.Arguments.FirstOrDefault() ), out float on ) && (int)on != 0);
 					break;
 				case GuiCommand.Transition transition:
 					if ( Gui.Find( this, transition.Target, make: true ) is { } variable )

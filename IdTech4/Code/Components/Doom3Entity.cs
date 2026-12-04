@@ -42,6 +42,25 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	ScriptEntity script;
 
+	/// <summary>The entity's GUIs (its <c>gui</c>, <c>gui2</c>, <c>gui3</c> and those its materials name), as they're enabled.</summary>
+	public List<Doom3Gui> Guis { get; } = [];
+
+	internal void AddGui( Doom3Gui gui )
+	{
+		if ( !Guis.Contains( gui ) )
+			Guis.Add( gui );
+	}
+
+	internal void RemoveGui( Doom3Gui gui ) => Guis.Remove( gui );
+
+	/// <summary>Its GUIs' <c>onTrigger</c> runs, as the game's TriggerGuis (gamex86.dll 0x1001c9a0) does.</summary>
+	public void TriggerGuis()
+	{
+		foreach ( var gui in Guis.ToArray() )
+			if ( gui.IsValid() )
+				gui.Trigger();
+	}
+
 	/// <summary>What scripts see of this entity, made the first time they need it.</summary>
 	public ScriptEntity Script => script ??= new ScriptEntity( EntityName ?? GameObject.Name, this );
 
@@ -64,11 +83,14 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 	}
 
-	/// <summary>Activate everything that this targets.</summary>
+	/// <summary>
+	/// Activate everything that this targets. From idEntity::ActivateTargets (gamex86.dll 0x1001f100), each target's GUIs
+	/// are triggered too.
+	/// </summary>
 	public void ActivateTargets( GameObject activator )
 	{
 		foreach ( var target in Targets )
-			Activate( Scene, target, activator );
+			Activate( Scene, target, activator, triggerGuis: true );
 	}
 
 	/// <summary>What a trigger does when it goes off: activate its targets, then run its script.</summary>
@@ -95,13 +117,17 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			activatable.Activate( activator );
 	}
 
-	/// <summary>Activate every entity with a name.</summary>
-	public static void Activate( Scene scene, string name, GameObject activator )
+	/// <summary>Activate every entity with a name, and trigger their GUIs if asked.</summary>
+	public static void Activate( Scene scene, string name, GameObject activator, bool triggerGuis = false )
 	{
 		if ( scene is null || string.IsNullOrEmpty( name ) )
 			return;
 		foreach ( var entity in scene.GetAllComponents<Doom3Entity>().Where( x => string.Equals( x.EntityName, name, StringComparison.OrdinalIgnoreCase ) ).ToArray() )
+		{
 			entity.Activate( activator );
+			if ( triggerGuis )
+				entity.TriggerGuis();
+		}
 	}
 
 	/// <summary>The player that a collider belongs to, if any.</summary>
@@ -113,6 +139,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		foreach ( var handler in Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ) )
 			if ( handler.OnScriptEvent( ref call ) )
 				return true;
+		if ( Doom3Gui.EntityEvent( this, ref call ) )
+			return true;
 		return Doom3EntityEvents.TryCall( this, ref call );
 	}
 

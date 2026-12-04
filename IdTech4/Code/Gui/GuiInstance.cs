@@ -59,7 +59,7 @@ public sealed class GuiInstance
 	public GuiWindow Desktop { get; }
 	public float Time { get; private set; }
 
-	/// <summary>Commands that do nothing here yet (<c>runScript</c>, <c>localSound</c> …), for whoever wants them.</summary>
+	/// <summary>Script commands the GUI doesn't carry out itself (<c>localSound</c>, <c>resetCinematics</c> …), for whoever wants them.</summary>
 	public Action<GuiWindow, GuiCommand.Other> OnCommand { get; set; }
 
 	readonly Dictionary<string, GuiWindow> windows = new( StringComparer.OrdinalIgnoreCase );
@@ -72,6 +72,8 @@ public sealed class GuiInstance
 		foreach ( var window in Desktop.All )
 			windows.TryAdd( window.Name, window );
 		Desktop.Assign();
+		// From the window parser (0x5459f8): the desktop's nocursor sets the flag that showCursor changes.
+		NoCursor = (Desktop.Get( "nocursor" )?[0] ?? 0) != 0;
 	}
 
 	public IEnumerable<GuiWindow> Windows => Desktop.All;
@@ -138,6 +140,118 @@ public sealed class GuiInstance
 	public float ReadState( GuiRef name, int part )
 	{
 		return name.IsState ? State.Number( name.Name, part ) : 0;
+	}
+
+	// Interaction, from Doom3.exe's idUserInterfaceLocal (vtable 0x77cd7c) and window code (vtable 0x77d1f4).
+
+	/// <summary>Where the cursor is, in the GUI's 640 by 480.</summary>
+	public float CursorX { get; private set; }
+	public float CursorY { get; private set; }
+
+	/// <summary>Which cursor is drawn: 0 the arrow, 1 the hand (a window's <c>cursor</c>).</summary>
+	public int CursorType { get; internal set; }
+
+	/// <summary>Whether it's been activated (focused) and not deactivated since; the cursor is drawn only then.</summary>
+	public bool IsActive { get; private set; }
+
+	/// <summary>The desktop's <c>nocursor</c> flag, which <c>showCursor</c> scripts turn off and on.</summary>
+	public bool NoCursor { get; set; }
+
+	bool? hasAction;
+
+	/// <summary>
+	/// Whether a player can focus it, from StateChanged (0x53f260): a window in it has <c>onAction</c> and its state's
+	/// <c>noninteractive</c> (the entity's <c>gui_noninteractive</c>) isn't set.
+	/// </summary>
+	public bool IsInteractive => (hasAction ??= Desktop.HasAction) && State.Number( "noninteractive", 0 ) == 0;
+
+	/// <summary>
+	/// Whether the cursor is drawn, from the desktop's Redraw (0x550266): while it's active, unless <c>nocursor</c> or
+	/// the desktop's <c>hidecursor</c> is set.
+	/// </summary>
+	public bool ShowsCursor => IsActive && !NoCursor && (Desktop.Get( "hidecursor" )?[0] ?? 0) == 0;
+
+	readonly System.Text.StringBuilder commands = new();
+
+	internal int CommandLength => commands.Length;
+
+	/// <summary>A command for the game, from a script's <c>set "cmd"</c> or <c>runScript</c>; they're joined with ';' as the game joins them.</summary>
+	internal void AddCommand( string command )
+	{
+		if ( string.IsNullOrWhiteSpace( command ) )
+			return;
+		if ( commands.Length > 0 )
+			commands.Append( " ; " );
+		commands.Append( command );
+	}
+
+	/// <summary>The commands the scripts gave since the last time, for the game to carry out.</summary>
+	string TakeCommands()
+	{
+		var taken = commands.ToString();
+		commands.Clear();
+		return taken;
+	}
+
+	/// <summary>
+	/// The mouse moved by this much, from HandleEvent (0x53ea60): the cursor moves, kept from going below 0, and windows
+	/// under it hear of it. A move of -2000 on either axis, which the game sends to put the cursor in the corner before
+	/// moving it to where the player looks, only moves it. Gives the commands the windows' scripts gave.
+	/// </summary>
+	public string MoveMouse( float dx, float dy )
+	{
+		CursorX = MathF.Max( CursorX + dx, 0 );
+		CursorY = MathF.Max( CursorY + dy, 0 );
+		// From 0x54f5a4: each event starts with the arrow.
+		CursorType = 0;
+		if ( dx != -2000 && dy != -2000 && Desktop.Visible[0] != 0 && (Desktop.Get( "noevents" )?[0] ?? 0) == 0 )
+			Desktop.RouteMouse( CursorX, CursorY );
+		return TakeCommands();
+	}
+
+	/// <summary>Puts the cursor at a point, as the game does each frame it's looked at: into the corner, then there.</summary>
+	public string MoveCursorTo( float x, float y )
+	{
+		var first = MoveMouse( -2000, -2000 );
+		var second = MoveMouse( x, y );
+		return first.Length == 0 ? second : second.Length == 0 ? first : first + " ; " + second;
+	}
+
+	/// <summary>The first mouse button went down or up at the cursor. Gives the commands the windows' scripts gave.</summary>
+	public string MouseButton( bool down )
+	{
+		CursorType = 0;
+		bool ran = false;
+		Desktop.MouseButton( down, CursorX, CursorY, ref ran );
+		return TakeCommands();
+	}
+
+	/// <summary>
+	/// It gained or lost focus, from Activate (0x53f2d0): <c>onActivate</c> or <c>onDeactivate</c> runs in every window.
+	/// Gives the commands their scripts gave.
+	/// </summary>
+	public string Activate( bool active )
+	{
+		IsActive = active;
+		Desktop.Activate( active );
+		return TakeCommands();
+	}
+
+	/// <summary>
+	/// Its entity was triggered, from Trigger (0x53eba0): <c>onTrigger</c> runs in every window. The game doesn't carry out
+	/// commands given then, so they're dropped.
+	/// </summary>
+	public void Trigger()
+	{
+		Desktop.Trigger();
+		TakeCommands();
+	}
+
+	/// <summary>A named event (<c>onNamedEvent</c>) for every window that has it. Gives the commands their scripts gave.</summary>
+	public string NamedEvent( string name )
+	{
+		Desktop.RunNamedEvent( name );
+		return TakeCommands();
 	}
 
 	/// <summary>A script's <c>set</c>: of the GUI's state for <c>gui::</c>, otherwise of a window's variable.</summary>

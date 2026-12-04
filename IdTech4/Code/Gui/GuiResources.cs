@@ -23,8 +23,17 @@ public sealed record GuiMaterial( string Name, GuiLayer[] Layers )
 /// What a game's GUIs are made of, read once and shared by all that are shown: the files, their fonts and the
 /// materials of their backgrounds.
 /// </summary>
-public sealed class GuiResources( IdTech4Mount mount )
+public sealed class GuiResources
 {
+	// An ordinary constructor: a primary constructor's captured parameter came back null after a hotload, which made
+	// every GUI throw each frame.
+	readonly IdTech4Mount mount;
+
+	public GuiResources( IdTech4Mount mount )
+	{
+		this.mount = mount;
+	}
+
 	readonly Dictionary<string, GuiDecl> decls = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, GuiFont> fonts = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, GuiMaterial> materials = new( StringComparer.OrdinalIgnoreCase );
