@@ -11,7 +11,8 @@
   "PackageReferences": [],
   "EditorReferences": null,
   "Mounts": [
-    "doom3"
+    "doom3",
+    "d3xp"
   ],
   "IsStandaloneOnly": false,
   "AI": {
