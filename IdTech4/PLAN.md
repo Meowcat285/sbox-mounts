@@ -463,7 +463,7 @@ Every new skill records **timelines**: one JSON record per game tic (60 Hz) or p
 ## Open questions
 
 - Which other entities need to work outside the maps (Phase 6 list).
-- Whether RoE is a second mount (`d3xp`) or the same mount serving both games.
+- ~~Whether RoE is a second mount (`d3xp`) or the same mount serving both games.~~ Decided (user, 2026-12-05): a second mount, ident `d3xp`, loading `base` then `d3xp`, as the GoldSrc and Source mounts do per game. It's its own package of "Finishing Phase 1", after 4b and before package 5's sweep, which needs it for RoE's maps.
 - How RoE's dll assembles its scripts (see "Resurrection of Evil").
 - Whether Doom 3's player script (`player_base` / `player` objects) should run at all in Sandbox. Probably only the pieces weapons need, such as `GetFireAnim`.
 - An upstream branch: probably a frozen branch as with Skyrim.
