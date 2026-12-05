@@ -37,19 +37,83 @@ public sealed partial class ScriptRuntime
 		SetEntityNative( "wait", static ( ref ScriptCall c ) => c.Thread.WaitFor( c.Float( 0 ) ) );
 		SetEntityNative( "waitFrame", static ( ref ScriptCall c ) => c.Thread.WaitFrame() );
 		SetEntityNative( "getName", static ( ref ScriptCall c ) => c.Return( c.Target.Name ) );
+		// idEntity's hasFunction (base gamex86.dll 0x1001ce70): whether its script object has a method of that name.
 		SetEntityNative( "hasFunction", static ( ref ScriptCall c ) => c.Return( c.Target.ObjectType?.FindMethod( c.String( 0 ) ) is not null ) );
+		// callFunction (0x1001cea0): the method of its script object, run in the calling thread; one it hasn't got is a fatal
+		// error in the game ("Unknown function '%s' in '%s'"), which here ends the thread. Only methods: the game looks the
+		// name up in the object alone.
 		SetEntityNative( "callFunction", static ( ref ScriptCall c ) =>
 		{
 			if ( c.Target.ObjectType?.FindMethod( c.String( 0 ) ) is { } method )
 				c.CallInThread( method, c.Target );
-			else if ( c.Runtime.Program.FindFunction( c.String( 0 ) ) is { Parameters.Length: 0 } function )
-				c.CallInThread( function, null );
+			else
+				c.Runtime.Fail( c.Thread, $"Unknown function '{c.String( 0 )}' in '{c.Target.ObjectType?.Name ?? ""}'" );
 		} );
 
 		// Printing.
-		SetSystemNative( "print", static ( ref ScriptCall c ) => c.Runtime.Host.Print( c.Thread, c.String( 0 ), false ) );
-		SetSystemNative( "println", static ( ref ScriptCall c ) => c.Runtime.Host.Print( c.Thread, c.String( 0 ), true ) );
-		SetSystemNative( "say", static ( ref ScriptCall c ) => c.Runtime.Host.Print( c.Thread, c.String( 0 ), true ) );
+		SetSystemNative( "print", static ( ref ScriptCall c ) => c.Runtime.Print( c.Thread, c.String( 0 ), false ) );
+		SetSystemNative( "println", static ( ref ScriptCall c ) => c.Runtime.Print( c.Thread, c.String( 0 ), true ) );
+		SetSystemNative( "say", static ( ref ScriptCall c ) => c.Runtime.Print( c.Thread, c.String( 0 ), true ) );
+
+		// Signals (idThread's event table, base gamex86.dll 0x101e8a48). onSignal (0x10141240): a null entity, a signal
+		// outside 0 to 9 and a function that doesn't exist are script errors, in that order (the last checked with a probe:
+		// "Function 'x' not found"); the calling thread is the one that will run the function (see Signal).
+		SetSystemNative( "onSignal", static ( ref ScriptCall c ) =>
+		{
+			int signal = (int)c.Float( 0 );
+			var entity = c.Entity( 1 );
+			if ( entity is null )
+			{
+				c.Runtime.Fail( c.Thread, "Entity not found" );
+				return;
+			}
+			if ( signal is < 0 or >= ScriptEntity.SignalCount )
+			{
+				c.Runtime.Fail( c.Thread, "Signal out of range" );
+				return;
+			}
+			if ( c.Runtime.Program.FindFunction( c.String( 2 ) ) is not { } function )
+			{
+				c.Runtime.Fail( c.Thread, $"Function '{c.String( 2 )}' not found" );
+				return;
+			}
+			if ( !entity.SetSignal( signal, c.Thread.Number, function ) )
+				c.Runtime.Fail( c.Thread, "Exceeded maximum number of signals per object" );
+		} );
+		// 0x101412b0: the same checks for the entity and the signal.
+		SetSystemNative( "clearSignalThread", static ( ref ScriptCall c ) =>
+		{
+			int signal = (int)c.Float( 0 );
+			var entity = c.Entity( 1 );
+			if ( entity is null )
+			{
+				c.Runtime.Fail( c.Thread, "Entity not found" );
+				return;
+			}
+			if ( signal is < 0 or >= ScriptEntity.SignalCount )
+			{
+				c.Runtime.Fail( c.Thread, "Signal out of range" );
+				return;
+			}
+			entity.ClearSignalThread( signal, c.Thread.Number );
+		} );
+
+		// The keys for the calling thread's next spawn (see ScriptThread.SpawnArgs): setSpawnArg (0x10141210) is idDict::Set;
+		// SpawnString / SpawnFloat / SpawnVector (0x10141aa0, 0x10141ae0, 0x10141b30) read them back, with a default.
+		SetSystemNative( "setSpawnArg", static ( ref ScriptCall c ) => c.Thread.SpawnArgs[c.String( 0 )] = c.String( 1 ) );
+		SetSystemNative( "SpawnString", static ( ref ScriptCall c ) => c.Return( c.Thread.SpawnArgs.GetValueOrDefault( c.String( 0 ) ) ?? c.String( 1 ) ) );
+		SetSystemNative( "SpawnFloat", static ( ref ScriptCall c ) =>
+			c.Return( c.Thread.SpawnArgs.TryGetValue( c.String( 0 ), out var text ) ? LeadingFloat( text ) : c.Float( 1 ) ) );
+		SetSystemNative( "SpawnVector", static ( ref ScriptCall c ) =>
+		{
+			if ( !c.Thread.SpawnArgs.TryGetValue( c.String( 0 ), out var text ) )
+			{
+				c.Return( c.Vector( 1 ) );
+				return;
+			}
+			var parts = text.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
+			c.Return( new Vector3( parts.Length > 0 ? LeadingFloat( parts[0] ) : 0, parts.Length > 1 ? LeadingFloat( parts[1] ) : 0, parts.Length > 2 ? LeadingFloat( parts[2] ) : 0 ) );
+		} );
 		SetSystemNative( "warning", static ( ref ScriptCall c ) => c.Runtime.Warn( c.Thread, c.String( 0 ) ) );
 		SetSystemNative( "error", static ( ref ScriptCall c ) =>
 		{
@@ -120,6 +184,25 @@ public sealed partial class ScriptRuntime
 			float.TryParse( c.String( 0 ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value );
 			c.Return( value );
 		} );
+	}
+
+	/// <summary>A script's print, to the host and to a tracer.</summary>
+	void Print( ScriptThread thread, string text, bool newline )
+	{
+		Host.Print( thread, text, newline );
+		Tracer?.Printed( thread, text, newline );
+	}
+
+	/// <summary>atof of a key's value: its leading number, 0 if there's none.</summary>
+	static float LeadingFloat( string text )
+	{
+		text = text?.Trim() ?? "";
+		int end = 0;
+		while ( end < text.Length && (char.IsAsciiDigit( text[end] ) || text[end] is '.' or '-' or '+' or 'e' or 'E') )
+			end++;
+		while ( end > 0 && !float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _ ) )
+			end--;
+		return end > 0 && float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : 0;
 	}
 
 	/// <summary>The directions that angles face. Assumed to be the usual Quake convention; not checked in the game.</summary>

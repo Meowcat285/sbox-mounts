@@ -24,6 +24,7 @@ public interface IScriptTracer
 	void ThreadStarted( ScriptThread thread, ScriptFunction function, ScriptThread by ) { }
 	void ThreadEnded( ScriptThread thread, bool killed ) { }
 	void EventCalled( ScriptThread thread, ScriptEntity target, ScriptEvent e, ReadOnlySpan<ScriptValue> arguments, ScriptValue result, bool handled ) { }
+	void Printed( ScriptThread thread, string text, bool newline ) { }
 }
 
 /// <summary>
@@ -116,8 +117,29 @@ public sealed partial class ScriptRuntime
 	{
 		var thread = Create( function, self, arguments, name, null );
 		thread.Owner = owner;
+		Schedule( thread, TimeMs );
 		threads.Add( thread );
 		return thread;
+	}
+
+	/// <summary>
+	/// Game time in whole milliseconds of the frame being run, rounded down, as dhewm3's (its <c>sys.getTime</c> gave 0.016,
+	/// 0.033, 0.050, 0.066 in the first probes; the original game adds 16 a frame).
+	/// </summary>
+	public int TimeMs => (int)Math.Floor( Time * 1000 + 1e-4 );
+
+	long scheduled;
+
+	/// <summary>
+	/// Have a thread run when the game time reaches a millisecond, after those that were already due by then: the game runs a
+	/// thread by posting its execute event (idThread::Execute posts EV_Thread_Execute for when its wait ends, base gamex86.dll
+	/// 0x101417cb; DelayedStart 0x10140e90 posts one for now), and runs the events due in a frame earliest first, those due
+	/// together in the order they were posted (checked with the thread order probe in dhewm3).
+	/// </summary>
+	internal void Schedule( ScriptThread thread, int dueMs )
+	{
+		thread.dueMs = dueMs;
+		thread.order = scheduled++;
 	}
 
 	/// <summary>End every thread that belongs to an owner (see <see cref="ScriptThread.Owner"/>), as when its map goes.</summary>
@@ -142,10 +164,113 @@ public sealed partial class ScriptRuntime
 	}
 
 	/// <summary>Start a thread on an entity's method, such as its constructor <c>init</c>, if its object has one.</summary>
-	public ScriptThread StartMethod( ScriptEntity entity, string method, string name = null )
+	public ScriptThread StartMethod( ScriptEntity entity, string method, string name = null, object owner = null )
 	{
 		var function = entity?.ObjectType?.FindMethod( method );
-		return function is null ? null : Start( function, entity, default, name ?? entity.Name );
+		return function is null ? null : Start( function, entity, default, name ?? entity.Name, owner );
+	}
+
+	/// <summary>
+	/// Make an entity an instance of a script object and start its constructor, as idEntity::ConstructScriptObject (base
+	/// gamex86.dll 0x1001ed40) does at the end of the entity's spawn: every field at nothing, then a new thread named after
+	/// the entity on the object's <c>init</c>, started for later in the frame (DelayedStart, 0x10140e90). The spawn probe
+	/// showed it running in the frame the entity was spawned, once the spawning thread had waited.
+	/// </summary>
+	public ScriptThread Construct( ScriptEntity entity, ScriptObjectType type, object owner = null )
+	{
+		if ( entity is null || type is null )
+			return null;
+		entity.SetObject( type );
+		return StartMethod( entity, "init", entity.Name, owner );
+	}
+
+	/// <summary>
+	/// Run an entity's destructor as it's removed (idEntity::DeconstructScriptObject, base gamex86.dll 0x1001edf0): a new
+	/// thread named after the entity runs the object's <c>destroy</c> straight away and is deleted after that one run, so a
+	/// destructor that waits never carries on (the probe's never did). Then the object is freed (0x1013cd10), so its fields
+	/// read 0 to threads still running its methods, which aren't ended (the probe's loop went on with 0).
+	/// </summary>
+	public void Destruct( ScriptEntity entity, object owner = null )
+	{
+		if ( entity?.ObjectType?.FindMethod( "destroy" ) is { } destroy )
+		{
+			var thread = Create( destroy, entity, default, entity.Name, null );
+			thread.Owner = owner;
+			Execute( thread );
+			if ( !thread.IsDone )
+				Kill( thread );
+		}
+		entity?.SetObject( null );
+	}
+
+	/// <summary>
+	/// Raise a signal on an entity (idEntity::Signal, base gamex86.dll 0x1001ef40). Each thread that asked for it with
+	/// <c>sys.onSignal</c> and still exists stops what it was doing, waits included, and runs the function it named, with the
+	/// entity as <c>self</c>, at once (idThread::CallFunction 0x10141800 with its stack cleared, then Execute); its name stays
+	/// its own. The list is emptied first, so each asking is answered once. A thread that has ended is skipped. Checked with
+	/// the spawn probe in dhewm3: the handler printed before the trigger returned, in the waiting thread, and the thread
+	/// never woke from its wait.
+	/// </summary>
+	public void Signal( ScriptEntity entity, int signal )
+	{
+		if ( entity is null || signal is < 0 or >= ScriptEntity.SignalCount || entity.TakeSignal( signal ) is not { } waiting )
+			return;
+		foreach ( var (number, function) in waiting )
+			if ( FindThread( number ) is { IsDone: false } thread )
+				Redirect( thread, function, entity );
+	}
+
+	/// <summary>
+	/// Have a thread run a function instead of what it's running, now. A thread that's running (it raised the signal itself,
+	/// or started the one that did) switches when the event it's in returns: the probe's main, triggering what it had asked
+	/// to hear of, ran the handler and never got back to its own code.
+	/// </summary>
+	void Redirect( ScriptThread thread, ScriptFunction function, ScriptEntity self )
+	{
+		if ( thread.executing )
+		{
+			thread.redirectFunction = function;
+			thread.redirectSelf = self;
+			return;
+		}
+		Restart( thread, function, self );
+		Execute( thread );
+	}
+
+	/// <summary>Empty a thread's calls and waits and enter a function with its parameters at their defaults.</summary>
+	void Restart( ScriptThread thread, ScriptFunction function, ScriptEntity self )
+	{
+		thread.depth = 0;
+		thread.sp = 0;
+		thread.Wait = ScriptWait.None;
+		thread.WaitEntity = null;
+		thread.Reserve( function.Locals.Count + 8 );
+		for ( int i = 0; i < function.Parameters.Length; i++ )
+			thread.stack[i] = ScriptValue.Default( function.Parameters[i] );
+		thread.sp = function.Parameters.Length;
+		Enter( thread, function, self, 0 );
+	}
+
+	/// <summary>
+	/// Do something later in this frame, after the threads that are already due, as the game's events posted for now
+	/// (an entity's <c>remove</c>, idClass::Event_Remove 0x100dd400, posts its deletion for 0 ms). Outside a frame it's done
+	/// in the next. The probe's removed entity was still there for the rest of the removing thread's run and gone once
+	/// the threads already due had run.
+	/// </summary>
+	public void RunLater( Action action, object owner = null )
+	{
+		if ( action is null )
+			return;
+		var entry = new ScriptThread { Name = "(posted)", Runtime = this, Owner = owner, posted = action };
+		Schedule( entry, TimeMs );
+		threads.Add( entry );
+	}
+
+	/// <summary>A script error in a native: the game's idThread::Error (0x10140f50) stops the thread, which the mount kills.</summary>
+	public void Fail( ScriptThread thread, string message )
+	{
+		Warn( thread, message );
+		Kill( thread );
 	}
 
 	/// <summary>
@@ -189,6 +314,11 @@ public sealed partial class ScriptRuntime
 	{
 		if ( thread is null || thread.IsDone )
 			return;
+		if ( thread.IsPosted )
+		{
+			thread.IsDone = true;
+			return;
+		}
 		End( thread, killed: true );
 	}
 
@@ -198,6 +328,15 @@ public sealed partial class ScriptRuntime
 		thread.depth = 0;
 		threadsByNumber.Remove( thread.Number );
 		Tracer?.ThreadEnded( thread, killed );
+		// Those waiting for it are posted to run now (in the probe they ran in the same frame, after what was already due).
+		foreach ( var waiting in threads )
+		{
+			if ( waiting is { IsDone: false, Wait: ScriptWait.Thread } && waiting.WaitThread == thread.Number )
+			{
+				waiting.Wait = ScriptWait.None;
+				Schedule( waiting, TimeMs );
+			}
+		}
 	}
 
 	/// <summary>End every thread whose method is on an entity, as when it's removed.</summary>
@@ -218,41 +357,74 @@ public sealed partial class ScriptRuntime
 		}
 	}
 
-	/// <summary>Run one game frame: every thread that's done waiting, once.</summary>
+	/// <summary>
+	/// Run one game frame: every thread whose time has come, once, earliest due first and those due together in the order
+	/// they were scheduled (see <see cref="Schedule"/>), including those that what runs starts or wakes for now.
+	/// </summary>
 	public void RunFrame( double time )
 	{
 		Time = time;
 		Frame++;
-		for ( int i = 0; i < threads.Count; i++ )
+		int now = TimeMs;
+		while ( true )
 		{
-			var thread = threads[i];
-			if ( thread is null )
-				continue;
-			if ( thread.IsDone )
+			ScriptThread next = null;
+			for ( int i = 0; i < threads.Count; i++ )
 			{
-				threads[i] = null;
+				var thread = threads[i];
+				if ( thread is null || thread.IsDone || thread.lastRunFrame == Frame && thread.posted is null || !IsReady( thread, now ) )
+					continue;
+				if ( next is null || thread.dueMs < next.dueMs || thread.dueMs == next.dueMs && thread.order < next.order )
+					next = thread;
+			}
+			if ( next is null )
+				break;
+			if ( next.posted is { } action )
+			{
+				next.IsDone = true;
+				try
+				{
+					action();
+				}
+				catch ( Exception ex )
+				{
+					Warn( null, $"a posted event failed: {ex.Message}" );
+				}
 				continue;
 			}
-			if ( thread.lastRunFrame == Frame || !IsReady( thread ) )
-				continue;
-
-			threads[i] = null;
-			Execute( thread );
-			if ( !thread.IsDone )
-				threads.Add( thread );
+			Execute( next );
 		}
 		threads.RemoveAll( x => x is null || x.IsDone );
 	}
 
-	bool IsReady( ScriptThread thread ) => thread.Wait switch
+	/// <summary>
+	/// Whether a thread's time has come. One waiting for an entity (a mover) or a thread is scheduled for now once that's
+	/// over, as the game posts its execute event then.
+	/// </summary>
+	bool IsReady( ScriptThread thread, int now )
 	{
-		ScriptWait.None => true,
-		ScriptWait.Time => Time >= thread.WakeTime - 1e-6,
-		ScriptWait.Frame => Frame > thread.WakeFrame,
-		ScriptWait.Entity => thread.WaitEntity is null || thread.WaitEntity.IsRemoved || thread.WaitEntity.Handler?.IsBusy != true,
-		ScriptWait.Thread => !threadsByNumber.ContainsKey( thread.WaitThread ),
-		_ => false,
-	};
+		switch ( thread.Wait )
+		{
+			case ScriptWait.None:
+			case ScriptWait.Time:
+			case ScriptWait.Frame:
+				return thread.dueMs <= now;
+			case ScriptWait.Entity:
+				if ( thread.WaitEntity is not null && !thread.WaitEntity.IsRemoved && thread.WaitEntity.Handler?.IsBusy == true )
+					return false;
+				thread.Wait = ScriptWait.None;
+				Schedule( thread, now );
+				return true;
+			case ScriptWait.Thread:
+				if ( threadsByNumber.ContainsKey( thread.WaitThread ) )
+					return false;
+				thread.Wait = ScriptWait.None;
+				Schedule( thread, now );
+				return true;
+			default:
+				return false;
+		}
+	}
 
 	internal void Warn( ScriptThread thread, string message ) => Host.Warning( thread, message );
 }

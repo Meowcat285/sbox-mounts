@@ -470,6 +470,21 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	}
 
 	/// <summary>
+	/// An entity made at run time is gone for good: its name is dropped, as comm1 makes pipes under new names for as long as
+	/// it runs. (Map entities' names are kept, as their targets were resolved against them.)
+	/// </summary>
+	internal void Forget( Doom3Entity entity )
+	{
+		if ( string.IsNullOrEmpty( entity.EntityName ) || !entities.TryGetValue( entity.EntityName, out var list ) )
+			return;
+		list.Remove( entity );
+		if ( list.Count > 0 )
+			return;
+		entities.Remove( entity.EntityName );
+		spawned.Remove( entity.EntityName );
+	}
+
+	/// <summary>
 	/// An entity by name. With several maps in a scene, the one in the same map as the asking entity comes first;
 	/// otherwise the first that was registered.
 	/// </summary>
@@ -487,7 +502,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		return list.FirstOrDefault( x => x.IsValid() );
 	}
 
-	/// <summary>Start the map's script: the functions that its worldspawn's <c>call</c> keys name (gamex86.dll 0x100a781c).</summary>
+	/// <summary>
+	/// Start the map's script: the functions that its worldspawn's <c>call</c> keys name (gamex86.dll 0x100a781c), then the
+	/// constructors of its entities' script objects in the map's order. The game spawns the worldspawn first, which posts
+	/// those threads (idWorldspawn::Spawn, 0x100a7816), then each entity in turn, whose spawn posts its constructor
+	/// (DelayedStart, 0x10140e90, all for the same first frame); the posted threads are taken to run in the order they were
+	/// posted. No base map has a script object on an entity that makes it at spawn (they're all monsters and characters).
+	/// </summary>
 	internal void StartMap( Doom3Entity world )
 	{
 		if ( !Runs || RuntimeFor( world ) is null )
@@ -495,6 +516,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		foreach ( var (key, value) in world.Keys.OrderBy( x => x.Key, StringComparer.Ordinal ) )
 			if ( key.StartsWith( "call", StringComparison.OrdinalIgnoreCase ) && key[4..].All( char.IsAsciiDigit ) && !string.IsNullOrWhiteSpace( value ) )
 				Call( world, value, key );
+		foreach ( var entity in Scene.GetAllComponents<Doom3Entity>().Where( x => x != world && x.Number >= 0 && !x.IsSpawned && WorldOf( x.GameObject ) == world ).OrderBy( x => x.Number ).ToArray() )
+			entity.ConstructScriptObject();
 	}
 
 	/// <summary>
@@ -596,6 +619,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			return;
 		foreach ( var runtime in system.runtimes.Values )
 			foreach ( var thread in runtime.Threads )
-				Log.Info( $"{thread.Number,5} {thread.Name} ({thread.Function?.Name}:{thread.Line}) {thread.Wait}" );
+				if ( thread is { IsPosted: false, IsDone: false } )
+					Log.Info( $"{thread.Number,5} {thread.Name} ({thread.Function?.Name}:{thread.Line}) {thread.Wait}" );
 	}
 }

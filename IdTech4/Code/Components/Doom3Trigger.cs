@@ -144,7 +144,11 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		if ( !Touchable || !Doom3EntitySync.IsAuthority || touching.Count == 0 )
 			return;
 		foreach ( var player in touching.ToArray() )
+		{
+			// idEntity::TouchTriggers raises SIG_TOUCH on each trigger it's in (0x1001f323), before the touch is handled.
+			Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
 			Touch( player.GameObject, true );
+		}
 	}
 
 	/// <summary>Something touched it: a player, or (<paramref name="isPlayer"/> false) anything else.</summary>

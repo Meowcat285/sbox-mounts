@@ -2,11 +2,11 @@ namespace IdTech4.Scripting;
 
 public enum ScriptWait : byte
 {
-	/// <summary>Runs on the next frame it's reached.</summary>
+	/// <summary>Runs once the game time reaches <see cref="ScriptThread.DueMs"/>.</summary>
 	None,
-	/// <summary>Until <see cref="ScriptThread.WakeTime"/>.</summary>
+	/// <summary>Until <see cref="ScriptThread.DueMs"/>.</summary>
 	Time,
-	/// <summary>Until the next frame.</summary>
+	/// <summary>Until <see cref="ScriptThread.DueMs"/>, 16 ms on.</summary>
 	Frame,
 	/// <summary>Until <see cref="ScriptThread.WaitEntity"/> isn't busy.</summary>
 	Entity,
@@ -44,8 +44,14 @@ public sealed class ScriptThread
 	public ScriptRuntime Runtime { get; internal set; }
 
 	public ScriptWait Wait { get; internal set; }
-	public double WakeTime { get; internal set; }
-	public long WakeFrame { get; internal set; }
+
+	/// <summary>The game time in milliseconds it's due to run at (see <see cref="ScriptRuntime.Schedule"/>).</summary>
+	public int DueMs => dueMs;
+	internal int dueMs;
+
+	/// <summary>When it was scheduled, which those due at the same time run in.</summary>
+	internal long order;
+
 	public ScriptEntity WaitEntity { get; internal set; }
 	public int WaitThread { get; internal set; }
 
@@ -54,11 +60,32 @@ public sealed class ScriptThread
 	/// <summary>What started it, for traces.</summary>
 	public string Cause { get; set; }
 
+	/// <summary>
+	/// The keys that <c>sys.setSpawnArg</c> and <c>sys.copySpawnArgs</c> gathered for the next <c>sys.spawn</c> this thread
+	/// makes. Each thread has its own (idThread's spawnArgs at +0x1B40 in base gamex86.dll; the spawn probe showed one
+	/// thread's keys aren't seen by another's spawn), they ignore case as the game's dictionaries do, and the spawn clears
+	/// them (0x101411db).
+	/// </summary>
+	public Dictionary<string, string> SpawnArgs => spawnArgs ??= new( StringComparer.OrdinalIgnoreCase );
+	Dictionary<string, string> spawnArgs;
+
+	/// <summary>Whether it's something the runtime does later in the frame (<see cref="ScriptRuntime.RunLater"/>) rather than a thread.</summary>
+	public bool IsPosted => posted is not null;
+
 	internal ScriptValue[] stack = new ScriptValue[64];
 	internal int sp;
 	internal Frame[] frames = new Frame[8];
 	internal int depth;
 	internal long lastRunFrame = -1;
+
+	/// <summary>Whether it's running now, in this call or one that it made (a thread it started, an event).</summary>
+	internal bool executing;
+
+	/// <summary>A signal's function that it has to run instead of what it's running, once the event in progress returns.</summary>
+	internal ScriptFunction redirectFunction;
+	internal ScriptEntity redirectSelf;
+
+	internal Action posted;
 
 	/// <summary>The function it's in now.</summary>
 	public ScriptFunction Function => depth > 0 ? frames[depth - 1].Function : null;
@@ -78,7 +105,10 @@ public sealed class ScriptThread
 		}
 	}
 
-	/// <summary>Wait for some time. A time of zero or less never ends, as in the game.</summary>
+	/// <summary>
+	/// Wait for some time: until the game time now plus the seconds in whole milliseconds, rounded to the nearest
+	/// (idThread::Wait, base gamex86.dll 0x10140fe0, fistp). A time of zero or less never ends, as in the game.
+	/// </summary>
 	public void WaitFor( double seconds )
 	{
 		if ( seconds <= 0 )
@@ -87,13 +117,14 @@ public sealed class ScriptThread
 			return;
 		}
 		Wait = ScriptWait.Time;
-		WakeTime = Runtime.Time + seconds;
+		Runtime.Schedule( this, Runtime.TimeMs + (int)Math.Round( (float)seconds * 1000f, MidpointRounding.ToEven ) );
 	}
 
+	/// <summary>One frame: a wait of 16 ms (idThread::WaitFrame, 0x10141040, adds 16 to the game time).</summary>
 	public void WaitFrame()
 	{
 		Wait = ScriptWait.Frame;
-		WakeFrame = Runtime.Frame;
+		Runtime.Schedule( this, Runtime.TimeMs + 16 );
 	}
 
 	public void WaitUntilIdle( ScriptEntity entity )

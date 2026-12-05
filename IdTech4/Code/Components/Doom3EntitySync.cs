@@ -32,7 +32,10 @@ namespace IdTech4;
 /// most once a message (a script ramping one every frame sends the last value each fixed update). 10, what an entity's
 /// sound emitter plays: number, then its state as bytes (see <see cref="Doom3SoundEmitter.Write(ref ByteStream)"/>), sent
 /// whole whenever the host starts, stops or fades a sound on it. 11, when a map spawned on the host: its worldspawn's number,
-/// then the game time in milliseconds (int; see <see cref="Doom3Entity.SpawnTime"/>).
+/// then the game time in milliseconds (int; see <see cref="Doom3Entity.SpawnTime"/>). 12, an entity made while the game
+/// runs (<see cref="Doom3Spawner"/>): its number, then how many keys it was made from (int) and each key and value (strings);
+/// a client builds it if it hasn't already. A client that joins gets these first. Removing one sends 3, after which nothing
+/// is kept of it. 13, the model <c>setModel</c> gave an entity: number, then the model's name (string).
 /// </para>
 /// </summary>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -43,7 +46,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
-	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11;
+	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11,
+		SpawnTag = 12, ModelTag = 13;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -137,6 +141,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 		/// <summary>On a client: for a worldspawn, when the host's map spawned.</summary>
 		public int? SpawnTime;
+
+		/// <summary>The model <c>setModel</c> last gave it, or null if none did.</summary>
+		public string Model;
+
+		/// <summary>On a client: for an entity made at run time, the keys the host made it from, until it's built.</summary>
+		public Dictionary<string, string> SpawnKeys;
 	}
 
 	/// <summary>A change on the host that isn't a move, waiting for the next message.</summary>
@@ -148,6 +158,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public float Value;
 		public long Frame;
 		public byte[] Data;
+		public string Text;
+		public IReadOnlyDictionary<string, string> Keys;
 
 		public Change( byte tag, int number, bool flag, float value, long frame = 0, byte[] data = null )
 		{
@@ -157,6 +169,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Value = value;
 			Frame = frame;
 			Data = data;
+			Text = null;
+			Keys = null;
 		}
 	}
 
@@ -244,6 +258,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			RequestState();
 		ApplyAll( t );
 		RetryWaiting();
+		if ( entity.IsWorld )
+			foreach ( var pending in tracked.Values.Where( x => x.SpawnKeys is not null && !x.Entity.IsValid() ).ToArray() )
+				BuildSpawned( pending );
 	}
 
 	internal void Unregister( Doom3Entity entity )
@@ -378,8 +395,34 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( !IsAuthority || entity.Number < 0 )
 			return;
-		Track( entity.Number ).Removed = true;
+		// Nothing is kept of one made at run time: clients that join later never had it (comm1 makes and removes pipes for as
+		// long as it runs).
+		if ( entity.IsSpawned )
+		{
+			if ( tracked.TryGetValue( entity.Number, out var t ) )
+				StopMoving( t );
+			tracked.Remove( entity.Number );
+		}
+		else
+			Track( entity.Number ).Removed = true;
 		Queue( new Change( RemovedTag, entity.Number, false, 0 ) );
+	}
+
+	/// <summary>The host made an entity at run time: clients make theirs from the same keys.</summary>
+	internal void Spawned( Doom3Entity entity, IReadOnlyDictionary<string, string> keys )
+	{
+		if ( !IsAuthority || entity.Number < 0 )
+			return;
+		Queue( new Change( SpawnTag, entity.Number, false, 0 ) { Keys = keys } );
+	}
+
+	/// <summary><c>setModel</c> changed what an entity draws on the host.</summary>
+	internal void ModelSet( Doom3Entity entity, string model )
+	{
+		if ( !IsAuthority || entity.Number < 0 )
+			return;
+		Track( entity.Number ).Model = model;
+		Queue( new Change( ModelTag, entity.Number, false, 0 ) { Text = model } );
 	}
 
 	/// <summary>A rotater was started or stopped on the host.</summary>
@@ -549,6 +592,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			stream.Write( (byte)1 );
 			stream.Write( frame );
 			stream.Write( at );
+			// What was made at run time first, so that it's there before what names it.
+			if ( Doom3Spawner.Get( Scene ) is { } spawner )
+				foreach ( var spawned in spawner.Live )
+					WriteChange( ref stream, new Change( SpawnTag, spawned.Number, false, 0 ) { Keys = spawned.Keys } );
 			foreach ( var t in tracked.Values )
 			{
 				if ( t.Removed )
@@ -566,6 +613,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				}
 				if ( t.Hidden >= 0 )
 					WriteChange( ref stream, new Change( HiddenTag, t.Number, t.Hidden == 1, 0 ) );
+				if ( t.Model is not null )
+					WriteChange( ref stream, new Change( ModelTag, t.Number, false, 0 ) { Text = t.Model } );
 				if ( entity.Components.Get<Doom3Rotating>() is { } rotating )
 				{
 					var (on, turned, turnedAt) = rotating.State;
@@ -645,6 +694,18 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			case ParmsTag or LightTag or SoundTag:
 				stream.WriteArray( change.Data ?? [] );
 				break;
+			case ModelTag:
+				stream.Write( change.Text ?? "" );
+				break;
+			case SpawnTag:
+				var keys = change.Keys ?? new Dictionary<string, string>();
+				stream.Write( keys.Count );
+				foreach ( var (key, value) in keys )
+				{
+					stream.Write( key ?? "" );
+					stream.Write( value ?? "" );
+				}
+				break;
 		}
 	}
 
@@ -721,6 +782,27 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					case RemovedTag:
 						t.Removed = true;
 						Remove( t );
+						// One made at run time is gone for good; nothing is kept of it.
+						if ( t.SpawnKeys is not null || t.Entity is { IsSpawned: true } )
+							tracked.Remove( t.Number );
+						break;
+					case SpawnTag:
+					{
+						int count = stream.Read<int>();
+						var keys = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+						for ( int i = 0; i < count; i++ )
+						{
+							var key = stream.Read<string>() ?? "";
+							keys[key] = stream.Read<string>() ?? "";
+						}
+						t.SpawnKeys = keys;
+						BuildSpawned( t );
+						break;
+					}
+					case ModelTag:
+						t.Model = stream.Read<string>() ?? "";
+						if ( t.Entity.IsValid() )
+							Doom3Spawner.Get( Scene )?.ApplyModel( t.Entity, t.Model );
 						break;
 					case RotaterTag:
 						t.HasRotater = true;
@@ -820,6 +902,22 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			t.Entity.SpawnTime = t.SpawnTime;
 		if ( t.Sound is not null )
 			ApplySound( t );
+		if ( t.Model is not null )
+			Doom3Spawner.Get( Scene )?.ApplyModel( t.Entity, t.Model );
+	}
+
+	/// <summary>
+	/// On a client: builds an entity that the host made at run time from its keys, under this machine's map, unless it's
+	/// built already. Without a map yet, it's built when the map's worldspawn is there.
+	/// </summary>
+	void BuildSpawned( Tracked t )
+	{
+		if ( t.SpawnKeys is null || t.Removed || t.Entity.IsValid() )
+			return;
+		var world = Scene.GetAllComponents<Doom3Entity>().FirstOrDefault( x => x.IsWorld && x.IsValid() );
+		if ( world is null )
+			return;
+		Doom3Spawner.Get( Scene )?.Build( world.Game, world, t.Number, t.SpawnKeys );
 	}
 
 	void ApplySound( Tracked t )

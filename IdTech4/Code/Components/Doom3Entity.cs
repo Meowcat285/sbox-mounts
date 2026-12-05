@@ -55,6 +55,18 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <summary>The game's C++ class for it (its entityDef's <c>spawnclass</c>), which decides what hiding it does.</summary>
 	[Property] public string SpawnClass { get; set; }
 
+	/// <summary>For a worldspawn: its map's path under <c>maps/</c> without an extension, whose files entities made while it runs are built from.</summary>
+	[Property] public string MapName { get; set; }
+
+	/// <summary>For a worldspawn: how many entities its map has, past which entities made while it runs are numbered.</summary>
+	[Property] public int MapEntityCount { get; set; }
+
+	/// <summary>
+	/// It was made while the game ran (<c>sys.spawn</c>), not by its map: it has a number past the map's that the host gave it,
+	/// and every machine built it from the host's record (see <see cref="Doom3Spawner"/>).
+	/// </summary>
+	[Property] public bool IsSpawned { get; set; }
+
 	/// <summary>
 	/// It has the <c>hide</c> key, so it starts hidden (idEntity::Spawn). Every machine builds it and hides its own copy;
 	/// scripts show it on the host, and <see cref="Doom3EntitySync"/> tells the clients.
@@ -103,6 +115,42 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <summary>What scripts see of this entity, made the first time they need it.</summary>
 	public ScriptEntity Script => script ??= new ScriptEntity( EntityName ?? GameObject.Name, this );
 
+	/// <summary>What scripts see of it, if they've seen it at all (nothing can be waiting for its signals otherwise).</summary>
+	internal ScriptEntity ScriptIfMade => script;
+
+	/// <summary>
+	/// The classes that don't make their script object when they spawn: idActor and what derives from it (idAI, idAI_Vagary,
+	/// idPlayer), idWeapon and idTestModel, whose vtable slot 45 (which idEntity::Spawn asks before constructing, 0x10023fe5)
+	/// is 0x1000e290, returning false, where every other entity class has idEntity's 0x1001c6c0, returning true (base
+	/// gamex86.dll). Their scripts are AI, player and weapon
+	/// business (later phases).
+	/// </summary>
+	static readonly HashSet<string> constructsLater = new( StringComparer.Ordinal ) { "idActor", "idAI", "idAI_Vagary", "idPlayer", "idWeapon", "idTestModel" };
+
+	bool constructed;
+
+	/// <summary>
+	/// Give it the script object that its <c>scriptobject</c> spawnArg (its key or its entityDef's) names and start its
+	/// constructor, as the end of idEntity::Spawn does (base gamex86.dll 0x10023fe1 to 0x10024030): see
+	/// <see cref="ScriptRuntime.Construct"/>. A name that isn't a script object is a fatal error in the game ("Script object
+	/// '%s' not found on entity '%s'."); here it's warned of. Once, on the host. Its thread belongs to its map.
+	/// </summary>
+	internal void ConstructScriptObject()
+	{
+		if ( constructed || !Doom3EntitySync.IsAuthority || Scene.IsEditor || constructsLater.Contains( SpawnClass ?? "" ) )
+			return;
+		var name = Doom3EntityEvents.Value( this, "scriptobject" );
+		if ( string.IsNullOrWhiteSpace( name ) || Doom3ScriptSystem.Get( Scene ) is not { } system || system.RuntimeFor( this ) is not { } runtime )
+			return;
+		constructed = true;
+		if ( runtime.Program.FindObject( name ) is not { } type )
+		{
+			Log.Warning( $"Script object '{name}' not found on entity '{EntityName}'." );
+			return;
+		}
+		runtime.Construct( Script, type, system.WorldOf( GameObject ) );
+	}
+
 	internal IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 
 	public string Key( string key ) => Keys?.GetValueOrDefault( key );
@@ -124,6 +172,9 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	{
 		// Before the sync system is told of it, which on a client gives it what the host did to it since (shown, say).
 		ApplyStartHidden();
+		// Disabling it hid it from scripts (OnDisabled); enabled again, it's there again. A removed one is destroyed, never enabled.
+		if ( script is not null )
+			script.IsRemoved = false;
 		Doom3ScriptSystem.Get( Scene )?.Register( this );
 		Doom3EntitySync.Get( Scene )?.Register( this );
 	}
@@ -170,6 +221,12 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		{
 			Doom3EntitySync.Get( Scene )?.MapGone( this );
 			Doom3ScriptSystem.Get( Scene )?.MapGone( this );
+			Doom3Spawner.Get( Scene )?.MapGone( this );
+		}
+		if ( IsSpawned )
+		{
+			Doom3Spawner.Get( Scene )?.Gone( this );
+			Doom3ScriptSystem.Get( Scene )?.Forget( this );
 		}
 	}
 
@@ -220,7 +277,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
 		foreach ( var target in Targets.ToArray() )
-			Activate( Scene, target, activator, triggerGuis: true );
+			Activate( Scene, target, activator, triggerGuis: true, signal: true );
 	}
 
 	/// <summary>
@@ -237,19 +294,21 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	}
 
 	/// <summary>
-	/// Remove the entity, on the host, and have clients remove theirs. Its script threads end and its object's destructor
-	/// runs.
+	/// Remove the entity, on the host, and have clients remove theirs. As ~idEntity does (base gamex86.dll 0x1002f0d0): its
+	/// object's destructor runs at once and its object is freed (0x1002f189, see <see cref="ScriptRuntime.Destruct"/>), then
+	/// <c>SIG_REMOVED</c> is raised (0x1002f1cd), then it's gone. Threads running its methods aren't ended (the game doesn't;
+	/// the probe's went on with its fields at 0), but scripts find nothing by it from now on.
 	/// </summary>
 	public void Remove()
 	{
 		if ( !Doom3EntitySync.IsAuthority || !this.IsValid() )
 			return;
-		var runtime = Doom3ScriptSystem.Get( Scene )?.ExistingRuntimeFor( this );
-		if ( runtime is not null )
+		var system = Doom3ScriptSystem.Get( Scene );
+		if ( script is not null && system?.ExistingRuntimeFor( this ) is { } runtime )
 		{
-			Script.IsRemoved = true;
-			runtime.KillThreadsOf( Script );
-			runtime.StartMethod( Script, "destroy" );
+			runtime.Destruct( script, system.WorldOf( GameObject ) );
+			runtime.Signal( script, Doom3Signal.Removed );
+			script.IsRemoved = true;
 		}
 		Doom3EntitySync.Get( Scene )?.Removed( this );
 		GameObject.Destroy();
@@ -311,13 +370,19 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			activatable.Activate( activator );
 	}
 
-	/// <summary>Activate every entity with a name, and trigger their GUIs if asked. On the host only.</summary>
-	public static void Activate( Scene scene, string name, GameObject activator, bool triggerGuis = false )
+	/// <summary>
+	/// Activate every entity with a name, and trigger their GUIs if asked. With <paramref name="signal"/>, <c>SIG_TRIGGER</c> is
+	/// raised on each first, as ActivateTargets does (base gamex86.dll 0x1001f17b, before ProcessEvent( EV_Activate )). On the
+	/// host only.
+	/// </summary>
+	public static void Activate( Scene scene, string name, GameObject activator, bool triggerGuis = false, bool signal = false )
 	{
 		if ( scene is null || string.IsNullOrEmpty( name ) || !Doom3EntitySync.IsAuthority )
 			return;
 		foreach ( var entity in scene.GetAllComponents<Doom3Entity>().Where( x => string.Equals( x.EntityName, name, StringComparison.OrdinalIgnoreCase ) ).ToArray() )
 		{
+			if ( signal )
+				Doom3Signal.Raise( entity, Doom3Signal.Trigger );
 			entity.Activate( activator );
 			if ( triggerGuis )
 				entity.TriggerGuis();

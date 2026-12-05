@@ -64,8 +64,10 @@ public static class ScriptMath
 			case ScriptOp.NeV: return ScriptValue.FromBool( a.X != b.X || a.Y != b.Y || a.Z != b.Z );
 			case ScriptOp.EqS: return ScriptValue.FromBool( string.Equals( a.String, b.String, StringComparison.Ordinal ) );
 			case ScriptOp.NeS: return ScriptValue.FromBool( !string.Equals( a.String, b.String, StringComparison.Ordinal ) );
-			case ScriptOp.EqE: return ScriptValue.FromBool( ReferenceEquals( a.Entity, b.Entity ) );
-			case ScriptOp.NeE: return ScriptValue.FromBool( !ReferenceEquals( a.Entity, b.Entity ) );
+			// What the variables hold, removed or not: the game compares the entity numbers it stores, so a removed entity
+			// isn't == $null_entity (the first object probe), though ! of it is true (the spawn probe).
+			case ScriptOp.EqE: return ScriptValue.FromBool( ReferenceEquals( a.Ref as ScriptEntity, b.Ref as ScriptEntity ) );
+			case ScriptOp.NeE: return ScriptValue.FromBool( !ReferenceEquals( a.Ref as ScriptEntity, b.Ref as ScriptEntity ) );
 			case ScriptOp.Lt: return ScriptValue.FromBool( a.X < b.X );
 			case ScriptOp.Le: return ScriptValue.FromBool( a.X <= b.X );
 			case ScriptOp.Gt: return ScriptValue.FromBool( a.X > b.X );

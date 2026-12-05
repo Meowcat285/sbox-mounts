@@ -17,12 +17,50 @@ static class Doom3EntityEvents
 		{
 			if ( c.Entity( 0 )?.Handler is Doom3Entity entity && entity.IsValid() )
 			{
+				Doom3Signal.Raise( entity, Doom3Signal.Trigger );
 				entity.Activate( system.LocalPlayer );
 				entity.TriggerGuis();
 			}
 		} );
 		// 0x10141350: the global shader parms (see Doom3ScriptSystem.GlobalParms). The game has no event that reads them.
 		runtime.SetSystemNative( "setShaderParm", ( ref ScriptCall c ) => system.SetGlobalParm( (int)c.Float( 0 ), c.Float( 1 ) ) );
+
+		// idThread::Event_SpawnEntity (0x101411a0): the calling thread's spawn args with "classname" set, spawned
+		// (idGameLocal::SpawnEntityDef, 0x10038020), then cleared whatever happened. An unknown classname warns and gives
+		// null (the probe: "Unknown classname 'x'."). See Doom3Spawner for the rest.
+		runtime.SetSystemNative( "spawn", ( ref ScriptCall c ) =>
+		{
+			var args = c.Thread.SpawnArgs;
+			args["classname"] = c.String( 0 );
+			var spawned = Doom3Spawner.Get( system.Scene )?.Spawn( runtime, c.Thread, args );
+			args.Clear();
+			c.Return( spawned?.Script );
+		} );
+		// 0x101411f0: the entity's spawnArgs merged into the calling thread's (idDict::Copy, 0x101504f0: what's there already
+		// is kept unless the entity has it). Its spawnArgs are its keys over its entityDef's.
+		runtime.SetSystemNative( "copySpawnArgs", ( ref ScriptCall c ) =>
+		{
+			if ( c.Entity( 0 )?.Handler is not Doom3Entity entity )
+				return;
+			foreach ( var (key, value) in SpawnArgs( entity ) )
+				c.Thread.SpawnArgs[key] = value;
+		} );
+
+		Doom3Trace.AddNatives( runtime, system );
+	}
+
+	/// <summary>An entity's spawnArgs: its entityDef's keys (and those it inherits) under its own.</summary>
+	internal static Dictionary<string, string> SpawnArgs( Doom3Entity entity )
+	{
+		var args = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		var decls = entity.Game?.Decls;
+		if ( decls is not null && entity.Key( "classname" ) is { } name && decls.Entities.GetValueOrDefault( name.ToLowerInvariant() ) is { } def )
+			foreach ( var key in decls.KeysOf( def ) )
+				if ( !key.Equals( "inherit", StringComparison.OrdinalIgnoreCase ) )
+					args[key] = decls.ValueOf( def, key );
+		foreach ( var (key, value) in entity.Keys )
+			args[key] = value;
+		return args;
 	}
 
 	public static bool TryCall( Doom3Entity entity, ref ScriptCall c )
@@ -81,10 +119,42 @@ static class Doom3EntityEvents
 			case "isHidden":
 				c.Return( entity.IsHidden );
 				return true;
-			// idClass::Event_Remove (0x100dd400) posts its immediate removal for 0 ms, so the game deletes it when the
-			// frame's events are next serviced; the mount removes it at once (assumed to make no difference to scripts).
+			// idClass::Event_Remove (0x100dd400) posts its removal for 0 ms, so the game deletes it once the threads already
+			// due this frame have run: the probe's entity was still there for the rest of the removing thread's run (see
+			// ScriptRuntime.RunLater).
 			case "remove":
-				entity.Remove();
+				if ( c.Runtime is { } runtime && c.Thread is { } thread )
+					runtime.RunLater( entity.Remove, thread.Owner );
+				else
+					entity.Remove();
+				return true;
+			// 0x1001f6b0, 0x1001f710, 0x1001f730: the size, mins and maxs of its physics' bounds in its own space (GetBounds),
+			// here those of what it collides with, else of what it draws; nothing gives zero.
+			case "getSize":
+				c.Return( LocalBounds( entity ).Size );
+				return true;
+			case "getMins":
+				c.Return( LocalBounds( entity ).Mins );
+				return true;
+			case "getMaxs":
+				c.Return( LocalBounds( entity ).Maxs );
+				return true;
+			// 0x1001c9d0 → idEntity::SetModel (0x100241d0): what's drawn, not what it collides with. See Doom3Spawner.SetModel.
+			case "setModel":
+				Doom3Spawner.Get( entity.Scene )?.SetModel( entity, c.String( 0 ) );
+				return true;
+			// 0x10022880: bound to a joint of its master. The mount's characters stand still and its bodies don't carry what's
+			// bound to them, so it's bound to the whole master, as MapBuilder does for the bindToJoint key; orientated (the
+			// third argument) or not, as bind and bindPosition.
+			case "bindToJoint":
+				if ( c.Entity( 0 )?.Handler is Doom3Entity jointMaster && jointMaster.IsValid() && !IsBoundUnder( jointMaster.GameObject, go ) )
+				{
+					go.SetParent( jointMaster.GameObject, true );
+					if ( c.Float( 2 ) == 0 )
+						(go.Components.Get<Doom3BindPosition>() ?? go.AddComponent<Doom3BindPosition>()).Keep();
+					else
+						go.Components.Get<Doom3BindPosition>()?.Destroy();
+				}
 				return true;
 			// Not one of idEntity's events: each class answers EV_Activate itself (ProcessEvent, at once).
 			case "activate":
@@ -235,6 +305,19 @@ static class Doom3EntityEvents
 		return float.TryParse( number, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f ) ? f : 0;
 	}
 
+	/// <summary>The box around what an entity collides with in its own space, else around what it draws, else nothing.</summary>
+	static BBox LocalBounds( Doom3Entity entity )
+	{
+		var go = entity.GameObject;
+		if ( go.Components.Get<ModelCollider>() is { Model: { Physics: not null } collided } )
+			return collided.PhysicsBounds;
+		if ( go.Components.Get<BoxCollider>() is { } box )
+			return new BBox( box.Center - box.Scale * 0.5f, box.Center + box.Scale * 0.5f );
+		if ( go.Components.Get<ModelRenderer>() is { Model: { } drawn } )
+			return drawn.Bounds;
+		return new BBox( Vector3.Zero, Vector3.Zero );
+	}
+
 	static bool IsBoundUnder( GameObject go, GameObject master )
 	{
 		for ( var at = go; at.IsValid() && at != at.Scene; at = at.Parent )
@@ -307,6 +390,40 @@ static class Doom3EntityEvents
 		if ( entity.Components.Get<Rigidbody>() is { } body && entity.SimulatesHere )
 			body.MotionEnabled = !hidden;
 		entity.Components.Get<Doom3Door>()?.HiddenChanged();
+	}
+}
+
+/// <summary>
+/// The game's signals (doom_defs.script's <c>SIG_*</c>), which a script waits for with <c>sys.onSignal</c> (see
+/// <see cref="ScriptRuntime.Signal"/>), and what raises each in base gamex86.dll (every caller of idEntity::Signal,
+/// 0x1001ef40, by the signal it pushes) and in the mount:
+/// <list type="bullet">
+/// <item><c>SIG_TOUCH</c> (0): idEntity::TouchTriggers (0x1001f323, in the function idActivator's Think calls to touch
+/// triggers) on each trigger touched, idPlayer's override of vtable slot 30 (0x100714a8; idEntity's returns false and takes a
+/// trace and a velocity, taken to be Collide) on what the player ran into, and two places in idWeapon's code (0x100a4f48,
+/// 0x100a536e, taken to be its melee). The mount: triggers and door triggers touched by a player.</item>
+/// <item><c>SIG_USE</c> (1) and <c>SIG_DAMAGE</c> (4): nothing pushes them.</item>
+/// <item><c>SIG_TRIGGER</c> (2): <c>sys.trigger</c> (0x101419bd), ActivateTargets (0x1001f17b), a GUI's <c>activate</c>
+/// command (0x10024ae6), each before the activation; also two the mount hasn't got, taken to be an animation's frame
+/// command (0x100cfc6f, in a switch beside sound and fx calls) and the console's <c>trigger</c> (0x100e3fcd).</item>
+/// <item><c>SIG_REMOVED</c> (3): ~idEntity, after the destructor (0x1002f1cd).</item>
+/// <item><c>SIG_BLOCKED</c> (5): 0x10024625, taken to be where a push is blocked (the code around it walks the team and
+/// posts an event). Never raised in the mount, whose movers aren't blocked by anything; commoutside's lift waits for it only
+/// to back off.</item>
+/// <item><c>SIG_MOVER_POS1</c> to <c>SIG_MOVER_2TO1</c> (6 to 9): idMover_Binary::SetMoverState (0x1005b220, and the team
+/// loop 0x1005b550) on each door of a team as it's closed, open, opening or closing.</item>
+/// </list>
+/// </summary>
+static class Doom3Signal
+{
+	public const int Touch = 0, Use = 1, Trigger = 2, Removed = 3, Damage = 4, Blocked = 5, MoverPos1 = 6, MoverPos2 = 7, Mover1To2 = 8, Mover2To1 = 9;
+
+	/// <summary>Raise a signal on an entity, on the host, if a thread is waiting for it.</summary>
+	public static void Raise( Doom3Entity entity, int signal )
+	{
+		if ( !Doom3EntitySync.IsAuthority || !entity.IsValid() || entity.ScriptIfMade is not { } script || !script.HasSignal( signal ) )
+			return;
+		Doom3ScriptSystem.Get( entity.Scene )?.ExistingRuntimeFor( entity )?.Signal( script, signal );
 	}
 }
 

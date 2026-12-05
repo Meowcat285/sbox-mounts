@@ -620,7 +620,14 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 				// which triggers their GUIs.
 				case "activate":
 					if ( words.Count > 1 )
-						Doom3ScriptSystem.Get( Scene )?.Find( words[1], GameObject )?.Activate( player );
+					{
+						// SIG_TRIGGER, then the activation (0x10024ae6).
+						if ( Doom3ScriptSystem.Get( Scene )?.Find( words[1], GameObject ) is { } named )
+						{
+							Doom3Signal.Raise( named, Doom3Signal.Trigger );
+							named.Activate( player );
+						}
+					}
 					else
 						Entity?.ActivateTargets( player );
 					break;
