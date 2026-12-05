@@ -33,9 +33,14 @@ public sealed class Doom3MapSource : Component
 		if ( built || Scene.IsEditor || Doom3EntitySync.IsAuthority || string.IsNullOrEmpty( Path ) )
 			return;
 		built = true;
-		// A MapInstance that it's under loads the map on this machine as well.
+		// A MapInstance that it's under loads the map on this machine as well. It goes with that map then: a client's
+		// MapInstance keeps the snapshot objects under it when it unloads (sbox-public MapInstance.UnloadMap), so one
+		// from the host's snapshot would be left behind by every map change after the join.
 		if ( Components.Get<MapInstance>( FindMode.EverythingInAncestors ) is not null )
+		{
+			GameObject.NetworkMode = NetworkMode.Never;
 			return;
+		}
 		if ( SceneFile.Load( Path ) is not { GameObjects: { } objects } )
 		{
 			Log.Warning( $"Doom 3: can't load {Path} to build the host's map here" );

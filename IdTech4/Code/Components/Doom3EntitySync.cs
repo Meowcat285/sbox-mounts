@@ -298,6 +298,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			builtLoad = -1;
 			switching = false;
 			Follow();
+			// The host's network props of this map may have come (and been refreshed, see Doom3Entity.OnRefresh) while the
+			// old map was still here, which forgot them when it went: they're this map's, so they're known again.
+			foreach ( var prop in Scene.GetAllComponents<Doom3Entity>().Where( x => x.Number >= 0 && x != entity && x.GameObject.Network.Active && x.GameObject.NetworkMode == NetworkMode.Object ).ToArray() )
+				if ( !tracked.TryGetValue( prop.Number, out var known ) || known.Entity != prop )
+					Register( prop );
 		}
 		// Whenever a client's worldspawn is there it asks what happened in the map before; an answer that came while it
 		// wasn't (the map's objects were made again, or it was disabled) can't be told from one that never came.
@@ -1186,7 +1191,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			// Bound to something else: put under it (or back under the map), then where it is in that.
 			GameObject parent;
 			if ( t.Master < 0 )
+			{
 				parent = t.MapParent.IsValid() ? t.MapParent : null;
+				// A root object of the map's parent now: one left a snapshot object would outlive the map here, as a
+				// client's MapInstance keeps those when it unloads (the host's unbind does the same, Doom3EntityEvents).
+				if ( go.NetworkMode == NetworkMode.Snapshot )
+					go.NetworkMode = NetworkMode.Never;
+			}
 			else if ( tracked.TryGetValue( t.Master, out var master ) && master.Entity.IsValid() )
 				parent = master.Entity.GameObject;
 			else

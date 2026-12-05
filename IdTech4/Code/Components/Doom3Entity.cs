@@ -155,10 +155,14 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	public string Key( string key ) => Keys?.GetValueOrDefault( key );
 
-	protected override void OnAwake()
+	protected override void OnAwake() => IgnoreKeyCase();
+
+	/// <summary>
+	/// The game's spawnArgs ignore case ("shaderparm7", "fadeTime" against "fadetime"). The map makes the dictionary so,
+	/// but a scene loaded from its saved form (or a network message) gets a plain one back.
+	/// </summary>
+	void IgnoreKeyCase()
 	{
-		// The game's spawnArgs ignore case ("shaderparm7", "fadeTime" against "fadetime"). The map makes the dictionary so,
-		// but a scene loaded from its saved form gets a plain one back.
 		if ( Keys is not null && Keys.Comparer != StringComparer.OrdinalIgnoreCase )
 		{
 			var keys = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
@@ -166,6 +170,20 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				keys[key] = value;
 			Keys = keys;
 		}
+	}
+
+	/// <summary>
+	/// On a client, a network prop refreshed by the host (see <see cref="OnStart"/>): it was made from a create message
+	/// with every property at its default, so it's told to the systems again now that it has its name, number and keys.
+	/// </summary>
+	protected override void OnRefresh()
+	{
+		IgnoreKeyCase();
+		if ( !Active )
+			return;
+		ApplyStartHidden();
+		Doom3ScriptSystem.Get( Scene )?.Register( this );
+		Doom3EntitySync.Get( Scene )?.Register( this );
 	}
 
 	protected override void OnEnabled()
@@ -198,6 +216,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			return;
 		if ( IsWorld )
 		{
+			RefreshNetworkObjects();
 			if ( Doom3ScriptSystem.Get( Scene ) is { } scripts && !Scene.IsEditor )
 			{
 				// A new map load for clients, before anything of this map is sent to them.
@@ -207,6 +226,24 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			}
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 		}
+	}
+
+	/// <summary>
+	/// For a worldspawn on the host: the map's network objects (loose props and pickups, see MapBuilder.SetNetworkModes)
+	/// went to the clients already connected with every component property at its default (no model, number or keys).
+	/// The engine's MapInstance network-spawns each straight after deserializing it inside a callback batch, which sets
+	/// the properties only when the batch ends, and the create message is written at once (sbox-public
+	/// MapInstance.LoadMapSceneGameObjects, GameObject.Deserialize, SceneNetworkSystem.NetworkSpawnBroadcast). They're set
+	/// by now, so each goes again whole. Clients that join later get them from the snapshot, which is right already. Only
+	/// under a MapInstance, whose object holds nothing but the map: a map played as the scene can't change while clients
+	/// are connected.
+	/// </summary>
+	void RefreshNetworkObjects()
+	{
+		if ( !Networking.IsHost || Doom3EntitySync.MapParentOf( GameObject ) is not { } parent || parent.Components.Get<MapInstance>() is null )
+			return;
+		foreach ( var go in parent.Children.Where( x => x.NetworkMode == NetworkMode.Object && x.Network.Active && !x.IsProxy ).ToArray() )
+			go.Network.Refresh();
 	}
 
 	/// <summary>
