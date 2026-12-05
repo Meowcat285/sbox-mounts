@@ -105,11 +105,34 @@ public sealed partial class ScriptRuntime
 	/// Start a thread on a function, which runs when the frame being run gets to it, or on the next frame.
 	/// </summary>
 	/// <param name="self">The entity that a method runs on.</param>
-	public ScriptThread Start( ScriptFunction function, ScriptEntity self = null, ReadOnlySpan<ScriptValue> arguments = default, string name = null )
+	/// <param name="owner">What it belongs to (see <see cref="ScriptThread.Owner"/>).</param>
+	public ScriptThread Start( ScriptFunction function, ScriptEntity self = null, ReadOnlySpan<ScriptValue> arguments = default, string name = null, object owner = null )
 	{
 		var thread = Create( function, self, arguments, name, null );
+		thread.Owner = owner;
 		threads.Add( thread );
 		return thread;
+	}
+
+	/// <summary>End every thread that belongs to an owner (see <see cref="ScriptThread.Owner"/>), as when its map goes.</summary>
+	public int KillOwnedBy( object owner )
+	{
+		int killed = 0;
+		if ( owner is null )
+			return 0;
+		foreach ( var thread in threads.ToArray() )
+		{
+			if ( thread is null || thread.IsDone || thread.Owner != owner )
+				continue;
+			Kill( thread );
+			killed++;
+		}
+		if ( Current is { IsDone: false } current && current.Owner == owner )
+		{
+			Kill( current );
+			killed++;
+		}
+		return killed;
 	}
 
 	/// <summary>Start a thread on an entity's method, such as its constructor <c>init</c>, if its object has one.</summary>
@@ -123,9 +146,10 @@ public sealed partial class ScriptRuntime
 	/// Run a function to its end straight away and return what it returns, for the game's calls into scripts that
 	/// have to answer at once (a weapon's <c>GetFireAnim</c>). If it waits, it's left to carry on as a thread.
 	/// </summary>
-	public ScriptValue Call( ScriptFunction function, ScriptEntity self = null, ReadOnlySpan<ScriptValue> arguments = default )
+	public ScriptValue Call( ScriptFunction function, ScriptEntity self = null, ReadOnlySpan<ScriptValue> arguments = default, object owner = null )
 	{
 		var thread = Create( function, self, arguments, function.Name, null );
+		thread.Owner = owner;
 		var value = Execute( thread, keepResult: true );
 		if ( !thread.IsDone )
 			threads.Add( thread );
@@ -134,7 +158,7 @@ public sealed partial class ScriptRuntime
 
 	ScriptThread Create( ScriptFunction function, ScriptEntity self, ReadOnlySpan<ScriptValue> arguments, string name, ScriptThread by )
 	{
-		var thread = new ScriptThread { Number = nextThread++, Name = name ?? function.Name, Runtime = this };
+		var thread = new ScriptThread { Number = nextThread++, Name = name ?? function.Name, Runtime = this, Owner = by?.Owner };
 		threadsByNumber[thread.Number] = thread;
 		thread.Reserve( function.Locals.Count + 8 );
 		for ( int i = 0; i < function.Parameters.Length; i++ )

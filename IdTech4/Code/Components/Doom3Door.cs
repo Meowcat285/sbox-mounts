@@ -47,6 +47,14 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	[Property] public float TriggerSize { get; set; } = 60;
 
+	/// <summary>
+	/// Whether it can be used (idMover_Binary's enabled flag, set at spawn, 0x10061b47). Touching (0x10062983) and using
+	/// (Use_BinaryMover 0x1006246c, on the team master) do nothing without it. Both the <c>enable</c> and the
+	/// <c>disable</c> event clear it on the whole team (one handler, 0x1005b520, writes 0), so nothing sets it again. Only
+	/// the host's matters.
+	/// </summary>
+	[Property] public bool UseEnabled { get; set; } = true;
+
 	/// <summary>Its box in the world where it's placed.</summary>
 	[Property] public BBox Bounds { get; set; }
 
@@ -90,7 +98,18 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 			}
 			else
 				SpawnTrigger( team );
+			HiddenChanged();
 		}
+	}
+
+	/// <summary>Its team (doors with the same <see cref="Team"/>, or itself).</summary>
+	public IEnumerable<Doom3Door> TeamDoors() => TeamMembers();
+
+	/// <summary>Its entity was hidden or shown: a hidden door's trigger is off (idDoor::Hide 0x1005eda0, Show 0x10061b90).</summary>
+	internal void HiddenChanged()
+	{
+		if ( trigger.IsValid() )
+			trigger.Enabled = Components.Get<Doom3Entity>() is not { IsHidden: true };
 	}
 
 	protected override void OnDestroy()
@@ -134,12 +153,13 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	public void Touched( GameObject activator )
 	{
 		Init();
-		if ( NoTouch || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
+		if ( NoTouch || !UseEnabled || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
 			return;
 		Use( activator );
 	}
 
-	bool IsLocked => Locked != 0;
+	/// <summary>Its <c>locked</c> key isn't 0 (idDoor::IsLocked, gamex86.dll 0x1005f000).</summary>
+	public bool IsLocked => Locked != 0;
 
 	public void Activate( GameObject activator )
 	{
@@ -159,9 +179,13 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	void Use( GameObject activator )
 	{
+		// idDoor's activate (0x10062a60) activates its targets, then Use_BinaryMover, which does nothing unless the team
+		// master is enabled.
 		Components.Get<Doom3Entity>()?.ActivateTargets( activator );
 		var master = Master;
 		master.Init();
+		if ( !master.UseEnabled )
+			return;
 		switch ( master.state )
 		{
 			case State.Closed:
@@ -234,36 +258,87 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	}
 
 	/// <summary>
-	/// The door events that scripts call. What they do is taken from the comments in <c>doom_events.script</c> and
-	/// assumed to apply to the whole team; not checked in gamex86.dll.
+	/// The door events that scripts call, from idDoor's event table (base gamex86.dll 0x101e3508) and idMover_Binary's
+	/// (0x101e34a8).
 	/// </summary>
 	bool IDoom3ScriptEvents.OnScriptEvent( ref Scripting.ScriptCall call )
 	{
 		Init();
 		switch ( call.Name )
 		{
+			// 0x10062b90 → 0x100623a0, on the team master: closed starts opening, closing turns back; open or opening
+			// does nothing. Locked doesn't matter.
 			case "open":
 				if ( Master.state is State.Closed or State.Closing )
 					foreach ( var door in TeamMembers() )
 						door.StartMoving( State.Opening );
 				return true;
 			case "close":
-				if ( Master.state is State.Open or State.Opening )
-					foreach ( var door in TeamMembers() )
-						door.StartMoving( State.Closing );
+				Close();
 				return true;
+			// 0x10062bb0 → Lock 0x10062630 (int argument).
 			case "lock":
-				foreach ( var door in TeamMembers() )
-					door.Locked = (int)call.Float( 0 );
+				Lock( (int)call.Float( 0 ) );
 				return true;
+			// 0x1005bda0: its mover state isn't pos1 (closed), so true while opening and closing too.
 			case "isOpen":
-				call.Return( Master.state != State.Closed );
+				call.Return( state != State.Closed );
 				return true;
+			// 0x1005f6b0: atoi of its own "locked" spawnArg.
 			case "isLocked":
 				call.Return( (float)Locked );
 				return true;
+			// idMover_Binary 0x1005b520, both events: see UseEnabled.
+			case "enable":
+			case "disable":
+				foreach ( var door in TeamMembers() )
+					door.UseEnabled = false;
+				return true;
 		}
 		return false;
+	}
+
+	/// <summary>
+	/// The <c>close</c> event (0x10062ba0 → 0x100622c0, on the team master): open drops the team's pending return and,
+	/// unless the master's <c>toggle</c> key is set, closes now; opening turns back; closed or closing does nothing.
+	/// </summary>
+	void Close()
+	{
+		var master = Master;
+		master.Init();
+		switch ( master.state )
+		{
+			case State.Open:
+				foreach ( var door in TeamMembers() )
+					door.wait = -1;
+				if ( master.IsToggleKey )
+					break;
+				foreach ( var door in TeamMembers() )
+					door.StartMoving( State.Closing );
+				break;
+			case State.Opening:
+				foreach ( var door in TeamMembers() )
+					door.StartMoving( State.Closing );
+				break;
+		}
+	}
+
+	/// <summary>Its own <c>toggle</c> key was set in the map (a team can be made to toggle by another member's).</summary>
+	[Property] public bool IsToggleKey { get; set; }
+
+	/// <summary>
+	/// idDoor::Lock (0x10062630): every door of the team gets the value as its <c>locked</c> key; locking closes the team
+	/// (0x10062766), unlocking doesn't open it. The locked/unlocked sounds and the area portal wait for sounds and portals.
+	/// </summary>
+	public void Lock( int locked )
+	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
+		Init();
+		foreach ( var door in TeamMembers() )
+			door.Locked = locked;
+		if ( locked != 0 )
+			Close();
 	}
 
 	bool IDoom3ScriptEvents.IsScriptBusy => state is State.Opening or State.Closing;

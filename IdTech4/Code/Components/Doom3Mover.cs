@@ -112,9 +112,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	internal void RunPhysics( int time )
 	{
 		Init();
-		// Something else placed it (setOrigin, restorePosition, the editor): carry on from there.
-		if ( LocalPosition != appliedPosition || LocalRotation != appliedRotation )
-			motion.Teleport( LocalPosition, LocalRotation != appliedRotation ? AnglesOf( LocalRotation ) : motion.Angles );
+		CatchUp();
 		motion.Step( time );
 		var position = motion.Origin;
 		var rotation = RotationOf( motion.Angles );
@@ -122,6 +120,20 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 			LocalPosition = position;
 		if ( rotation != LocalRotation )
 			LocalRotation = rotation;
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>
+	/// Something else placed it since its last frame (setOrigin, restorePosition, the editor, or being bound or unbound,
+	/// which keeps it where it is in the world but changes what its position is relative to): carry on from there. Before
+	/// each frame and each event, so that a <c>move</c> right after an <c>unbind</c> in the same script frame starts from
+	/// where it is in its new parent (mc_underground's bridge floor pieces otherwise ended up at the map's origin).
+	/// </summary>
+	void CatchUp()
+	{
+		if ( LocalPosition != appliedPosition || LocalRotation != appliedRotation )
+			motion.Teleport( LocalPosition, LocalRotation != appliedRotation ? AnglesOf( LocalRotation ) : motion.Angles );
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
 	}
@@ -154,6 +166,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	bool IDoom3ScriptEvents.OnScriptEvent( ref ScriptCall call )
 	{
 		Init();
+		CatchUp();
 		var m = motion;
 		switch ( call.Name )
 		{

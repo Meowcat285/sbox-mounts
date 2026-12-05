@@ -3,112 +3,154 @@ using IdTech4.Scripting;
 namespace IdTech4;
 
 /// <summary>
-/// Script events that every entity answers, and the <c>sys.</c> events that need the scene. What each does is taken
-/// from <c>doom_events.script</c>'s comments unless noted; none was checked in gamex86.dll yet.
+/// Script events that every entity answers, and the <c>sys.</c> events that need the scene. Checked in base
+/// gamex86.dll against idEntity's event table (0x101e2510); the address of each handler is noted with it.
 /// </summary>
 static class Doom3EntityEvents
 {
 	public static void AddSystemNatives( ScriptRuntime runtime, Doom3ScriptSystem system )
 	{
-		// From idThread::Event_Trigger (gamex86.dll 0x101419b0): activated with the player as the activator, then its GUIs
-		// are triggered.
+		// idThread::Event_Trigger (gamex86.dll 0x101419b0): signals SIG_TRIGGER, activates it at once with the local
+		// client's player as the activator (0x10036d70), then triggers its GUIs. With several players, the host's own
+		// (see Doom3ScriptSystem.LocalPlayer).
 		runtime.SetSystemNative( "trigger", ( ref ScriptCall c ) =>
 		{
 			if ( c.Entity( 0 )?.Handler is Doom3Entity entity && entity.IsValid() )
 			{
-				entity.Activate( Player( system.Scene ) );
+				entity.Activate( system.LocalPlayer );
 				entity.TriggerGuis();
 			}
 		} );
 	}
-
-	static GameObject Player( Scene scene ) => scene.GetAllComponents<PlayerController>().FirstOrDefault()?.GameObject;
 
 	public static bool TryCall( Doom3Entity entity, ref ScriptCall c )
 	{
 		var go = entity.GameObject;
 		switch ( c.Name )
 		{
+			// 0x10022cd0: its world origin made local to its bind master.
 			case "getOrigin":
 				c.Return( go.LocalPosition );
 				return true;
+			// 0x10022cc0 → SetOrigin 0x10022430: in its master's space when bound.
 			case "setOrigin":
 				go.LocalPosition = c.Vector( 0 );
 				return true;
+			// 0x1001caa0
 			case "getWorldOrigin":
 				c.Return( go.WorldPosition );
 				return true;
+			// 0x10022c90: made local to its master, then SetOrigin.
 			case "setWorldOrigin":
 				go.WorldPosition = c.Vector( 0 );
 				return true;
 			case "getAngles":
 			{
+				// 0x1001f610: the physics' world axis (GetAxis( 0 )) turned to angles, not the angles in its master.
 				// Doom 3's angles are pitch (down positive), yaw, roll, as s&box's are.
-				var angles = go.LocalRotation.Angles();
+				var angles = go.WorldRotation.Angles();
 				c.Return( new Vector3( angles.pitch, angles.yaw, angles.roll ) );
 				return true;
 			}
 			case "setAngles":
 			{
+				// 0x10022d10: angles to an axis, SetAxis (in its master's space when bound).
 				var v = c.Vector( 0 );
 				go.LocalRotation = new Angles( v.x, v.y, v.z ).ToRotation();
+				go.Components.Get<Doom3BindPosition>()?.Keep();
 				return true;
 			}
-			// Through the sync system, which keeps the flag for clients that join later and sends it to the others.
+			// 0x1004fe00 / 0x1001ca70: the class's Hide / Show (see SetHidden). Through the sync system, which keeps the
+			// flag for clients that join later and sends it to the others.
 			case "hide":
 				Doom3EntitySync.Hide( entity, true );
 				return true;
 			case "show":
 				Doom3EntitySync.Hide( entity, false );
 				return true;
+			// 0x1001ca50: fl.hidden.
 			case "isHidden":
-				c.Return( IsHidden( entity ) );
+				c.Return( entity.IsHidden );
 				return true;
+			// idClass::Event_Remove (0x100dd400) posts its immediate removal for 0 ms, so the game deletes it when the
+			// frame's events are next serviced; the mount removes it at once (assumed to make no difference to scripts).
 			case "remove":
-				Remove( entity, c.Runtime );
+				entity.Remove();
 				return true;
+			// Not one of idEntity's events: each class answers EV_Activate itself (ProcessEvent, at once).
 			case "activate":
 				entity.Activate( (c.Entity( 0 )?.Handler as Doom3Entity)?.GameObject );
 				return true;
+			// 0x1001f3e0 → ActivateTargets 0x1001f100.
 			case "activateTargets":
 				entity.ActivateTargets( (c.Entity( 0 )?.Handler as Doom3Entity)?.GameObject );
 				return true;
+			// 0x1001f3f0: how many targets were found when the map spawned.
 			case "numTargets":
-				c.Return( (float)entity.Targets.Count );
+				c.Return( (float)entity.ResolvedTargets.Count );
 				return true;
 			case "getTarget":
 			{
+				// 0x1001f410: the index truncated (ftol); out of range, or removed since, is null.
 				int index = (int)c.Float( 0 );
-				var name = index >= 0 && index < entity.Targets.Count ? entity.Targets[index] : null;
+				var targets = entity.ResolvedTargets;
+				var name = index >= 0 && index < targets.Count ? targets[index] : null;
 				c.Return( Doom3ScriptSystem.Get( entity.Scene )?.Find( name, go )?.Script );
 				return true;
 			}
+			// 0x1001f850: the spawnArg (map key, else the entityDef's), "" when there's none.
 			case "getKey":
 				c.Return( Value( entity, c.String( 0 ) ) ?? "" );
 				return true;
+			// 0x1001cc70: GetFloat, atof.
 			case "getFloatKey":
-				c.Return( Number( Value( entity, c.String( 0 ) ) ) );
+				c.Return( LeadingNumber( Value( entity, c.String( 0 ) ), false ) );
 				return true;
+			// 0x1001cc40: GetInt, atoi.
 			case "getIntKey":
-				c.Return( (float)(int)Number( Value( entity, c.String( 0 ) ) ) );
+				c.Return( LeadingNumber( Value( entity, c.String( 0 ) ), true ) );
 				return true;
 			case "getVectorKey":
 				c.Return( Vector( Value( entity, c.String( 0 ) ) ) );
 				return true;
+			// 0x1001f880
 			case "getEntityKey":
 				c.Return( Doom3ScriptSystem.Get( entity.Scene )?.Find( Value( entity, c.String( 0 ) ), go )?.Script );
 				return true;
+			// 0x1001cc30: spawnArgs.Set and nothing else.
 			case "setKey":
 				entity.Keys[c.String( 0 )] = c.String( 1 );
+				// A door reads its lock from the "locked" spawnArg each time (0x1005f000), so this changes it.
+				if ( c.String( 0 ).Equals( "locked", StringComparison.OrdinalIgnoreCase ) && entity.Components.Get<Doom3Door>() is { } door )
+					door.Locked = (int)LeadingNumber( c.String( 1 ), true );
 				return true;
+			// 0x100228b0 / 0x100228c0: Bind( master, orientated ), orientated for bind and not for bindPosition, which
+			// moves with its master but doesn't turn with it. It stays where it is in the world.
 			case "bind":
 			case "bindPosition":
-				if ( c.Entity( 0 )?.Handler is Doom3Entity master && master.IsValid() )
+				// Never into what's bound to it (the mount's own guard; the game's InitBind, 0x100219a0, wasn't decoded).
+				if ( c.Entity( 0 )?.Handler is Doom3Entity master && master.IsValid() && !IsBoundUnder( master.GameObject, go ) )
+				{
 					go.SetParent( master.GameObject, true );
+					if ( c.Name == "bindPosition" )
+						(go.Components.Get<Doom3BindPosition>() ?? go.AddComponent<Doom3BindPosition>()).Keep();
+					else
+						go.Components.Get<Doom3BindPosition>()?.Destroy();
+				}
 				return true;
+			// 0x1001f5c0 → Unbind 0x1001e100.
 			case "unbind":
-				go.SetParent( null, true );
+			{
+				go.Components.Get<Doom3BindPosition>()?.Destroy();
+				// Back under the map's own parent (the MapInstance's object, or the scene), and kept out of the network
+				// snapshot: as a root object of its own it would otherwise be sent to clients that join, which have their own
+				// copy of it already (mc_underground's bridge floor pieces, unbound by its script, were doubled on a late
+				// joiner).
+				if ( !Doom3EntitySync.IsNetworked( go ) )
+					go.NetworkMode = NetworkMode.Never;
+				go.SetParent( Doom3EntitySync.MapParentOf( go ), true );
 				return true;
+			}
 			case "restorePosition":
 			{
 				// gamex86.dll 0x1001f8f0: back to its "origin" key, turned by its "rotation" key or else its "angle" yaw.
@@ -124,7 +166,7 @@ static class Doom3EntityEvents
 	}
 
 	/// <summary>A key of the entity in the map, or of its entityDef.</summary>
-	static string Value( Doom3Entity entity, string key )
+	internal static string Value( Doom3Entity entity, string key )
 	{
 		if ( entity.Key( key ) is { } value )
 			return value;
@@ -136,55 +178,141 @@ static class Doom3EntityEvents
 	static float Number( string text ) =>
 		text is not null && float.TryParse( text.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : 0;
 
-	static Vector3 Vector( string text )
+	internal static Vector3 Vector( string text )
 	{
 		var parts = (text ?? "").Split( ' ', StringSplitOptions.RemoveEmptyEntries );
 		return new Vector3( parts.Length > 0 ? Number( parts[0] ) : 0, parts.Length > 1 ? Number( parts[1] ) : 0, parts.Length > 2 ? Number( parts[2] ) : 0 );
 	}
 
 	/// <summary>
-	/// What makes the entity seen and solid: its own renderers, lights and colliders, and those of children that aren't
-	/// entities of their own (what's bound to it is).
+	/// atof / atoi of the leading number of a key's value (0 when there's none), as idDict::GetFloat / GetInt read
+	/// spawnArgs.
+	/// </summary>
+	internal static float LeadingNumber( string text, bool whole )
+	{
+		if ( string.IsNullOrEmpty( text ) )
+			return 0;
+		int i = 0;
+		while ( i < text.Length && char.IsWhiteSpace( text[i] ) )
+			i++;
+		int start = i;
+		if ( i < text.Length && text[i] is '+' or '-' )
+			i++;
+		while ( i < text.Length && char.IsAsciiDigit( text[i] ) )
+			i++;
+		if ( !whole )
+		{
+			if ( i < text.Length && text[i] == '.' )
+			{
+				i++;
+				while ( i < text.Length && char.IsAsciiDigit( text[i] ) )
+					i++;
+			}
+			if ( i < text.Length && text[i] is 'e' or 'E' )
+			{
+				int mark = i++;
+				if ( i < text.Length && text[i] is '+' or '-' )
+					i++;
+				if ( i < text.Length && char.IsAsciiDigit( text[i] ) )
+					while ( i < text.Length && char.IsAsciiDigit( text[i] ) )
+						i++;
+				else
+					i = mark;
+			}
+		}
+		var number = text[start..i];
+		if ( whole )
+			return long.TryParse( number, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out long n ) ? (int)n : 0;
+		return float.TryParse( number, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f ) ? f : 0;
+	}
+
+	static bool IsBoundUnder( GameObject go, GameObject master )
+	{
+		for ( var at = go; at.IsValid() && at != at.Scene; at = at.Parent )
+			if ( at == master )
+				return true;
+		return false;
+	}
+
+	/// <summary>
+	/// The spawn classes whose Hide also takes their clip model out of collision (base gamex86.dll, vtable slot 18):
+	/// idStaticEntity 0x10050210 (with idFuncEmitter and idFuncSplat, which keep it), idMoveable 0x1005acd0 (with idBarrel,
+	/// idExplodingBarrel), idMover 0x1005acd0 (with idElevator), and idDoor 0x1005eda0. Every other class has idEntity::Hide
+	/// (0x10024320), which only stops it being drawn: a hidden trigger is still touched, a hidden func_rotating is still
+	/// solid. Their Show puts the contents back (idStaticEntity 0x10052f80 if "solid", idMover 0x1005c5a0 if "solid", idMoveable
+	/// 0x10057a10 unless "nonsolid"), which is how the map built their colliders in the first place.
+	/// </summary>
+	static readonly HashSet<string> nonSolidWhenHidden = new( StringComparer.Ordinal )
+	{
+		"idStaticEntity", "idFuncEmitter", "idFuncSplat", "idMoveable", "idBarrel", "idExplodingBarrel", "idMover", "idElevator", "idDoor"
+	};
+
+	/// <summary>
+	/// What hiding turns off: its own renderers (GUI panels among them), lights and, for <see cref="nonSolidWhenHidden"/>,
+	/// colliders, and those of children that aren't entities of their own (what's bound to it is). Trigger colliders stay
+	/// on whatever the class.
 	/// </summary>
 	static IEnumerable<Component> Parts( Doom3Entity entity )
 	{
-		foreach ( var component in entity.GameObject.Components.GetAll<Component>( FindMode.EverythingInSelf ) )
-			if ( component is Renderer or Light or Collider )
-				yield return component;
-		foreach ( var child in entity.GameObject.Children )
-			foreach ( var component in Below( child ) )
-				yield return component;
+		bool colliders = entity.SpawnClass is { } spawnClass && nonSolidWhenHidden.Contains( spawnClass );
+		foreach ( var component in Below( entity.GameObject, entity.GameObject, colliders ) )
+			yield return component;
 	}
 
-	static IEnumerable<Component> Below( GameObject go )
+	static IEnumerable<Component> Below( GameObject go, GameObject top, bool colliders )
 	{
-		if ( go.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) is not null )
+		if ( go != top && go.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) is not null )
 			yield break;
 		foreach ( var component in go.Components.GetAll<Component>( FindMode.EverythingInSelf ) )
-			if ( component is Renderer or Light or Collider )
+			if ( component is Renderer or Light || colliders && component is Collider { IsTrigger: false } )
 				yield return component;
 		foreach ( var child in go.Children )
-			foreach ( var component in Below( child ) )
+			foreach ( var component in Below( child, top, colliders ) )
 				yield return component;
 	}
 
-	/// <summary>Shows or hides the entity on this machine only; the host goes through <see cref="Doom3EntitySync.Hide"/>, which calls this.</summary>
+	/// <summary>
+	/// Shows or hides the entity on this machine only, once per change; the host goes through
+	/// <see cref="Doom3EntitySync.Hide"/>, which calls this. Showing turns on what hiding turns off, except a light that
+	/// starts off (<c>start_off</c>), whose being on is the light's own business (idLight's show, 0x1004ed30, presents it
+	/// only if it's on). A rigidbody's motion stops while it's hidden: the game's moveable keeps its physics but has no
+	/// contents, and the engine's body would fall through the world without its collider. A hidden door's trigger is off
+	/// too (idDoor::Hide disables its team's triggers).
+	/// </summary>
 	internal static void SetHidden( Doom3Entity entity, bool hidden )
 	{
-		foreach ( var part in Parts( entity ) )
-			part.Enabled = !hidden;
+		if ( !entity.IsValid() || entity.IsHidden == hidden )
+			return;
+		entity.IsHidden = hidden;
+		bool lightOn = LeadingNumber( entity.Key( "start_off" ), true ) == 0;
+		foreach ( var part in Parts( entity ).ToArray() )
+			part.Enabled = !hidden && (part is not Light || lightOn);
+
+		// Decided from what it is rather than remembered, as nothing remembered at run time survives the map's scene being
+		// saved and loaded again.
+		if ( entity.Components.Get<Rigidbody>() is { } body && entity.SimulatesHere )
+			body.MotionEnabled = !hidden;
+		entity.Components.Get<Doom3Door>()?.HiddenChanged();
 	}
+}
 
-	internal static bool IsHidden( Doom3Entity entity ) => Parts( entity ).FirstOrDefault() is { } part && !part.Enabled;
+/// <summary>
+/// An entity bound with <c>bindPosition</c>: it moves with what it's bound to but doesn't turn with it (idEntity::Bind
+/// with orientated false, gamex86.dll 0x100228c0). It's a child of its master like any bound entity, and keeps the turn it
+/// had in the world when it was bound (or last had its angles set) whatever its master does.
+/// </summary>
+[Title( "Doom 3 Bind Position" ), Category( "Doom 3" ), Icon( "push_pin" )]
+public sealed class Doom3BindPosition : Component
+{
+	[Property] public Rotation Turn { get; set; } = Rotation.Identity;
 
-	static void Remove( Doom3Entity entity, ScriptRuntime runtime )
+	/// <summary>Keeps the turn it has in the world now.</summary>
+	public void Keep() => Turn = WorldRotation;
+
+	protected override void OnUpdate()
 	{
-		var script = entity.Script;
-		script.IsRemoved = true;
-		runtime.KillThreadsOf( script );
-		runtime.StartMethod( script, "destroy" );
-		// Clients remove their own copy of it when the host tells them.
-		Doom3EntitySync.Get( entity.Scene )?.Removed( entity );
-		entity.GameObject.Destroy();
+		// The host moves it; clients are given where it is in its master.
+		if ( Doom3EntitySync.IsAuthority )
+			WorldRotation = Turn;
 	}
 }

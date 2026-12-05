@@ -52,6 +52,28 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <summary>The worldspawn of a map, which starts the map's script.</summary>
 	[Property] public bool IsWorld { get; set; }
 
+	/// <summary>The game's C++ class for it (its entityDef's <c>spawnclass</c>), which decides what hiding it does.</summary>
+	[Property] public string SpawnClass { get; set; }
+
+	/// <summary>
+	/// It has the <c>hide</c> key, so it starts hidden (idEntity::Spawn). Every machine builds it and hides its own copy;
+	/// scripts show it on the host, and <see cref="Doom3EntitySync"/> tells the clients.
+	/// </summary>
+	[Property] public bool StartHidden { get; set; }
+
+	/// <summary>Whether it's hidden on this machine now (the game's fl.hidden, which <c>isHidden</c> reads).</summary>
+	public bool IsHidden { get; internal set; }
+
+	/// <summary>
+	/// Whether its rigidbody simulates on this machine when it's shown: on the host, unless it's a pickup (which rides what
+	/// it's bound to). Clients never simulate map props: a loose one is the host's network object, a bound one is moved by
+	/// <see cref="Doom3EntitySync"/>. The same rule as <see cref="OnStart"/>'s.
+	/// </summary>
+	internal bool SimulatesHere => Doom3EntitySync.IsAuthority && Components.Get<BaseInventoryItem>() is null && Components.Get<Doom3Ammo>() is null;
+
+	bool startHiddenDone;
+	List<string> resolvedTargets;
+
 	ScriptEntity script;
 
 	/// <summary>The entity's GUIs (its <c>gui</c>, <c>gui2</c>, <c>gui3</c> and those its materials name), as they're enabled.</summary>
@@ -84,6 +106,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	protected override void OnEnabled()
 	{
+		// Before the sync system is told of it, which on a client gives it what the host did to it since (shown, say).
+		ApplyStartHidden();
 		Doom3ScriptSystem.Get( Scene )?.Register( this );
 		Doom3EntitySync.Get( Scene )?.Register( this );
 	}
@@ -112,22 +136,67 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	protected override void OnDestroy()
 	{
 		if ( IsWorld )
+		{
 			Doom3EntitySync.Get( Scene )?.MapGone( this );
+			Doom3ScriptSystem.Get( Scene )?.MapGone( this );
+		}
+	}
+
+	/// <summary>Hides it on this machine once, if it starts hidden (see <see cref="StartHidden"/>).</summary>
+	internal void ApplyStartHidden()
+	{
+		if ( !StartHidden || startHiddenDone )
+			return;
+		startHiddenDone = true;
+		Doom3EntityEvents.SetHidden( this, true );
 	}
 
 	/// <summary>
-	/// Activate everything that this targets. From idEntity::ActivateTargets (gamex86.dll 0x1001f100), each target's GUIs
-	/// are triggered too. On the host only.
+	/// The names of what it targets that were there when the map spawned, in the order of its keys: what
+	/// <c>numTargets</c> counts and <c>getTarget</c> indexes (see <see cref="Doom3ScriptSystem.WasSpawned"/>). Worked out
+	/// the first time it's needed, by when every entity of the map has been registered.
+	/// </summary>
+	public IReadOnlyList<string> ResolvedTargets
+	{
+		get
+		{
+			if ( resolvedTargets is not null )
+				return resolvedTargets;
+			var system = Doom3ScriptSystem.Get( Scene );
+			if ( system is null )
+				return Targets;
+			return resolvedTargets = Targets.Where( system.WasSpawned ).ToList();
+		}
+	}
+
+	/// <summary>Every entity that it targets and that's still there, in order.</summary>
+	public IEnumerable<Doom3Entity> TargetEntities()
+	{
+		var system = Doom3ScriptSystem.Get( Scene );
+		if ( system is null )
+			yield break;
+		foreach ( var name in ResolvedTargets.ToArray() )
+			if ( system.Find( name, GameObject ) is { } target && target.IsValid() )
+				yield return target;
+	}
+
+	/// <summary>
+	/// Activate everything that this targets. From idEntity::ActivateTargets (gamex86.dll 0x1001f100): in the order of its
+	/// targets, each is activated at once (ProcessEvent) and its GUIs are triggered. On the host only.
 	/// </summary>
 	public void ActivateTargets( GameObject activator )
 	{
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
-		foreach ( var target in Targets )
+		foreach ( var target in Targets.ToArray() )
 			Activate( Scene, target, activator, triggerGuis: true );
 	}
 
-	/// <summary>What a trigger does when it goes off: activate its targets, then run its script. On the host only.</summary>
+	/// <summary>
+	/// What a trigger does when it goes off: activate its targets, then run its script, as idTrigger_Multi's TriggerAction
+	/// (gamex86.dll 0x1009db50), idTrigger_EntityName's (0x1009e220) and idTrigger_Count's (0x1009cc70) do. On the host
+	/// only.
+	/// </summary>
 	public void Fire( GameObject activator )
 	{
 		if ( !Doom3EntitySync.IsAuthority )
@@ -137,8 +206,28 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	}
 
 	/// <summary>
+	/// Remove the entity, on the host, and have clients remove theirs. Its script threads end and its object's destructor
+	/// runs.
+	/// </summary>
+	public void Remove()
+	{
+		if ( !Doom3EntitySync.IsAuthority || !this.IsValid() )
+			return;
+		var runtime = Doom3ScriptSystem.Get( Scene )?.ExistingRuntimeFor( this );
+		if ( runtime is not null )
+		{
+			Script.IsRemoved = true;
+			runtime.KillThreadsOf( Script );
+			runtime.StartMethod( Script, "destroy" );
+		}
+		Doom3EntitySync.Get( Scene )?.Removed( this );
+		GameObject.Destroy();
+	}
+
+	/// <summary>
 	/// Run the script function that the <c>call</c> key names, as triggers do once they've activated their targets
-	/// (that order is assumed). On the host only, where scripts run.
+	/// (idTrigger::CallScript, gamex86.dll 0x1009c8c0: a new thread with no self, DelayedStart( 0 ), 0x10140e90, so it runs
+	/// when the frame's events are serviced, not inside the trigger). On the host only, where scripts run.
 	/// </summary>
 	public void CallScript()
 	{
@@ -148,11 +237,39 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			Doom3ScriptSystem.Get( Scene )?.Call( this, function, "call" );
 	}
 
-	/// <summary>Do what being activated does to this entity. On the host only.</summary>
+	/// <summary>
+	/// Do what being activated does to this entity. On the host only. Besides its components' own (doors, triggers,
+	/// targets...), from base gamex86.dll:
+	/// <list type="bullet">
+	/// <item>idStaticEntity (0x10052fd0): one with a <c>hide</c> key (any value) is shown if it's hidden and hidden if it's
+	/// not. Its shader parms 4, 5 and 7 change too, which waits for shader parms.</item>
+	/// <item>idMoveable and idBarrel (0x1005a4a0): shown, its physics woken (unless <c>notPushable</c>) and given its
+	/// <c>init_velocity</c>, after <c>init_velocityDelay</c> seconds if that's set. <c>init_avelocity</c> isn't done.</item>
+	/// </list>
+	/// </summary>
 	public void Activate( GameObject activator )
 	{
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
+		switch ( SpawnClass )
+		{
+			case "idStaticEntity" when Keys.ContainsKey( "hide" ):
+				Doom3EntitySync.Hide( this, !IsHidden );
+				break;
+			case "idMoveable" or "idBarrel":
+				Doom3EntitySync.Hide( this, false );
+				if ( Components.Get<Rigidbody>() is { } body && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( this, "notPushable" ), true ) == 0 )
+				{
+					var velocity = Doom3EntityEvents.Vector( Doom3EntityEvents.Value( this, "init_velocity" ) );
+					float delay = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( this, "init_velocityDelay" ), false );
+					body.Sleeping = false;
+					if ( delay == 0 )
+						body.Velocity = velocity;
+					else
+						Doom3ScriptSystem.Get( Scene )?.Post( this, delay, () => { if ( body.IsValid() ) { body.Sleeping = false; body.Velocity = velocity; } } );
+				}
+				break;
+		}
 		foreach ( var activatable in Components.GetAll<IDoom3Activatable>() )
 			activatable.Activate( activator );
 	}

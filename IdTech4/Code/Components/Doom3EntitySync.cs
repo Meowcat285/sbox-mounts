@@ -266,7 +266,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	/// <summary>What the outermost entity that it's bound to (or it) is under: the map's own parent.</summary>
-	static GameObject MapParentOf( GameObject go )
+	internal static GameObject MapParentOf( GameObject go )
 	{
 		var top = go;
 		for ( var at = go.Parent; at.IsValid() && at != at.Scene; at = at.Parent )
@@ -277,8 +277,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	/// <summary>
 	/// Its master's number and where it is in its master, or -1 and where it is in the world. Not in its parent's space
-	/// when it's bound to nothing: an entity that's unbound goes to the scene's root on the host, and stays under the map
-	/// on clients.
+	/// when it's bound to nothing, so that it doesn't matter what an unbound entity is under (the map's parent on the host
+	/// since 2026-12-04, the map on clients).
 	/// </summary>
 	static (int Master, Vector3 Position, Rotation Rotation) Placement( Doom3Entity entity )
 	{
@@ -336,14 +336,26 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	// ---- On the host
 
-	/// <summary>Hides or shows an entity, and on the host keeps that for clients and sends it to them.</summary>
+	/// <summary>
+	/// Hides or shows an entity, and on the host keeps that for clients and sends it to them. A door hides and shows its
+	/// whole team (idDoor::Hide / Show, gamex86.dll 0x1005eda0 / 0x10061b90, go to the team master and walk the team),
+	/// each member being kept and sent as itself.
+	/// </summary>
 	public static void Hide( Doom3Entity entity, bool hidden )
 	{
-		Doom3EntityEvents.SetHidden( entity, hidden );
-		if ( !IsAuthority || entity.Number < 0 || Get( entity.Scene ) is not { } sync )
+		if ( !entity.IsValid() )
 			return;
-		sync.Track( entity.Number ).Hidden = hidden ? 1 : 0;
-		sync.Queue( new Change( HiddenTag, entity.Number, hidden, 0 ) );
+		var members = entity.Components.Get<Doom3Door>() is { } door
+			? door.TeamDoors().Select( x => x.Components.Get<Doom3Entity>() ).Where( x => x.IsValid() ).Prepend( entity ).Distinct().ToArray()
+			: [entity];
+		foreach ( var member in members )
+		{
+			Doom3EntityEvents.SetHidden( member, hidden );
+			if ( !IsAuthority || member.Number < 0 || Get( member.Scene ) is not { } sync )
+				continue;
+			sync.Track( member.Number ).Hidden = hidden ? 1 : 0;
+			sync.Queue( new Change( HiddenTag, member.Number, hidden, 0 ) );
+		}
 	}
 
 	/// <summary>The host is about to remove an entity: clients remove theirs.</summary>

@@ -74,11 +74,34 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>What's made of each entity, by its name, to bind to.</summary>
 	readonly Dictionary<string, GameObject> entityObjects = new( StringComparer.Ordinal );
 
+	/// <summary>Names that scripts or other entities could hide, show or remove (see <see cref="ReferencedNames"/>).</summary>
+	HashSet<string> referencedNames;
+
+	/// <summary>
+	/// The names that something could hide, show or remove: those the game's scripts name (every string constant of the
+	/// compiled scripts, <c>$name</c>s among them) and those that the map's entities target. A <c>func_static</c> with
+	/// one of them isn't batched into the world, so that it can be. Scripts that make names up as they run
+	/// (<c>sys.getEntity( "x" + n )</c>) aren't covered.
+	/// </summary>
+	HashSet<string> ReferencedNames()
+	{
+		var names = new HashSet<string>( StringComparer.Ordinal );
+		foreach ( var constant in mount.Scripts?.Constants ?? [] )
+			if ( constant.Ref is string text && text.Length > 0 )
+				names.Add( text );
+		foreach ( var entity in map.Entities )
+			foreach ( var (key, value) in entity.Values )
+				if ( key.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) && !string.IsNullOrEmpty( value ) )
+					names.Add( value );
+		return names;
+	}
+
 	/// <param name="scenePath">The map's scene in the mount, which clients that join build it from.</param>
 	public void Build( string scenePath )
 	{
 		batches = new MapBatches( mount, prefix, kept );
 		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
+		referencedNames = ReferencedNames();
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
 		// The world starts the map's script.
@@ -377,12 +400,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( className.Equals( "light", StringComparison.OrdinalIgnoreCase ) )
 			light = AddLight( entity );
 
-		// Those that are hidden until something shows them.
-		if ( entity.Bool( "hide" ) )
-		{
-			Remember( light );
-			return;
-		}
+		// Those with "hide" are built like the rest and start hidden on every machine (Doom3Entity.StartHidden), so that
+		// scripts can show them.
+		bool hidden = entity.Bool( "hide" );
+		var spawnClass = Value( "spawnclass" ) ?? "";
 
 		// Weapons and ammo that can be picked up, as the mount's prefabs of them.
 		if ( mount.FindItemPrefab( className ) is { } itemPath && PrefabFile.Load( $"mount://{mount.Ident}/{itemPath}" ) is { } prefab )
@@ -392,17 +413,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			// One bound to another entity is a map entity like the rest, built on every machine and riding its master
 			// (Doom3Entity turns its motion off): a network object under the map's objects would reach clients without its
 			// parent. Doom3Weapon makes the host's a network object when it's taken; Doom3Ammo has clients remove theirs.
-			if ( MasterOf( entity ) is not null )
+			// A hidden one is too, so that it's shown by number (no base map has one).
+			if ( MasterOf( entity ) is not null || hidden )
 			{
 				item.NetworkMode = NetworkMode.Never;
-				AddInfo( entity, item, entity.Name, number );
+				AddInfo( entity, item, entity.Name, number, spawnClass, hidden );
 			}
 			item.Enabled = true;
 			Remember( item );
 			return;
 		}
 
-		var spawnClass = Value( "spawnclass" ) ?? "";
 		var model = Value( "model" );
 		string key = null;
 		GameObject go = null;
@@ -429,7 +450,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( made is null && !string.IsNullOrEmpty( entity.Name ) )
 			made = Place( entity, false );
 		if ( made is not null )
-			AddInfo( entity, made, entity.Name, number );
+			AddInfo( entity, made, entity.Name, number, spawnClass, hidden );
 		Remember( made );
 
 		void Remember( GameObject made )
@@ -442,8 +463,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>Those that move, whose colliders follow them.</summary>
 	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater" or "idMover" or "idBobber" or "idPendulum";
 
-	/// <summary>Whether an entity is never moved: of a class that isn't, and not bound to anything, which might be.</summary>
-	bool IsStatic( MapEntity entity ) => staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null;
+	/// <summary>
+	/// Whether an entity is never moved or changed, so that it can be batched into the world: of a class that isn't
+	/// moved, not bound to anything (which might move it), not hidden, and not named by scripts or targets (which might
+	/// hide, show or remove it).
+	/// </summary>
+	bool IsStatic( MapEntity entity ) => staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null && !entity.Bool( "hide" )
+		&& (string.IsNullOrEmpty( entity.Name ) || !referencedNames.Contains( entity.Name ));
 
 	/// <summary>Whether an entity's collider follows it when it's moved.</summary>
 	bool CollidesMoving( MapEntity entity, string spawnClass ) => Moves( spawnClass ) || MasterOf( entity ) is not null;
@@ -468,17 +494,71 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				go ??= Place( entity, false );
 				behavior = AddMover( spawnClass, go, value );
 				break;
-			case "idTrigger_Multi":
+			case "idTrigger_Multi" or "idTrigger_EntityName":
 				go ??= Place( entity, false );
-				behavior = AddTrigger( go, brushModel, value );
+				behavior = AddTrigger( go, brushModel, value, spawnClass == "idTrigger_EntityName" );
 				break;
 			case "idTrigger_Count":
+			{
+				// Spawn 0x1009cc20: count (1), delay (0); repeat is read when it's reached (0x1009e900).
 				go ??= Place( entity, false );
-				behavior = go.AddComponent<Doom3CountTrigger>();
-				var counter = (Doom3CountTrigger)behavior;
+				var counter = go.AddComponent<Doom3CountTrigger>();
 				counter.Count = (int)Number( value( "count" ), 1 );
 				counter.Repeat = Number( value( "repeat" ), 0 ) != 0;
 				counter.Delay = Number( value( "delay" ), 0 );
+				behavior = counter;
+				break;
+			}
+			case "idTrigger_Timer":
+			{
+				// Spawn 0x1009e600: random (1), wait (1), start_on, delay (0), onName, offName.
+				go ??= Place( entity, false );
+				var timer = go.AddComponent<Doom3TimerTrigger>();
+				timer.Random = Number( value( "random" ), 1 );
+				timer.Wait = Number( value( "wait" ), 1 );
+				timer.StartOn = Flag( value( "start_on" ) );
+				timer.Delay = Number( value( "delay" ), 0 );
+				timer.OnName = value( "onName" ) ?? "";
+				timer.OffName = value( "offName" ) ?? "";
+				if ( timer.Random >= timer.Wait && timer.Wait >= 0 )
+				{
+					timer.Random = timer.Wait - 0.001f;
+					Log.Warning( $"idTrigger_Timer '{entity.Name}' at ({entity.Origin}) has random >= wait" );
+				}
+				behavior = timer;
+				break;
+			}
+			case "idTrigger_Touch":
+			{
+				go ??= Place( entity, false );
+				var touch = go.AddComponent<Doom3TouchTrigger>();
+				touch.On = Flag( value( "start_on" ) );
+				if ( brushModel is not null && collision?.Models.GetValueOrDefault( brushModel ) is { Count: > 0 } polygons )
+					touch.Box = BBox.FromPoints( polygons.SelectMany( x => x.Points ) );
+				behavior = touch;
+				break;
+			}
+			case "idTrigger_Hurt" or "idTrigger_Fade":
+				go ??= Place( entity, false );
+				behavior = go.AddComponent<Doom3UnfinishedTrigger>();
+				((Doom3UnfinishedTrigger)behavior).ClassName = spawnClass;
+				break;
+			case "idActivator":
+			{
+				// Spawn 0x10051050: stay_on, start_off.
+				go ??= Place( entity, false );
+				var activator = go.AddComponent<Doom3Activator>();
+				activator.StayOn = Flag( value( "stay_on" ) );
+				activator.On = !Flag( value( "start_off" ) );
+				behavior = activator;
+				break;
+			}
+			case "idTarget" or "idTarget_Remove" or "idTarget_Show" or "idTarget_LockDoor" or "idTarget_SetKeyVal" or "idTarget_CallObjectFunction"
+				or "idTarget_EnableLevelWeapons" or "idTarget_RemoveWeapons" or "idTarget_Tip" or "idTarget_GiveEmail" or "idTarget_GiveSecurity"
+				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idObjective" or "idObjectiveComplete":
+				go ??= Place( entity, false );
+				behavior = go.AddComponent<Doom3Target>();
+				((Doom3Target)behavior).ClassName = spawnClass;
 				break;
 			default:
 				return go;
@@ -486,17 +566,27 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return go;
 	}
 
-	/// <summary>An entity's name, keys and targets, for scripts and what activates it, and its number in the map.</summary>
-	Doom3Entity AddInfo( MapEntity entity, GameObject go, string name, int number )
+	/// <summary>
+	/// An entity's name, keys and targets, for scripts and what activates it, and its number in the map. One that's
+	/// <paramref name="hidden"/> (the <c>hide</c> key) starts hidden on whichever machine plays the map.
+	/// </summary>
+	Doom3Entity AddInfo( MapEntity entity, GameObject go, string name, int number, string spawnClass = null, bool hidden = false )
 	{
 		var info = go.Components.Get<Doom3Entity>() ?? go.AddComponent<Doom3Entity>();
 		info.EntityName = name;
 		info.Number = number;
 		info.Mount = mount.Ident;
+		info.SpawnClass = spawnClass;
 		info.Keys = entity.Values.ToDictionary( x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase );
-		// The game's targets are the keys that start with "target".
-		info.Targets = entity.Values.Where( x => x.Key.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) && x.Key[6..].All( char.IsAsciiDigit ) )
+		// The game's targets are the values of the keys that start with "target" (idGameLocal::GetTargets, gamex86.dll
+		// 0x1003c8e0, a prefix match ignoring case), in key order; those naming nothing are dropped when it's first asked.
+		info.Targets = entity.Values.Where( x => x.Key.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) )
 			.Select( x => x.Value ).Where( x => !string.IsNullOrWhiteSpace( x ) ).ToList();
+		// Doom3Entity hides it whenever it's enabled, on every machine and every load of the map's scene. That can already
+		// happen while the map is built (an object being enabled again as it's bound), so the saved scene may hold its parts
+		// turned off; that's harmless, as showing turns them on by rule rather than from anything remembered (checked on
+		// mc_underground's file: 156 parts of its 100 hidden entities were saved off, and showing them worked after loading).
+		info.StartHidden = hidden;
 		return info;
 	}
 
@@ -537,6 +627,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		door.Duration = MathF.Abs( duration );
 		door.Wait = Number( value( "wait" ), 3 );
 		door.Toggle = Flag( value( "toggle" ) );
+		door.IsToggleKey = door.Toggle;
 		door.Crusher = Flag( value( "crusher" ) );
 		door.NoTouch = Flag( value( "no_touch" ) );
 		door.StartOpen = Flag( value( "start_open" ) );
@@ -601,19 +692,54 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>
-	/// A trigger, which players touch if it has brushes. They're the box around its brushes' polygons, not their
-	/// shape.
+	/// A trigger_multiple / once / relay or trigger_entityname, which is touched if it has brushes. They're the box around
+	/// its brushes' polygons, not their shape. Keys from idTrigger_Multi::Spawn (base gamex86.dll 0x1009f090) and
+	/// idTrigger_EntityName::Spawn (0x1009e000): wait (0.5), random, delay, random_delay (each cut to the other less 1 if
+	/// it's not less, with a warning), triggerFirst; Multi also requires (not done), toggleTriggerFirst (read when touched,
+	/// 0x1009de16), triggerWithSelf, facing and angleLimit (read when it goes off, 0x1009da20), and who may touch it:
+	/// players unless <c>noTouch</c> or <c>noClient</c>, others with <c>anyTouch</c> or <c>noClient</c>; a
+	/// <c>flashlight_trigger</c> is only touched by the flashlight, which the mount hasn't got. EntityName has
+	/// <c>entityname</c>.
 	/// </summary>
-	Doom3Trigger AddTrigger( GameObject go, string brushModel, Func<string, string> value )
+	Doom3Trigger AddTrigger( GameObject go, string brushModel, Func<string, string> value, bool isEntityName )
 	{
 		var trigger = go.AddComponent<Doom3Trigger>();
 		trigger.Wait = Number( value( "wait" ), 0.5f );
 		trigger.Random = Number( value( "random" ), 0 );
 		trigger.Delay = Number( value( "delay" ), 0 );
 		trigger.RandomDelay = Number( value( "random_delay" ), 0 );
-		// Players can't touch noClient ones; nothing else touches triggers in the mount.
-		trigger.NoTouch = Flag( value( "noTouch" ) ) || Flag( value( "noClient" ) ) || brushModel is null;
+		var className = isEntityName ? "idTrigger_EntityName" : "idTrigger_Multi";
+		// 0x1009f100: only a random that isn't 0.
+		if ( trigger.Random != 0 && trigger.Random >= trigger.Wait && trigger.Wait >= 0 )
+		{
+			trigger.Random = trigger.Wait - 1;
+			Log.Warning( $"{className} '{go.Name}' has random >= wait" );
+		}
+		if ( trigger.RandomDelay != 0 && trigger.RandomDelay >= trigger.Delay && trigger.Delay >= 0 )
+		{
+			trigger.RandomDelay = trigger.Delay - 1;
+			Log.Warning( $"{className} '{go.Name}' has random_delay >= delay" );
+		}
 		trigger.TriggerFirst = Flag( value( "triggerFirst" ) );
+		if ( isEntityName )
+		{
+			trigger.EntityNameFilter = value( "entityname" ) ?? "";
+			if ( trigger.EntityNameFilter.Length == 0 )
+				Log.Warning( $"idTrigger_EntityName '{go.Name}' doesn't have 'entityname' key specified" );
+		}
+		else
+		{
+			trigger.ToggleTriggerFirst = Flag( value( "toggleTriggerFirst" ) );
+			trigger.TriggerWithSelf = Flag( value( "triggerWithSelf" ) );
+			trigger.Facing = Flag( value( "facing" ) );
+			trigger.AngleLimit = Number( value( "angleLimit" ), 30 );
+			(trigger.TouchClient, trigger.TouchOther) = Flag( value( "anyTouch" ) ) ? (true, true)
+				: Flag( value( "noTouch" ) ) ? (false, false)
+				: Flag( value( "noClient" ) ) ? (false, true)
+				: (true, false);
+			if ( Flag( value( "flashlight_trigger" ) ) )
+				(trigger.TouchClient, trigger.TouchOther) = (false, false);
+		}
 
 		if ( brushModel is not null && collision?.Models.GetValueOrDefault( brushModel ) is { Count: > 0 } polygons )
 		{
@@ -623,8 +749,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			collider.Scale = box.Size;
 			collider.IsTrigger = true;
 		}
-		else
-			trigger.NoTouch = true;
+		// Without brushes (relays) nothing's ever in it.
 		return trigger;
 	}
 
