@@ -24,11 +24,23 @@ public interface IDoom3ScriptEvents
 /// <summary>
 /// A map entity's name, keys and what it targets, so that triggers, doors and scripts can find it. The game's targets
 /// are every key that starts with <c>target</c>.
+/// <para>
+/// In multiplayer every machine builds the map itself, and what the entity does (being activated, firing, calling
+/// scripts) happens on the host only; <see cref="Doom3EntitySync"/> carries the outcome to the clients by
+/// <see cref="Number"/>.
+/// </para>
 /// </summary>
 [Title( "Doom 3 Entity" ), Category( "Doom 3" ), Icon( "label" )]
 public sealed class Doom3Entity : Component, IScriptEventHandler
 {
 	[Property] public string EntityName { get; set; }
+
+	/// <summary>
+	/// Which of its map's entities it is (its place in the <c>.map</c> file), or -1 for one that isn't a map's. Every
+	/// machine builds the map from the same files, so it's the same everywhere, which object ids aren't. The scene is
+	/// taken to hold one Doom 3 map, as a MapInstance loads one.
+	/// </summary>
+	[Property] public int Number { get; set; } = -1;
 	[Property] public List<string> Targets { get; set; } = [];
 
 	/// <summary>The entity's own keys in the map, which scripts read with <c>getKey</c>.</summary>
@@ -53,9 +65,11 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	internal void RemoveGui( Doom3Gui gui ) => Guis.Remove( gui );
 
-	/// <summary>Its GUIs' <c>onTrigger</c> runs, as the game's TriggerGuis (gamex86.dll 0x1001c9a0) does.</summary>
+	/// <summary>Its GUIs' <c>onTrigger</c> runs, as the game's TriggerGuis (gamex86.dll 0x1001c9a0) does. On the host only.</summary>
 	public void TriggerGuis()
 	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		foreach ( var gui in Guis.ToArray() )
 			if ( gui.IsValid() )
 				gui.Trigger();
@@ -68,59 +82,85 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	public string Key( string key ) => Keys?.GetValueOrDefault( key );
 
-	protected override void OnEnabled() => Doom3ScriptSystem.Get( Scene )?.Register( this );
+	protected override void OnEnabled()
+	{
+		Doom3ScriptSystem.Get( Scene )?.Register( this );
+		Doom3EntitySync.Get( Scene )?.Register( this );
+	}
 
 	protected override void OnDisabled()
 	{
 		Doom3ScriptSystem.Get( Scene )?.Unregister( this );
+		Doom3EntitySync.Get( Scene )?.Unregister( this );
 		if ( script is not null )
 			script.IsRemoved = true;
 	}
 
 	protected override void OnStart()
 	{
+		// A loose prop that clients build themselves is moved by the host's copy (see Doom3EntitySync). A pickup that's a
+		// map entity is one bound to another, which it rides everywhere, as its class (idItem) isn't a moveable one. Here
+		// rather than in the map, as the scene it's saved to doesn't keep the flag on a prefab's copy.
+		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
+			body.MotionEnabled = false;
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		if ( IsWorld )
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 	}
 
+	protected override void OnDestroy()
+	{
+		if ( IsWorld )
+			Doom3EntitySync.Get( Scene )?.MapGone( this );
+	}
+
 	/// <summary>
 	/// Activate everything that this targets. From idEntity::ActivateTargets (gamex86.dll 0x1001f100), each target's GUIs
-	/// are triggered too.
+	/// are triggered too. On the host only.
 	/// </summary>
 	public void ActivateTargets( GameObject activator )
 	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		foreach ( var target in Targets )
 			Activate( Scene, target, activator, triggerGuis: true );
 	}
 
-	/// <summary>What a trigger does when it goes off: activate its targets, then run its script.</summary>
+	/// <summary>What a trigger does when it goes off: activate its targets, then run its script. On the host only.</summary>
 	public void Fire( GameObject activator )
 	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		ActivateTargets( activator );
 		CallScript();
 	}
 
 	/// <summary>
 	/// Run the script function that the <c>call</c> key names, as triggers do once they've activated their targets
-	/// (that order is assumed).
+	/// (that order is assumed). On the host only, where scripts run.
 	/// </summary>
 	public void CallScript()
 	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		if ( Key( "call" ) is { Length: > 0 } function )
 			Doom3ScriptSystem.Get( Scene )?.Call( this, function, "call" );
 	}
 
-	/// <summary>Do what being activated does to this entity.</summary>
+	/// <summary>Do what being activated does to this entity. On the host only.</summary>
 	public void Activate( GameObject activator )
 	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		foreach ( var activatable in Components.GetAll<IDoom3Activatable>() )
 			activatable.Activate( activator );
 	}
 
-	/// <summary>Activate every entity with a name, and trigger their GUIs if asked.</summary>
+	/// <summary>Activate every entity with a name, and trigger their GUIs if asked. On the host only.</summary>
 	public static void Activate( Scene scene, string name, GameObject activator, bool triggerGuis = false )
 	{
-		if ( scene is null || string.IsNullOrEmpty( name ) )
+		if ( scene is null || string.IsNullOrEmpty( name ) || !Doom3EntitySync.IsAuthority )
 			return;
 		foreach ( var entity in scene.GetAllComponents<Doom3Entity>().Where( x => string.Equals( x.EntityName, name, StringComparison.OrdinalIgnoreCase ) ).ToArray() )
 		{
@@ -142,6 +182,27 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( Doom3Gui.EntityEvent( this, ref call ) )
 			return true;
 		return Doom3EntityEvents.TryCall( this, ref call );
+	}
+
+	// ---- The messages of Doom3EntitySync. They're static, as no map object is a network object, and here because an
+	// RPC needs a type that the TypeLibrary knows, which a component is.
+
+	/// <summary>A client asks the host for everything that happened in the map before it joined.</summary>
+	[Rpc.Host]
+	internal static void RequestSync()
+	{
+		if ( Rpc.Caller is { } caller && Sandbox.Game.ActiveScene is { } scene )
+			Doom3EntitySync.Get( scene )?.SendState( caller );
+	}
+
+	/// <summary>What changed on the host, or the whole state for one client (see <see cref="Doom3EntitySync"/> for the layout).</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void ReceiveSync( byte[] data )
+	{
+		if ( Networking.IsHost || data is null )
+			return;
+		if ( Sandbox.Game.ActiveScene is { } scene )
+			Doom3EntitySync.Get( scene )?.Receive( data );
 	}
 
 	bool IScriptEventHandler.IsBusy => Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ).Any( x => x.IsScriptBusy );

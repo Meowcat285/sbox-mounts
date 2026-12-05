@@ -81,15 +81,17 @@ sealed class WeaponPrefabLoader( WeaponDescription weapon ) : ItemPrefabLoader
 /// Builds the prefab of an item that gives ammo.
 /// </summary>
 /// <param name="type">The kind of ammo, such as <c>ammo_bullets</c>.</param>
-sealed class AmmoPrefabLoader( string title, string model, string type, int amount ) : ItemPrefabLoader
+/// <param name="sound">Its <c>snd_acquire</c>, or null.</param>
+sealed class AmmoPrefabLoader( string title, string model, string type, int amount, string sound ) : ItemPrefabLoader
 {
 	protected override (string Title, string Model) Describe() => (title, model);
 
 	protected override void Build( GameObject root )
 	{
-		var pickup = root.AddComponent<BaseAmmoPickup>();
-		pickup.DisplayName = title;
+		var pickup = root.AddComponent<Doom3Ammo>();
+		pickup.Mount = Host.Ident;
 		pickup.AmmoType = Host.FindAmmo( type );
 		pickup.Amount = amount;
+		pickup.Sound = sound;
 	}
 }

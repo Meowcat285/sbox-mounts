@@ -289,7 +289,7 @@ public abstract class IdTech4Mount : BaseGameMount
 				continue;
 			int amount = (int)(Lexer.TryParse( Decls.ValueOf( entity, ammo.Key ) ?? "", out float value ) ? value : 0);
 			var title = Localize( Decls.ValueOf( entity, "inv_name" ) ) ?? entity.Name;
-			context.Add( ResourceType.PrefabFile, AmmoPrefabPath( entity.Name ), new AmmoPrefabLoader( title, GameFiles.Normalize( model ), ammo.Type, amount ) { Tags = { "ammo" } } );
+			context.Add( ResourceType.PrefabFile, AmmoPrefabPath( entity.Name ), new AmmoPrefabLoader( title, GameFiles.Normalize( model ), ammo.Type, amount, Decls.ValueOf( entity, "snd_acquire" ) ) { Tags = { "ammo" } } );
 		}
 	}
 
