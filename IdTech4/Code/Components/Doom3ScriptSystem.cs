@@ -5,7 +5,9 @@ namespace IdTech4;
 /// <summary>
 /// Runs Doom 3 scripts in a scene: one <see cref="ScriptRuntime"/> per mount, made when something first needs it (a
 /// map starting its script, later a weapon or a monster), so that scripted things work in any scene, not only in a
-/// Doom 3 map. Scripts run on the host only, at the game's 60 frames a second.
+/// Doom 3 map. Scripts run on the host only, at the game's 60 frames a second. Clients count the frames too and run
+/// what moves by game time alone (bobbers, pendulums and rotaters), following the host's frame count, which it sends
+/// about once a second.
 /// </summary>
 public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, IScriptHost
 {
@@ -15,12 +17,27 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>The most frames run in one engine frame, so that a slow frame doesn't snowball.</summary>
 	const int MaxFramesPerUpdate = 5;
 
+	/// <summary>The most frames a client steers its count by; further from the host's, it jumps there.</summary>
+	const int SteerLimit = 10;
+
+	/// <summary>How much of its difference from the host's frame count a client takes up a second.</summary>
+	const double SteerRate = 5;
+
 	readonly Dictionary<string, ScriptRuntime> runtimes = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, List<Doom3Entity>> entities = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
 	readonly List<Doom3Mover> physics = [];
+	readonly List<Doom3Rotating> rotaters = [];
 	double time, accumulated;
 	long frame;
+
+	/// <summary>The scene time at which the frame count became <see cref="frame"/>.</summary>
+	double frameAt;
+
+	/// <summary>On a client: the host's frame count and the scene time it reached it at, as it last sent them.</summary>
+	long hostFrame;
+	double hostFrameAt;
+	bool hasHostClock;
 
 	/// <summary>
 	/// Game time in milliseconds, which movers run on: frames at 60 a second, rounded up to whole milliseconds as dhewm3
@@ -51,28 +68,99 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	internal ScriptRuntime RuntimeFor( Doom3Entity entity ) => RuntimeFor( entity.Game );
 
-	static bool Runs => !Networking.IsActive || Networking.IsHost;
+	static bool Runs => Doom3EntitySync.IsAuthority;
+
+	/// <summary>The game frames counted so far, which clients take from the host.</summary>
+	internal long Frame => frame;
+
+	/// <summary>The game frames counted so far and the scene time the last of them was reached at, which the host sends clients.</summary>
+	internal (long Frame, double At) Clock => (frame, frameAt);
+
+	/// <summary>
+	/// The game time in milliseconds at a scene time, between frames too, from the last frame reached; at most
+	/// <see cref="MaxFramesPerUpdate"/> frames on.
+	/// </summary>
+	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (at - frameAt) / FrameTime, 0, MaxFramesPerUpdate )) * 1000.0 / 60);
 
 	void Update()
 	{
-		if ( runtimes.Count == 0 && physics.Count == 0 || Scene.IsEditor || !Runs )
+		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 || Scene.IsEditor )
 			return;
+		bool runs = Runs;
 		accumulated = Math.Min( accumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
+		if ( !runs )
+			FollowHost();
 		while ( accumulated >= FrameTime )
 		{
 			accumulated -= FrameTime;
 			time += FrameTime;
 			frame++;
 			// The game runs entities' physics before script threads in a frame, so a mover a script moves starts on the
-			// next frame and a script waiting for one carries on in the frame it stops.
+			// next frame and a script waiting for one carries on in the frame it stops. A client runs only the movers
+			// that move by game time alone; the host's position of the rest reaches it through Doom3EntitySync.
 			int now = GameTime;
 			foreach ( var mover in physics.ToArray() )
-				if ( mover.IsValid() )
+				if ( mover.IsValid() && (runs || mover.RunsEverywhere) )
 					mover.RunPhysics( now );
+			foreach ( var rotater in rotaters.ToArray() )
+				if ( rotater.IsValid() )
+					rotater.RunFrame( frame );
+			if ( !runs )
+				continue;
 			foreach ( var runtime in runtimes.Values )
 				runtime.RunFrame( time );
 		}
+		frameAt = Time.NowDouble - accumulated;
 	}
+
+	/// <summary>
+	/// On a client, takes the host's frame count, which it reached at its scene time <paramref name="hostAt"/>; the frames
+	/// are then steered to it (see <see cref="FollowHost"/>). Bobbers, pendulums and rotaters are then where the host's
+	/// are: their curves never stop, so where they are is a function of the frame count alone, and a jump in it is safe.
+	/// </summary>
+	internal void SetFrame( long hostFrame, double hostAt )
+	{
+		if ( Runs )
+			return;
+		this.hostFrame = hostFrame;
+		hostFrameAt = hostAt;
+		hasHostClock = true;
+	}
+
+	/// <summary>
+	/// On a client, before running this update's frames: where the host's frame count is now is the last one it sent,
+	/// moved on by the host's scene time since, as <see cref="Doom3EntitySync.HostNow"/> tells it (before any message
+	/// has, this machine's scene time, which the engine keeps near the host's). A difference of up to
+	/// <see cref="SteerLimit"/> frames is taken up over a few updates, by running frames sooner (catching up) or later
+	/// (skipping, rather than stepping back); a bigger one, as after a hitch, is jumped.
+	/// </summary>
+	void FollowHost()
+	{
+		if ( !hasHostClock )
+			return;
+		double hostNow = Doom3EntitySync.Get( Scene )?.HostNow ?? Time.NowDouble;
+		double target = hostFrame + (hostNow - hostFrameAt) / FrameTime;
+		double behind = target - (frame + accumulated / FrameTime);
+		if ( Math.Abs( behind ) > SteerLimit )
+		{
+			// One frame before, so that the frame that's run puts everything there.
+			long to = (long)Math.Floor( target );
+			frame = to - 1;
+			time = frame * FrameTime;
+			accumulated = (target - to + 1) * FrameTime;
+			return;
+		}
+		accumulated += behind * FrameTime * Math.Min( 1, Time.Delta * SteerRate );
+	}
+
+	/// <summary>Turn a rotater in this scene's frames.</summary>
+	internal void AddRotater( Doom3Rotating rotater )
+	{
+		if ( !rotaters.Contains( rotater ) )
+			rotaters.Add( rotater );
+	}
+
+	internal void RemoveRotater( Doom3Rotating rotater ) => rotaters.Remove( rotater );
 
 	/// <summary>Run a mover's physics in this scene's frames.</summary>
 	internal void AddPhysics( Doom3Mover mover )

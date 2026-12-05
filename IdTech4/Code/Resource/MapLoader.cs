@@ -26,7 +26,7 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 		var proc = new Proc( files.Read( $"maps/{name}.proc" ) );
 		var collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
 		var map = new MapFile( files.Read( $"maps/{name}.map" ) );
-		new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept ).Build();
+		new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept ).Build( Path );
 	}
 
 	protected override void OnSceneUnloaded() => kept.Clear();
@@ -74,15 +74,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>What's made of each entity, by its name, to bind to.</summary>
 	readonly Dictionary<string, GameObject> entityObjects = new( StringComparer.Ordinal );
 
-	public void Build()
+	/// <param name="scenePath">The map's scene in the mount, which clients that join build it from.</param>
+	public void Build( string scenePath )
 	{
 		batches = new MapBatches( mount, prefix, kept );
 		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
 		AddWorld( world );
 		// The world starts the map's script.
-		if ( map.Entities.FirstOrDefault( x => x.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) ) is { } worldspawn )
-			AddInfo( worldspawn, world, "world" ).IsWorld = true;
+		int worldNumber = map.Entities.FindIndex( x => x.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) );
+		if ( worldNumber >= 0 )
+			AddInfo( map.Entities[worldNumber], world, "world", worldNumber ).IsWorld = true;
 		AddReflections( world );
 		AddSky( world );
 		// The copy of what's drawn that heat haze bends
@@ -90,13 +92,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// The engine leaves models that only blend undrawn until their materials change (see the component)
 		world.AddComponent<Doom3TranslucentDraws>();
 
-		foreach ( var entity in map.Entities )
+		for ( int number = 0; number < map.Entities.Count; number++ )
 		{
+			var entity = map.Entities[number];
 			if ( entity.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) )
 				continue;
 			try
 			{
-				AddEntity( entity );
+				AddEntity( entity, number );
 			}
 			catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException or ArgumentException )
 			{
@@ -108,6 +111,44 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		batches.Build( world );
 		// Last, so that it's drawn after what's as near.
 		batches.BuildPostProcess();
+		SetNetworkModes( world.Scene );
+		// The one object of the map that the host sends to clients that join, which tells them what to build.
+		new GameObject( true, "map source" ).AddComponent<Doom3MapSource>().Path = scenePath;
+	}
+
+	/// <summary>Props that roll around, which may become network objects (see <see cref="SetNetworkModes"/>).</summary>
+	readonly List<GameObject> physicsProps = [];
+
+	/// <summary>
+	/// Every machine builds the map itself, so no object of it goes in the scene snapshot that the host sends to clients
+	/// that join: what it names (models and light records made for the map, and their bindless indices) is only on the
+	/// machine that made it. What happens to entities reaches clients through <see cref="Doom3EntitySync"/>.
+	/// <para>
+	/// Two exceptions are network objects: the item pickups cloned from the mount's prefabs that aren't bound to anything, which already are, and a
+	/// prop that rolls around (a Rigidbody) that isn't bound to anything and has nothing bound to it, as the engine's
+	/// MapInstance does for <c>prop_physics</c>: the host's MapInstance spawns it on the network and clients drop their
+	/// own copy, so the host's physics moves it everywhere. Its model is a <c>mount://</c> path, which clients load
+	/// themselves. A prop that's bound, or has something bound to it, stays local, and the host moves it on clients through
+	/// <see cref="Doom3EntitySync"/> (their copies don't simulate).
+	/// </para>
+	/// </summary>
+	void SetNetworkModes( Scene scene )
+	{
+		foreach ( var root in scene.Children )
+		{
+			if ( root.NetworkMode == NetworkMode.Object )
+				continue;
+			root.NetworkMode = NetworkMode.Never;
+		}
+		foreach ( var prop in physicsProps )
+		{
+			if ( !prop.IsValid() || prop.Parent != scene || prop.Components.GetAll<Doom3Entity>( FindMode.EverythingInDescendants ).Any() )
+				continue;
+			prop.NetworkMode = NetworkMode.Object;
+			// As the engine's map props: anyone can take it over, and it stays when its owner leaves.
+			prop.Network.SetOrphanedMode( NetworkOrphaned.ClearOwner );
+			prop.Network.SetOwnerTransfer( OwnerTransfer.Takeover );
+		}
 	}
 
 	/// <summary>
@@ -316,7 +357,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return any;
 	}
 
-	void AddEntity( MapEntity entity )
+	/// <param name="number">Its place in the map's entities, which every machine numbers it by.</param>
+	void AddEntity( MapEntity entity, int number )
 	{
 		var className = entity.ClassName;
 		var def = Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() );
@@ -347,6 +389,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		{
 			var item = GameObject.Clone( prefab, new Transform( entity.Origin, entity.Rotation ), startEnabled: false );
 			item.Name = entity.ToString();
+			// One bound to another entity is a map entity like the rest, built on every machine and riding its master
+			// (Doom3Entity turns its motion off): a network object under the map's objects would reach clients without its
+			// parent. Doom3Weapon makes the host's a network object when it's taken; Doom3Ammo has clients remove theirs.
+			if ( MasterOf( entity ) is not null )
+			{
+				item.NetworkMode = NetworkMode.Never;
+				AddInfo( entity, item, entity.Name, number );
+			}
 			item.Enabled = true;
 			Remember( item );
 			return;
@@ -379,7 +429,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( made is null && !string.IsNullOrEmpty( entity.Name ) )
 			made = Place( entity, false );
 		if ( made is not null )
-			AddInfo( entity, made, entity.Name );
+			AddInfo( entity, made, entity.Name, number );
 		Remember( made );
 
 		void Remember( GameObject made )
@@ -436,11 +486,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return go;
 	}
 
-	/// <summary>An entity's name, keys and targets, for scripts and what activates it.</summary>
-	Doom3Entity AddInfo( MapEntity entity, GameObject go, string name )
+	/// <summary>An entity's name, keys and targets, for scripts and what activates it, and its number in the map.</summary>
+	Doom3Entity AddInfo( MapEntity entity, GameObject go, string name, int number )
 	{
 		var info = go.Components.Get<Doom3Entity>() ?? go.AddComponent<Doom3Entity>();
 		info.EntityName = name;
+		info.Number = number;
 		info.Mount = mount.Ident;
 		info.Keys = entity.Values.ToDictionary( x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase );
 		// The game's targets are the keys that start with "target".
@@ -956,7 +1007,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = model;
 		if ( isPhysics )
+		{
 			go.AddComponent<Rigidbody>().StartAsleep = true;
+			physicsProps.Add( go );
+		}
 		else
 			collider.Static = !CollidesMoving( entity, spawnClass );
 		return go;

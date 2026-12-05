@@ -33,8 +33,10 @@ public enum Doom3GuiEvent
 /// Players use it as in Doom 3 (<see cref="Doom3GuiFocus"/>): looking at it from near enough focuses it and puts the
 /// cursor where they look, and attack (or use) clicks. In multiplayer there's one GUI for everyone: whatever happens to it
 /// goes to the host, which runs it, carries out the commands its scripts give (scripts run on the host only) and sends it
-/// on to every client, whose copy runs it too, so they stay the same. Clients that join later don't get what happened
-/// before they joined.
+/// on to every client, whose copy runs it too, so they stay the same. The host also keeps what happened to it (the last
+/// value of each state name, and the other events in order, up to <see cref="HistoryLimit"/>), which a client that joins
+/// later replays on its copy, states first. That's an approximation: a GUI's time only runs while a machine draws it,
+/// so copies were never exactly in step, and what was dropped from a long history is lost.
 /// </para>
 /// </summary>
 [Title( "Doom 3 GUI" ), Category( "Doom 3" ), Icon( "tv" )]
@@ -111,8 +113,11 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 	internal IdTech4Mount GameMount => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 
-	/// <summary>What it's known by on every machine: its entity's name and its object's, or its object's id.</summary>
-	public string Key => key ??= Entity.IsValid() && !string.IsNullOrEmpty( Entity.EntityName ) ? $"{Entity.EntityName}/{GameObject.Name}" : GameObject.Id.ToString();
+	/// <summary>
+	/// What it's known by on every machine: its map entity's number and its object's name. Every machine builds the map
+	/// itself, so object ids differ; only a GUI that isn't a numbered entity's goes by its object's id.
+	/// </summary>
+	public string Key => key ??= Entity.IsValid() && Entity.Number >= 0 ? $"{Entity.Number}/{GameObject.Name}" : GameObject.Id.ToString();
 
 	string key;
 
@@ -377,12 +382,15 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			gui.OnHost( (Doom3GuiEvent)kind, x, y, on, name, value, caller );
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	static void ClientsApply( string key, int kind, float x, float y, bool on, string name, string value, Guid by )
 	{
-		if ( Networking.IsHost )
+		if ( Networking.IsHost || Game.ActiveScene is not { } scene )
 			return;
-		if ( Game.ActiveScene is { } scene && Doom3GuiFocus.Get( scene )?.Find( key ) is { } gui )
+		// What happened before the host's state arrives is in its history, so it would run twice.
+		if ( Doom3EntitySync.Get( scene ) is { AwaitingState: true } )
+			return;
+		if ( Doom3GuiFocus.Get( scene )?.Find( key ) is { } gui )
 			gui.Apply( (Doom3GuiEvent)kind, x, y, on, name, value, by );
 	}
 
@@ -407,11 +415,119 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			kind = Doom3GuiEvent.Activate;
 			on = active;
 		}
+		Remember( kind, on, name, value );
 		var commands = Apply( kind, x, y, on, name, value, by );
 		if ( !string.IsNullOrWhiteSpace( commands ) )
 			RunCommands( commands, by );
 		if ( Networking.IsActive )
 			ClientsApply( Key, (int)kind, x, y, on, name, value, by );
+	}
+
+	// ---- History, on the host, for clients that join later.
+
+	/// <summary>The most events (other than state values) kept for clients that join later; the oldest go first.</summary>
+	public const int HistoryLimit = 256;
+
+	/// <summary>An event kept for clients that join later.</summary>
+	struct Recorded
+	{
+		public Doom3GuiEvent Kind;
+		public float X, Y;
+		public bool On;
+		public string Name;
+
+		public Recorded( Doom3GuiEvent kind, float x, float y, bool on, string name )
+		{
+			Kind = kind;
+			X = x;
+			Y = y;
+			On = on;
+			Name = name;
+		}
+	}
+
+	/// <summary>The last value of each state name, by when it was first set.</summary>
+	readonly List<string> stateOrder = [];
+	readonly Dictionary<string, string> stateValues = [];
+	readonly List<Recorded> history = [];
+
+	/// <summary>
+	/// Keeps an event that the host runs. Cursor moves aren't kept: a button keeps where the cursor was when it went down
+	/// or up, which is all a click needs.
+	/// </summary>
+	void Remember( Doom3GuiEvent kind, bool on, string name, string value )
+	{
+		switch ( kind )
+		{
+			case Doom3GuiEvent.Cursor:
+			case Doom3GuiEvent.Focus:
+				return;
+			case Doom3GuiEvent.State:
+				if ( !stateValues.ContainsKey( name ) )
+					stateOrder.Add( name );
+				stateValues[name] = value;
+				return;
+		}
+		float x = 0, y = 0;
+		if ( kind == Doom3GuiEvent.Button && EnsureGui() )
+			(x, y) = (Gui.CursorX, Gui.CursorY);
+		if ( history.Count >= HistoryLimit )
+			history.RemoveAt( 0 );
+		history.Add( new Recorded( kind, x, y, on, name ) );
+	}
+
+	/// <summary>Whether the host has anything of it to give a client that joins.</summary>
+	internal bool HasHistory => stateOrder.Count > 0 || history.Count > 0;
+
+	/// <summary>
+	/// Writes what the host kept: its key, the number of state values and each name and value, then the number of other
+	/// events and each one's kind (a byte), cursor x and y (floats), on (a byte) and name.
+	/// </summary>
+	internal void WriteHistory( ref ByteStream stream )
+	{
+		stream.Write( Key );
+		stream.Write( stateOrder.Count );
+		foreach ( var name in stateOrder )
+		{
+			stream.Write( name );
+			stream.Write( stateValues[name] ?? "" );
+		}
+		stream.Write( history.Count );
+		foreach ( var recorded in history )
+		{
+			stream.Write( (byte)recorded.Kind );
+			stream.Write( recorded.X );
+			stream.Write( recorded.Y );
+			stream.Write( (byte)(recorded.On ? 1 : 0) );
+			stream.Write( recorded.Name ?? "" );
+		}
+	}
+
+	/// <summary>Reads what <see cref="WriteHistory"/> wrote and replays it on this machine's copy, if it has the GUI.</summary>
+	internal static void ReadHistory( ref ByteStream stream, Doom3GuiFocus focus )
+	{
+		var key = stream.Read<string>();
+		var gui = focus?.Find( key );
+		int states = stream.Read<int>();
+		for ( int i = 0; i < states; i++ )
+		{
+			var name = stream.Read<string>() ?? "";
+			var value = stream.Read<string>() ?? "";
+			gui?.Apply( Doom3GuiEvent.State, 0, 0, false, name, value, Guid.Empty );
+		}
+		int events = stream.Read<int>();
+		for ( int i = 0; i < events; i++ )
+		{
+			var kind = (Doom3GuiEvent)stream.Read<byte>();
+			float x = stream.Read<float>(), y = stream.Read<float>();
+			bool on = stream.Read<byte>() != 0;
+			var name = stream.Read<string>() ?? "";
+			if ( gui is null )
+				continue;
+			if ( kind == Doom3GuiEvent.Button )
+				gui.Apply( Doom3GuiEvent.Cursor, x, y, false, "", "", Guid.Empty );
+			gui.Apply( kind, x, y, on, name, "", Guid.Empty );
+		}
 	}
 
 	/// <summary>
@@ -589,7 +705,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		vitals.Health = MathF.Min( vitals.Health + given, vitals.MaxHealth );
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	static void PlayEverywhere( string key, string shader )
 	{
 		if ( Application.IsDedicatedServer || Game.ActiveScene is not { } scene || Doom3GuiFocus.Get( scene )?.Find( key ) is not { } gui )

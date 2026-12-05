@@ -9,6 +9,11 @@ namespace IdTech4;
 /// puts it on the GameObject, in what it's bound to (its parent), so that what's bound to it rides along. It runs in
 /// <see cref="Doom3ScriptSystem"/>'s frames, before the scripts, as the game runs physics before script threads. It needs
 /// nothing from a Doom 3 map: a mover in any scene moves when a script tells it to.
+/// <para>
+/// In multiplayer a func_mover runs on the host only, where scripts move it, and <see cref="Doom3EntitySync"/> carries
+/// where it is to the clients. Bobbers and pendulums move by game time alone, so every machine runs its own on the
+/// host's game time (see <see cref="Doom3ScriptSystem.SetFrame"/>).
+/// </para>
 /// </summary>
 [Title( "Doom 3 Mover" ), Category( "Doom 3" ), Icon( "open_with" )]
 public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatable
@@ -26,6 +31,9 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	}
 
 	[Property] public MoverKind Kind { get; set; }
+
+	/// <summary>Whether every machine runs it (bobbers and pendulums, whose motion is a function of game time), not only the host.</summary>
+	internal bool RunsEverywhere => Kind is MoverKind.Bobbing or MoverKind.Pendulum;
 
 	/// <summary>Seconds a move or rotation takes (<c>move_time</c>, 1 by default; idMover::Spawn 0x1005c200).</summary>
 	[Property] public float MoveTime { get; set; } = 1;
@@ -116,6 +124,21 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 			LocalRotation = rotation;
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>
+	/// Where it is and how it's turned in what it's bound to at a game time in milliseconds, which may fall between
+	/// frames, as its motion has it then; null if it isn't moving, or something else placed it since its last frame. For
+	/// what the host sends clients (see <see cref="Doom3EntitySync"/>).
+	/// </summary>
+	internal (Vector3 Position, Rotation Rotation)? LocalAt( float time )
+	{
+		if ( motion is not { } m || !m.IsMoving && !m.IsRotating || LocalPosition != appliedPosition || LocalRotation != appliedRotation )
+			return null;
+		// As Step works it out for a frame.
+		var origin = m.Spline is not null ? m.Spline.PositionAt( (int)time ) : m.LinearMotion.ValueAt( time );
+		var angles = m.Spline is not null && m.UseSplineAngles ? m.Spline.AnglesAt( (int)time ) : m.AngularMotion.ValueAt( time );
+		return (origin, RotationOf( angles ));
 	}
 
 	/// <summary>A point in the world, in what it's bound to (idEntity::GetLocalCoordinates, 0x10021c80).</summary>

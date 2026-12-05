@@ -1,0 +1,809 @@
+namespace IdTech4;
+
+/// <summary>
+/// Carries what happens to a Doom 3 map's entities from the host to the clients. Every machine builds the map itself
+/// (none of its objects is a network object, see <c>MapBuilder</c>), so an entity is known by its
+/// <see cref="Doom3Entity.Number"/>, which is the same everywhere, and only what changes is sent:
+/// <list type="bullet">
+/// <item>Where an entity is and what it's bound to, compared on the host each fixed update with what was last sent.
+/// Left out are those that never move (static), those that were or were in a network object when they spawned (the
+/// engine moves those), and those that every machine moves itself: rotaters, bobbers and pendulums. Clients play what
+/// they're sent back a little behind the host, between the two messages around that time (snapshot interpolation).</item>
+/// <item>Whether scripts hid or showed it, removed it, and whether a rotater is on and how far it has turned.</item>
+/// <item>About once a second, the host's game clock, which clients follow (see <see cref="Doom3ScriptSystem.SetFrame"/>).</item>
+/// </list>
+/// A client asks for everything whenever its worldspawn is there (when its map is, and again if the worldspawn was
+/// disabled and enabled); the host answers it alone with every entity that's moved or been rebound since it was
+/// spawned, hidden, shown or removed, every rotater, its game frame count and the history of its GUIs. What arrives for
+/// an entity that isn't there yet (the map loads on its own) is kept and given to it when it is. The scene is taken to
+/// hold one Doom 3 map.
+/// <para>
+/// A message (<see cref="Doom3Entity.ReceiveSync"/>) is a byte, 1 for the whole state for a client that joined (then
+/// the host's frame count, a long, and the scene time it reached it at, a double) or 0 for changes (then the host's scene
+/// time, a double, that the message is of), then records, each a tag byte and its data, up to a 0 tag: 1, where an
+/// entity is: its number (int), its master's number (int, -1 for none), position (3 floats) and rotation (x, y, z, w
+/// floats), in its master's space or else the world's; 2, hidden: number, then 1 or 0 (byte); 3, removed: number; 4,
+/// rotater: number, on (byte), seconds turned (float) by a frame (long); 5, a GUI's history (see
+/// <see cref="Doom3Gui.WriteHistory"/>); 6, the game clock: the host's frame count (long) and the scene time it reached it
+/// at (double).
+/// </para>
+/// </summary>
+public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
+{
+	/// <summary>
+	/// Whether this machine runs the map's logic: the host, or any machine that isn't in a network session. Play mode in
+	/// Sandbox is always networked, even alone, so that's the host there.
+	/// </summary>
+	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
+
+	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6;
+
+	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
+	const float SnapDistance = 256;
+
+	/// <summary>
+	/// How long a client waits for the host's answer before it stops holding GUI events back. On hell1 the answer came
+	/// about 35 s after the ask, while the host loaded; an event applied meanwhile would run twice.
+	/// </summary>
+	const float AwaitLimit = 60;
+
+	/// <summary>Seconds between the host's game clocks.</summary>
+	const double ClockInterval = 1;
+
+	/// <summary>Seconds of messages over which a client takes the shortest time that one took to arrive.</summary>
+	const double DelayWindow = 2;
+
+	/// <summary>
+	/// Seconds a second that a client's playback moves toward a new shortest delay, so that it plays back at no more than
+	/// 5% off the host's speed meanwhile. A difference over <see cref="DelaySnap"/> seconds is jumped.
+	/// </summary>
+	const double DelaySlew = 0.05, DelaySnap = 0.25;
+
+	/// <summary>Seconds between the host's fixed updates, which it sends at: the game's (and so the host's) project settings.</summary>
+	static double HostInterval => 1.0 / Math.Max( ProjectSettings.Physics.FixedUpdateFrequency, 1 );
+
+	/// <summary>How far behind the host a client plays what it's sent: two of the host's fixed updates, so that a late message still comes in time.</summary>
+	static double PlaybackDelay => HostInterval * 2;
+
+	/// <summary>Where the host had an entity at a time of its scene, for a client to play back.</summary>
+	readonly struct Snapshot
+	{
+		public readonly double Time;
+		public readonly Vector3 Position;
+		public readonly Rotation Rotation;
+
+		public Snapshot( double time, Vector3 position, Rotation rotation )
+		{
+			Time = time;
+			Position = position;
+			Rotation = rotation;
+		}
+	}
+
+	/// <summary>What's known of an entity, by its number.</summary>
+	sealed class Tracked
+	{
+		public int Number;
+		public Doom3Entity Entity;
+
+		/// <summary>Its func_mover, which moves between fixed updates, if it is one.</summary>
+		public Doom3Mover Mover;
+
+		/// <summary>What it's under when it's bound to nothing: the map's parent.</summary>
+		public GameObject MapParent;
+
+		/// <summary>Never moved here (static, a rotater, a bobber or a pendulum).</summary>
+		public bool Excluded;
+
+		/// <summary>Whether it was, or was in, a network object when it spawned, which the engine moves and removes.</summary>
+		public bool Networked;
+
+		public bool HasSpawn;
+		public int SpawnMaster;
+		public Vector3 SpawnPosition;
+		public Rotation SpawnRotation;
+
+		// On the host: what was last sent.
+		public bool HasSent;
+		public int SentMaster;
+		public Vector3 SentPosition;
+		public Rotation SentRotation;
+
+		// On a client: what the host last sent, and what's being played back, by host time. Every snapshot is in the same
+		// master's space: a change of master is snapped to and starts them again.
+		public bool HasTarget, Moving;
+		public int Master;
+		public Vector3 Position;
+		public Rotation Rotation;
+		public readonly List<Snapshot> Snapshots = [];
+
+		/// <summary>-1 if scripts never hid or showed it, else 1 hidden, 0 shown.</summary>
+		public int Hidden = -1;
+		public bool Removed;
+
+		public bool HasRotater, RotaterOn;
+		public float Turned;
+		public long TurnedAt;
+	}
+
+	/// <summary>A change on the host that isn't a move, waiting for the next message.</summary>
+	struct Change
+	{
+		public byte Tag;
+		public int Number;
+		public bool Flag;
+		public float Value;
+		public long Frame;
+
+		public Change( byte tag, int number, bool flag, float value, long frame = 0 )
+		{
+			Tag = tag;
+			Number = number;
+			Flag = flag;
+			Value = value;
+			Frame = frame;
+		}
+	}
+
+	readonly Dictionary<int, Tracked> tracked = [];
+	readonly List<Change> changes = [];
+	readonly List<Tracked> moving = [];
+	readonly HashSet<int> waiting = [];
+	bool awaiting;
+	RealTimeSince awaitingSince;
+
+	/// <summary>On the host: when the game clock was last sent, in scene time.</summary>
+	double clockSent = double.NegativeInfinity;
+
+	/// <summary>
+	/// On a client: how long the host's messages took to arrive (this machine's real time then, less the host's scene time
+	/// in the message, so a difference of clocks too), over the last <see cref="DelayWindow"/> seconds, and the shortest of
+	/// them, which playback and the game clock go by (<see cref="HostNow"/>). The shortest rather than an average, as a
+	/// message is only ever late (it waited for a frame here, or on the way), and the shortest is the one that waited
+	/// least; it's taken over a window so that a change in either clock is followed. The shortest jumps as the window
+	/// passes messages by, so what's used (<see cref="appliedDelay"/>) slews to it.
+	/// <para>
+	/// Real time rather than this machine's scene time, which the engine sets from the host's heartbeat with nothing for
+	/// how late that arrived (here 30 to 55 ms behind the host's at 14 frames a second), and steps when it's far off, as
+	/// after a hitch: by it, a client's frame count was 30 to 50 frames off for 2 s after a 500 ms hitch.
+	/// </para>
+	/// </summary>
+	readonly List<(double At, double Delay)> delays = [];
+	double delay, appliedDelay;
+	bool hasDelay;
+
+	/// <summary>
+	/// On a client: the host time being played back. It moves on by the frame time, so that what's played back moves at
+	/// the host's speed frame to frame, and slews to <see cref="PlaybackDelay"/> before <see cref="HostNow"/>.
+	/// </summary>
+	double playback;
+	bool hasPlayback;
+
+	/// <summary>On a client, where the host's scene time is now, as far as its messages tell; null before the first.</summary>
+	internal double? HostNow => hasDelay ? RealTime.NowDouble - appliedDelay : null;
+
+	/// <summary>
+	/// Whether a client asked for the host's state and is waiting for it. Its GUIs ignore events meanwhile, as those are in
+	/// the history it'll be given.
+	/// </summary>
+	public bool AwaitingState => awaiting && awaitingSince < AwaitLimit;
+
+	public Doom3EntitySync( Scene scene ) : base( scene )
+	{
+		Listen( Stage.FinishFixedUpdate, 10, SendChanges, "Doom3EntitySync" );
+		Listen( Stage.StartUpdate, 20, Interpolate, "Doom3EntityInterpolate" );
+	}
+
+	Tracked Track( int number )
+	{
+		if ( !tracked.TryGetValue( number, out var t ) )
+			tracked[number] = t = new Tracked { Number = number };
+		return t;
+	}
+
+	internal void Register( Doom3Entity entity )
+	{
+		if ( entity.Number < 0 )
+			return;
+		var t = Track( entity.Number );
+		t.Entity = entity;
+		var go = entity.GameObject;
+		// Its own flag, which the map gives what never moves: IsStatic is also true under a static parent, and a
+		// MapInstance's object may be static.
+		t.Excluded = go.Flags.Contains( GameObjectFlags.Static ) || entity.Components.Get<Doom3Rotating>() is not null || entity.Components.Get<Doom3Mover>() is { RunsEverywhere: true };
+		t.Mover = entity.Components.Get<Doom3Mover>() is { RunsEverywhere: false } mover ? mover : null;
+		if ( !t.HasSpawn )
+		{
+			t.HasSpawn = true;
+			// Once, here: only what was in a network object when the map was built is part of it on clients, so one
+			// that's bound under a network object later is still sent, with that object's entity as its master.
+			t.Networked = IsNetworked( go );
+			t.MapParent = MapParentOf( go );
+			(t.SpawnMaster, t.SpawnPosition, t.SpawnRotation) = Placement( entity );
+		}
+		if ( IsAuthority || Scene.IsEditor )
+			return;
+		// Whenever a client's worldspawn is there it asks what happened in the map before; an answer that came while it
+		// wasn't (the map's objects were made again, or it was disabled) can't be told from one that never came.
+		if ( entity.IsWorld && Networking.IsActive )
+			RequestState();
+		ApplyAll( t );
+		RetryWaiting();
+	}
+
+	internal void Unregister( Doom3Entity entity )
+	{
+		if ( entity.Number < 0 || !tracked.TryGetValue( entity.Number, out var t ) || t.Entity != entity )
+			return;
+		t.Entity = null;
+		StopMoving( t );
+	}
+
+	/// <summary>
+	/// A worldspawn was destroyed: the map is going, and the next one numbers its entities from the start again, so
+	/// nothing of this one is kept. Not when it's only disabled, as the map's other entities are still there.
+	/// </summary>
+	internal void MapGone( Doom3Entity world )
+	{
+		if ( world.Number < 0 || tracked.TryGetValue( world.Number, out var t ) && t.Entity is { } other && other != world && other.IsValid() )
+			return;
+		tracked.Clear();
+		changes.Clear();
+		moving.Clear();
+		waiting.Clear();
+		awaiting = false;
+	}
+
+	// ---- What's being compared
+
+	/// <summary>The nearest map entity that it's under, which is what it's bound to, or null.</summary>
+	static Doom3Entity MasterOf( GameObject go )
+	{
+		for ( var at = go.Parent; at.IsValid() && at != at.Scene; at = at.Parent )
+			if ( at.Components.Get<Doom3Entity>() is { Number: >= 0 } master )
+				return master;
+		return null;
+	}
+
+	/// <summary>What the outermost entity that it's bound to (or it) is under: the map's own parent.</summary>
+	static GameObject MapParentOf( GameObject go )
+	{
+		var top = go;
+		for ( var at = go.Parent; at.IsValid() && at != at.Scene; at = at.Parent )
+			if ( at.Components.Get<Doom3Entity>() is not null )
+				top = at;
+		return top.Parent;
+	}
+
+	/// <summary>
+	/// Its master's number and where it is in its master, or -1 and where it is in the world. Not in its parent's space
+	/// when it's bound to nothing: an entity that's unbound goes to the scene's root on the host, and stays under the map
+	/// on clients.
+	/// </summary>
+	static (int Master, Vector3 Position, Rotation Rotation) Placement( Doom3Entity entity )
+	{
+		var go = entity.GameObject;
+		if ( MasterOf( go ) is not { } master )
+			return (-1, go.WorldPosition, go.WorldRotation);
+		if ( go.Parent == master.GameObject )
+			return (master.Number, go.LocalPosition, go.LocalRotation);
+		var space = master.GameObject.WorldTransform;
+		return (master.Number, space.PointToLocal( go.WorldPosition ), space.RotationToLocal( go.WorldRotation ));
+	}
+
+	/// <summary><see cref="Placement(Doom3Entity)"/> as if it were at <paramref name="local"/> in its parent.</summary>
+	static (int Master, Vector3 Position, Rotation Rotation) Placement( Doom3Entity entity, Transform local )
+	{
+		var go = entity.GameObject;
+		var master = MasterOf( go );
+		if ( master is not null && go.Parent == master.GameObject )
+			return (master.Number, local.Position, local.Rotation);
+		var world = go.Parent is { } parent ? parent.WorldTransform.ToWorld( local ) : local;
+		if ( master is null )
+			return (-1, world.Position, world.Rotation);
+		var space = master.GameObject.WorldTransform;
+		return (master.Number, space.PointToLocal( world.Position ), space.RotationToLocal( world.Rotation ));
+	}
+
+	/// <summary>
+	/// Its <see cref="Placement(Doom3Entity)"/> at a scene time of the host's. A func_mover moves in the scripts' frames,
+	/// 60 a second, which don't fall on fixed updates, so where it is when a message is made is where it was at its last
+	/// frame; played back by the message's time, it would move one frame's way in some messages and two in others. So
+	/// it's worked out at the message's time from its motion.
+	/// </summary>
+	(int Master, Vector3 Position, Rotation Rotation) PlacementAt( Tracked t, double at )
+	{
+		if ( t.Mover is not { } mover || !mover.IsValid() || Doom3ScriptSystem.Get( Scene ) is not { } scripts || mover.LocalAt( scripts.GameTimeAt( at ) ) is not { } local )
+			return Placement( t.Entity );
+		return Placement( t.Entity, new Transform( local.Position, local.Rotation, t.Entity.LocalScale ) );
+	}
+
+	/// <summary>
+	/// Whether it is, or is bound into, a network object, which the engine moves and removes: map props that roll
+	/// around (see <c>MapBuilder</c>).
+	/// </summary>
+	internal static bool IsNetworked( GameObject go )
+	{
+		for ( var at = go; at.IsValid() && at != at.Scene; at = at.Parent )
+		{
+			if ( at != go && at.Components.Get<Doom3Entity>() is null )
+				break;
+			if ( at.Network.Active || at.NetworkMode == NetworkMode.Object )
+				return true;
+		}
+		return false;
+	}
+
+	// ---- On the host
+
+	/// <summary>Hides or shows an entity, and on the host keeps that for clients and sends it to them.</summary>
+	public static void Hide( Doom3Entity entity, bool hidden )
+	{
+		Doom3EntityEvents.SetHidden( entity, hidden );
+		if ( !IsAuthority || entity.Number < 0 || Get( entity.Scene ) is not { } sync )
+			return;
+		sync.Track( entity.Number ).Hidden = hidden ? 1 : 0;
+		sync.Queue( new Change( HiddenTag, entity.Number, hidden, 0 ) );
+	}
+
+	/// <summary>The host is about to remove an entity: clients remove theirs.</summary>
+	internal void Removed( Doom3Entity entity )
+	{
+		if ( !IsAuthority || entity.Number < 0 )
+			return;
+		Track( entity.Number ).Removed = true;
+		Queue( new Change( RemovedTag, entity.Number, false, 0 ) );
+	}
+
+	/// <summary>A rotater was started or stopped on the host.</summary>
+	internal void RotaterChanged( Doom3Rotating rotating )
+	{
+		if ( !IsAuthority || rotating.Components.Get<Doom3Entity>() is not { Number: >= 0 } entity )
+			return;
+		var (on, turned, frame) = rotating.State;
+		Queue( new Change( RotaterTag, entity.Number, on, turned, frame ) );
+	}
+
+	void Queue( Change change )
+	{
+		if ( Networking.IsActive && Networking.IsHost && !Scene.IsEditor )
+			changes.Add( change );
+	}
+
+	/// <summary>
+	/// Each fixed update on the host: what moved or was rebound since the last message, the other changes, and now and
+	/// then the game clock, in one message of this fixed update's time.
+	/// </summary>
+	void SendChanges()
+	{
+		if ( Scene.IsEditor || !Networking.IsActive || !Networking.IsHost )
+		{
+			changes.Clear();
+			return;
+		}
+		double now = Time.NowDouble;
+		var stream = ByteStream.Create( 256 );
+		try
+		{
+			stream.Write( (byte)0 );
+			stream.Write( now );
+			bool any = false;
+			foreach ( var t in tracked.Values )
+			{
+				if ( t.Entity is not { } entity || !entity.IsValid() || t.Excluded || t.Networked )
+					continue;
+				var (master, position, rotation) = PlacementAt( t, now );
+				if ( !t.HasSent )
+				{
+					t.HasSent = true;
+					(t.SentMaster, t.SentPosition, t.SentRotation) = (t.SpawnMaster, t.SpawnPosition, t.SpawnRotation);
+				}
+				if ( master == t.SentMaster && position == t.SentPosition && rotation == t.SentRotation )
+					continue;
+				(t.SentMaster, t.SentPosition, t.SentRotation) = (master, position, rotation);
+				WriteTransform( ref stream, t.Number, master, position, rotation );
+				any = true;
+			}
+			foreach ( var change in changes )
+			{
+				WriteChange( ref stream, change );
+				any = true;
+			}
+			changes.Clear();
+			// Sent even when nothing else changed, as clients follow it.
+			if ( now - clockSent >= ClockInterval && Doom3ScriptSystem.Get( Scene ) is { } scripts )
+			{
+				clockSent = now;
+				var (frame, at) = scripts.Clock;
+				stream.Write( ClockTag );
+				stream.Write( frame );
+				stream.Write( at );
+				any = true;
+			}
+			if ( !any )
+				return;
+			stream.Write( EndTag );
+			Doom3Entity.ReceiveSync( stream.ToArray() );
+		}
+		finally
+		{
+			stream.Dispose();
+		}
+	}
+
+	/// <summary>On the host: everything a client that joined needs, to it alone.</summary>
+	internal void SendState( Connection connection )
+	{
+		if ( !Networking.IsHost || connection is null )
+			return;
+		var stream = ByteStream.Create( 4096 );
+		try
+		{
+			var (frame, at) = Doom3ScriptSystem.Get( Scene )?.Clock ?? (0, Time.NowDouble);
+			stream.Write( (byte)1 );
+			stream.Write( frame );
+			stream.Write( at );
+			foreach ( var t in tracked.Values )
+			{
+				if ( t.Removed )
+				{
+					WriteChange( ref stream, new Change( RemovedTag, t.Number, false, 0 ) );
+					continue;
+				}
+				if ( t.Entity is not { } entity || !entity.IsValid() )
+					continue;
+				if ( !t.Excluded && !t.Networked )
+				{
+					var (master, position, rotation) = Placement( entity );
+					if ( master != t.SpawnMaster || position != t.SpawnPosition || rotation != t.SpawnRotation )
+						WriteTransform( ref stream, t.Number, master, position, rotation );
+				}
+				if ( t.Hidden >= 0 )
+					WriteChange( ref stream, new Change( HiddenTag, t.Number, t.Hidden == 1, 0 ) );
+				if ( entity.Components.Get<Doom3Rotating>() is { } rotating )
+				{
+					var (on, turned, turnedAt) = rotating.State;
+					WriteChange( ref stream, new Change( RotaterTag, t.Number, on, turned, turnedAt ) );
+				}
+			}
+			if ( Doom3GuiFocus.Get( Scene ) is { } focus )
+			{
+				foreach ( var gui in focus.All.ToArray() )
+				{
+					if ( !gui.IsValid() || !gui.HasHistory )
+						continue;
+					stream.Write( GuiTag );
+					gui.WriteHistory( ref stream );
+				}
+			}
+			stream.Write( EndTag );
+			var data = stream.ToArray();
+			using ( Rpc.FilterInclude( connection ) )
+				Doom3Entity.ReceiveSync( data );
+		}
+		finally
+		{
+			stream.Dispose();
+		}
+	}
+
+	static void WriteTransform( ref ByteStream stream, int number, int master, Vector3 position, Rotation rotation )
+	{
+		stream.Write( TransformTag );
+		stream.Write( number );
+		stream.Write( master );
+		stream.Write( position.x );
+		stream.Write( position.y );
+		stream.Write( position.z );
+		stream.Write( rotation.x );
+		stream.Write( rotation.y );
+		stream.Write( rotation.z );
+		stream.Write( rotation.w );
+	}
+
+	static void WriteChange( ref ByteStream stream, Change change )
+	{
+		stream.Write( change.Tag );
+		stream.Write( change.Number );
+		switch ( change.Tag )
+		{
+			case HiddenTag:
+				stream.Write( (byte)(change.Flag ? 1 : 0) );
+				break;
+			case RotaterTag:
+				stream.Write( (byte)(change.Flag ? 1 : 0) );
+				stream.Write( change.Value );
+				stream.Write( change.Frame );
+				break;
+		}
+	}
+
+	// ---- On a client
+
+	/// <summary>Asks the host for everything that happened before this client's map was there.</summary>
+	internal void RequestState()
+	{
+		if ( !Networking.IsActive || Networking.IsHost )
+			return;
+		awaiting = true;
+		awaitingSince = 0;
+		Doom3Entity.RequestSync();
+	}
+
+	/// <summary>A message from the host (see the class for its layout).</summary>
+	internal void Receive( byte[] data )
+	{
+		if ( IsAuthority || Scene.IsEditor )
+			return;
+		var stream = ByteStream.CreateReader( data );
+		bool full = false;
+		try
+		{
+			full = stream.Read<byte>() == 1;
+			double hostTime = 0;
+			if ( full )
+			{
+				long frame = stream.Read<long>();
+				double at = stream.Read<double>();
+				Doom3ScriptSystem.Get( Scene )?.SetFrame( frame, at );
+			}
+			else
+			{
+				hostTime = stream.Read<double>();
+				NoteDelay( hostTime );
+			}
+			while ( true )
+			{
+				byte tag = stream.Read<byte>();
+				if ( tag == EndTag )
+					break;
+				if ( tag == GuiTag )
+				{
+					Doom3Gui.ReadHistory( ref stream, Doom3GuiFocus.Get( Scene ) );
+					continue;
+				}
+				if ( tag == ClockTag )
+				{
+					long frame = stream.Read<long>();
+					double at = stream.Read<double>();
+					Doom3ScriptSystem.Get( Scene )?.SetFrame( frame, at );
+					continue;
+				}
+				var t = Track( stream.Read<int>() );
+				switch ( tag )
+				{
+					case TransformTag:
+						ReceiveTransform( ref stream, t, full, hostTime );
+						break;
+					case HiddenTag:
+						t.Hidden = stream.Read<byte>() != 0 ? 1 : 0;
+						if ( t.Entity.IsValid() )
+							Doom3EntityEvents.SetHidden( t.Entity, t.Hidden == 1 );
+						break;
+					case RemovedTag:
+						t.Removed = true;
+						Remove( t );
+						break;
+					case RotaterTag:
+						t.HasRotater = true;
+						t.RotaterOn = stream.Read<byte>() != 0;
+						t.Turned = stream.Read<float>();
+						t.TurnedAt = stream.Read<long>();
+						if ( t.Entity.IsValid() )
+							t.Entity.Components.Get<Doom3Rotating>()?.SetState( t.RotaterOn, t.Turned, t.TurnedAt );
+						break;
+					default:
+						Log.Warning( $"Doom 3 entity sync: unknown record {tag}" );
+						return;
+				}
+			}
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3 entity sync: can't read a message from the host: {ex.Message}" );
+		}
+		finally
+		{
+			stream.Dispose();
+			if ( full )
+				awaiting = false;
+		}
+	}
+
+	/// <summary>How long a message from the host took to arrive (see <see cref="delays"/>).</summary>
+	void NoteDelay( double hostTime )
+	{
+		double now = RealTime.NowDouble;
+		delays.Add( (now, now - hostTime) );
+		int old = 0;
+		while ( old < delays.Count - 1 && delays[old].At < now - DelayWindow )
+			old++;
+		if ( old > 0 )
+			delays.RemoveRange( 0, old );
+		delay = double.PositiveInfinity;
+		foreach ( var (_, d) in delays )
+			delay = Math.Min( delay, d );
+		if ( !hasDelay || Math.Abs( delay - appliedDelay ) > DelaySnap )
+			appliedDelay = delay;
+		hasDelay = true;
+	}
+
+	void ReceiveTransform( ref ByteStream stream, Tracked t, bool full, double hostTime )
+	{
+		int master = stream.Read<int>();
+		var position = new Vector3( stream.Read<float>(), stream.Read<float>(), stream.Read<float>() );
+		var rotation = new Rotation( stream.Read<float>(), stream.Read<float>(), stream.Read<float>(), stream.Read<float>() );
+		t.HasTarget = true;
+		t.Master = master;
+		t.Position = position;
+		t.Rotation = rotation;
+		MoveTo( t, full, hostTime );
+	}
+
+	/// <summary>Everything kept for an entity, given to it when it's there.</summary>
+	void ApplyAll( Tracked t )
+	{
+		if ( t.Removed )
+		{
+			Remove( t );
+			return;
+		}
+		if ( t.HasTarget )
+			MoveTo( t, true );
+		if ( t.Hidden >= 0 )
+			Doom3EntityEvents.SetHidden( t.Entity, t.Hidden == 1 );
+		if ( t.HasRotater )
+			t.Entity.Components.Get<Doom3Rotating>()?.SetState( t.RotaterOn, t.Turned, t.TurnedAt );
+	}
+
+	/// <summary>Moves those whose master wasn't there before, now that another entity is.</summary>
+	void RetryWaiting()
+	{
+		if ( waiting.Count == 0 )
+			return;
+		var numbers = waiting.ToArray();
+		waiting.Clear();
+		foreach ( var number in numbers )
+			if ( tracked.TryGetValue( number, out var t ) && t.HasTarget && !t.Removed )
+				MoveTo( t, true );
+	}
+
+	void Remove( Tracked t )
+	{
+		if ( t.Entity is { } entity && entity.IsValid() && !t.Networked )
+			entity.GameObject.Destroy();
+	}
+
+	void StopMoving( Tracked t )
+	{
+		t.Snapshots.Clear();
+		if ( !t.Moving )
+			return;
+		t.Moving = false;
+		moving.Remove( t );
+	}
+
+	/// <summary>
+	/// Puts an entity where the host sent, or queues that to be played back at <paramref name="hostTime"/>. One that was
+	/// at rest starts from where it is, one host fixed update before, so that it sets off smoothly rather than jumping.
+	/// </summary>
+	void MoveTo( Tracked t, bool snap, double hostTime = 0 )
+	{
+		if ( t.Entity is not { } entity || !entity.IsValid() || t.Networked )
+			return;
+		var go = entity.GameObject;
+		if ( (MasterOf( go )?.Number ?? -1) != t.Master )
+		{
+			// Bound to something else: put under it (or back under the map), then where it is in that.
+			GameObject parent;
+			if ( t.Master < 0 )
+				parent = t.MapParent.IsValid() ? t.MapParent : null;
+			else if ( tracked.TryGetValue( t.Master, out var master ) && master.Entity.IsValid() )
+				parent = master.Entity.GameObject;
+			else
+			{
+				waiting.Add( t.Number );
+				return;
+			}
+			go.SetParent( parent, false );
+			snap = true;
+		}
+
+		var (_, position, rotation) = Placement( entity );
+		if ( snap || position.Distance( t.Position ) > SnapDistance )
+		{
+			Place( t, t.Position, t.Rotation );
+			StopMoving( t );
+			return;
+		}
+		var snapshots = t.Snapshots;
+		if ( snapshots.Count > 0 && hostTime <= snapshots[^1].Time )
+			return;
+		if ( snapshots.Count == 0 )
+			snapshots.Add( new Snapshot( hostTime - HostInterval, position, rotation ) );
+		snapshots.Add( new Snapshot( hostTime, t.Position, t.Rotation ) );
+		if ( !t.Moving )
+		{
+			t.Moving = true;
+			moving.Add( t );
+		}
+	}
+
+	/// <summary>Puts an entity somewhere in its master's space, or the world's.</summary>
+	void Place( Tracked t, Vector3 position, Rotation rotation )
+	{
+		var go = t.Entity.GameObject;
+		if ( t.Master >= 0 && tracked.TryGetValue( t.Master, out var m ) && m.Entity.IsValid() )
+		{
+			var master = m.Entity.GameObject;
+			if ( go.Parent == master )
+			{
+				go.LocalPosition = position;
+				go.LocalRotation = rotation;
+			}
+			else
+			{
+				go.WorldPosition = master.WorldTransform.PointToWorld( position );
+				go.WorldRotation = master.WorldRotation * rotation;
+			}
+			return;
+		}
+		go.WorldPosition = position;
+		go.WorldRotation = rotation;
+	}
+
+	/// <summary>
+	/// Each frame on a client: puts moving entities where the host had them <see cref="PlaybackDelay"/> before
+	/// <see cref="HostNow"/>, between the two snapshots around then. One whose snapshots ran out stays at the last, and
+	/// stops once that's a host fixed update behind (what comes next then starts as from rest).
+	/// </summary>
+	void Interpolate()
+	{
+		if ( Scene.IsEditor )
+			return;
+		double slew = DelaySlew * Time.Delta;
+		appliedDelay += Math.Clamp( delay - appliedDelay, -slew, slew );
+		if ( HostNow is not { } hostNow )
+			return;
+		double target = hostNow - PlaybackDelay;
+		playback += Time.Delta;
+		if ( !hasPlayback || Math.Abs( target - playback ) > DelaySnap )
+			playback = target;
+		else
+			playback += Math.Clamp( target - playback, -slew, slew );
+		hasPlayback = true;
+		if ( moving.Count == 0 )
+			return;
+		for ( int i = moving.Count - 1; i >= 0; i-- )
+		{
+			var t = moving[i];
+			if ( !t.Entity.IsValid() )
+			{
+				t.Moving = false;
+				t.Snapshots.Clear();
+				moving.RemoveAt( i );
+				continue;
+			}
+			var snapshots = t.Snapshots;
+			while ( snapshots.Count > 1 && snapshots[1].Time <= playback )
+				snapshots.RemoveAt( 0 );
+			var from = snapshots[0];
+			if ( snapshots.Count == 1 )
+			{
+				Place( t, from.Position, from.Rotation );
+				if ( playback - from.Time > HostInterval )
+				{
+					t.Moving = false;
+					snapshots.Clear();
+					moving.RemoveAt( i );
+				}
+				continue;
+			}
+			if ( playback < from.Time )
+				continue;
+			var to = snapshots[1];
+			float f = (float)((playback - from.Time) / (to.Time - from.Time));
+			Place( t, from.Position.LerpTo( to.Position, f ), Rotation.Slerp( from.Rotation, to.Rotation, f ) );
+		}
+	}
+}
