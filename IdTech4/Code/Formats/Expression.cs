@@ -121,16 +121,25 @@ public abstract record Expression
 	/// Worked out with parms of its own, without binding them in (for what changes them every frame), and the global
 	/// parms if they're given (else 0, as they are when a map starts).
 	/// </summary>
-	public float Evaluate( float time, IReadOnlyList<float> parms, IReadOnlyList<float> globals = null ) => this switch
+	public float Evaluate( float time, IReadOnlyList<float> parms, IReadOnlyList<float> globals = null, float sound = 0 ) => this switch
 	{
 		Constant x => x.Value,
 		Time => time,
-		Binary x => Apply( x.Operation, x.A.Evaluate( time, parms, globals ), x.B.Evaluate( time, parms, globals ) ),
-		Lookup x => x.Table.Lookup( x.Index.Evaluate( time, parms, globals ) ),
+		Binary x => Apply( x.Operation, x.A.Evaluate( time, parms, globals, sound ), x.B.Evaluate( time, parms, globals, sound ) ),
+		Lookup x => x.Table.Lookup( x.Index.Evaluate( time, parms, globals, sound ) ),
 		Parm x => x.Index < parms.Count ? parms[x.Index] : DefaultParm( x.Index ),
-		Sound => 0,
+		Sound => sound,
 		Global x => globals is not null && x.Index < globals.Count ? globals[x.Index] : 0,
 		_ => throw new InvalidOperationException()
+	};
+
+	/// <summary>Whether it reads <c>sound</c>.</summary>
+	public bool HasSound => this switch
+	{
+		Sound => true,
+		Binary x => x.A.HasSound || x.B.HasSound,
+		Lookup x => x.Index.HasSound,
+		_ => false
 	};
 
 	/// <summary>Whether it reads a global parm.</summary>

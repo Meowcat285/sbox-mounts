@@ -122,28 +122,109 @@ public sealed record FrameCommand( int Frame, string Command, IReadOnlyList<stri
 }
 
 /// <summary>
-/// A sound shader of <c>sound/*.sndshd</c>: the files that a sound is one of, and how it's played.
+/// The flags of a sound shader and of an entity's sound keys, with the game's values: Doom3.exe's
+/// sound shader parser (0x4efc20) and the dll's spawnArg parser (gamex86.dll 0x1001d2a0) set the same bits.
+/// </summary>
+[Flags]
+public enum SoundFlags
+{
+	None = 0,
+	/// <summary>Heard only by the listener the emitter belongs to (<c>private</c>).</summary>
+	Private = 1,
+	/// <summary>Heard by every listener but the emitter's own (<c>antiPrivate</c>).</summary>
+	AntiPrivate = 2,
+	/// <summary>Distance goes straight to the listener, not through the map's portals (<c>no_occlusion</c>, and the <c>s_occlusion</c> key).</summary>
+	NoOcclusion = 4,
+	/// <summary>No distance attenuation, not placed (<c>global</c>, <c>s_global</c>).</summary>
+	Global = 8,
+	/// <summary>Attenuated by distance but not placed (<c>omnidirectional</c>, <c>s_omni</c>).</summary>
+	Omni = 0x10,
+	Looping = 0x20,
+	/// <summary>Not started again while it plays on the emitter (<c>playonce</c>).</summary>
+	PlayOnce = 0x40,
+	/// <summary>Not clamped to full scale (<c>unclamped</c>, <c>s_unclamped</c>).</summary>
+	Unclamped = 0x80,
+	NoFlicker = 0x100,
+	/// <summary>Not the same file as one the emitter plays already (<c>no_dups</c>).</summary>
+	NoDups = 0x200,
+}
+
+/// <summary>
+/// How a sound plays (six fields from +8 of a shader, Doom3.exe 0x4efc5c): distances in meters, volume in decibels. A sound shader gives them all; an entity's
+/// <c>s_*</c> keys give the ones it overrides, 0 for those it doesn't (see <see cref="Override"/>).
+/// </summary>
+public readonly record struct SoundParms( float MinDistance, float MaxDistance, float Volume, float Shakes, SoundFlags Flags, int SoundClass )
+{
+	/// <summary>
+	/// An entity's parms over a shader's (Doom3.exe 0x4edb40): each of the distances, the volume, the shakes and the sound
+	/// class that isn't 0 replaces the shader's, and the flags are joined. So a key of 0 can't override (s_volume 0 keeps the
+	/// shader's volume).
+	/// </summary>
+	public SoundParms Override( SoundParms entity ) => new(
+		entity.MinDistance != 0 ? entity.MinDistance : MinDistance,
+		entity.MaxDistance != 0 ? entity.MaxDistance : MaxDistance,
+		entity.Volume != 0 ? entity.Volume : Volume,
+		entity.Shakes != 0 ? entity.Shakes : Shakes,
+		Flags | entity.Flags,
+		entity.SoundClass != 0 ? entity.SoundClass : SoundClass );
+}
+
+/// <summary>
+/// A sound shader of <c>sound/*.sndshd</c>: the files that a sound is one of, and how it's played. Keywords and defaults from
+/// Doom3.exe's parser (0x4efc20): minDistance 1, maxDistance 10, volume 1 dB unless given, <c>shakes</c> without a number is 1.
+/// <c>reverb</c>, the speaker masks, <c>minSamples</c>, <c>ordered</c>, <c>plain</c> and <c>onDemand</c> change nothing the
+/// mount does. A shader that names a file the game doesn't have as a declaration is generated from it with the same defaults
+/// (0x773b68 "sound %s // IMPLICITLY GENERATED").
 /// </summary>
 public sealed record SoundShaderDecl( string Name, IReadOnlyList<string> Files )
 {
+	/// <summary>The most files a shader keeps (s_maxSoundsPerShader 0 means 32, 0x4efcc6).</summary>
+	public const int MaxFiles = 32;
+
 	/// <summary>In decibels.</summary>
-	public float Volume { get; init; }
+	public float Volume { get; init; } = 1;
 
-	/// <summary>How far away it's as loud as it gets. In the game's units for distances in sound shaders.</summary>
-	public float MinDistance { get; init; }
+	/// <summary>How far away it's as loud as it gets, in meters (Doom3.exe compares it with positions times 0.0254).</summary>
+	public float MinDistance { get; init; } = 1;
 
-	/// <summary>How far away it can be heard at most.</summary>
-	public float MaxDistance { get; init; }
-	public bool IsLooping { get; init; }
+	/// <summary>How far away it can be heard at most, in meters.</summary>
+	public float MaxDistance { get; init; } = 10;
+
+	/// <summary>How much it shakes the view (a player effect, not done).</summary>
+	public float Shakes { get; init; }
+
+	/// <summary>The volume while a lead-in plays, in decibels; 0 for the shader's volume.</summary>
+	public float LeadinVolume { get; init; }
+
+	public SoundFlags Flags { get; init; }
+
+	/// <summary>Which of the four sound classes it fades with (FadeSoundClasses, not used by maps).</summary>
+	public int SoundClass { get; init; }
+
+	/// <summary>What a broken light plays instead of it (<c>altSound</c>).</summary>
+	public string AltSound { get; init; }
+
+	/// <summary>A lead-in for each file by its index, played once before the file loops; null where there's none.</summary>
+	public IReadOnlyList<string> Leadins { get; init; } = [];
+
+	public bool IsLooping => (Flags & SoundFlags.Looping) != 0;
 
 	/// <summary>Whether it's heard at the same volume wherever it is.</summary>
-	public bool IsGlobal { get; init; }
+	public bool IsGlobal => (Flags & SoundFlags.Global) != 0;
+
+	public SoundParms Parms => new( MinDistance, MaxDistance, Volume, Shakes, Flags, SoundClass );
+
+	/// <summary>The shader the game makes for a name that's a sound file.</summary>
+	public static SoundShaderDecl Implicit( string file ) => new( file, [GameFiles.Normalize( file )] );
 
 	public static SoundShaderDecl Parse( string name, Lexer lexer )
 	{
 		var files = new List<string>();
-		float volume = 0, min = 0, max = 0;
-		bool looping = false, global = false;
+		var leadins = new List<string>();
+		float volume = 1, min = 1, max = 10, shakes = 0, leadinVolume = 0;
+		int soundClass = 0;
+		string alt = null;
+		var flags = SoundFlags.None;
 		lexer.Expect( "{" );
 		while ( !lexer.TryTake( "}" ) )
 		{
@@ -159,19 +240,58 @@ public sealed record SoundShaderDecl( string Name, IReadOnlyList<string> Files )
 				case "volume": volume = lexer.ReadFloat(); break;
 				case "mindistance": min = lexer.ReadFloat(); break;
 				case "maxdistance": max = lexer.ReadFloat(); break;
-				case "looping": looping = true; break;
-				case "global": global = true; break;
+				case "leadinvolume": leadinVolume = lexer.ReadFloat(); break;
+				// A number is optional: without one it's 1 (0x4efe21).
+				case "shakes":
+					shakes = !lexer.AtEnd && (Lexer.TryParse( lexer.Peek.Text, out _ ) || lexer.Peek.Is( "-" )) ? lexer.ReadFloat() : 1;
+					break;
+				case "soundclass": soundClass = (int)lexer.ReadFloat(); break;
+				case "altsound": alt = lexer.Next().Text; break;
+				case "minsamples": lexer.ReadFloat(); break;
 				case "description": lexer.Next(); break;
+				case "looping": flags |= SoundFlags.Looping; break;
+				case "global": flags |= SoundFlags.Global; break;
+				case "omnidirectional": flags |= SoundFlags.Omni; break;
+				case "unclamped": flags |= SoundFlags.Unclamped; break;
+				case "no_occlusion": flags |= SoundFlags.NoOcclusion; break;
+				case "private": flags |= SoundFlags.Private; break;
+				case "antiprivate": flags |= SoundFlags.AntiPrivate; break;
+				case "playonce": flags |= SoundFlags.PlayOnce; break;
+				case "no_dups": flags |= SoundFlags.NoDups; break;
+				case "no_flicker": flags |= SoundFlags.NoFlicker; break;
+				case "leadin":
+				{
+					var file = lexer.Next().Text.ToLowerInvariant();
+					// The nth lead-in goes with the nth file: the parser keeps two counts (0x4f0282 and 0x4f05e1).
+					if ( leadins.Count < MaxFiles )
+						leadins.Add( GameFiles.Normalize( file ) );
+					break;
+				}
 				default:
-					// Files are paths, which sound shaders list one to a line.
+					// Files are paths, which sound shaders list one to a line. The rest (reverb, the speaker masks, ordered,
+					// plain, onDemand) is skipped with its line.
 					if ( text.Contains( '/' ) && (text.EndsWith( ".wav" ) || text.EndsWith( ".ogg" )) )
-						files.Add( GameFiles.Normalize( text ) );
+					{
+						if ( files.Count < MaxFiles )
+							files.Add( GameFiles.Normalize( text ) );
+					}
 					else
 						lexer.SkipLine();
 					break;
 			}
 		}
-		return new SoundShaderDecl( name, files ) { Volume = volume, MinDistance = min, MaxDistance = max, IsLooping = looping, IsGlobal = global };
+		return new SoundShaderDecl( name, files )
+		{
+			Volume = volume,
+			MinDistance = min,
+			MaxDistance = max,
+			Shakes = shakes,
+			LeadinVolume = leadinVolume,
+			Flags = flags,
+			SoundClass = soundClass,
+			AltSound = alt,
+			Leadins = leadins,
+		};
 	}
 }
 

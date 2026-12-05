@@ -3,6 +3,22 @@ using IdTech4.Scripting;
 namespace IdTech4;
 
 /// <summary>
+/// What moves in the script system's game frames, as the game moves entities in its own frames before the scripts run:
+/// func_movers, bobbers, pendulums and doors.
+/// </summary>
+internal interface IDoom3Physics
+{
+	/// <summary>One game frame, at a game time in milliseconds.</summary>
+	void RunPhysics( int time );
+
+	/// <summary>Whether every machine runs it (by game time alone) rather than the host only.</summary>
+	bool RunsEverywhere { get; }
+
+	/// <summary>Where it is in its parent at a game time between frames, for the host's messages to clients; null if it doesn't move.</summary>
+	(Vector3 Position, Rotation Rotation)? LocalAt( float time );
+}
+
+/// <summary>
 /// Runs Doom 3 scripts in a scene: one <see cref="ScriptRuntime"/> per mount, made when something first needs it (a
 /// map starting its script, later a weapon or a monster), so that scripted things work in any scene, not only in a
 /// Doom 3 map. Scripts run on the host only, at the game's 60 frames a second. Clients count the frames too and run
@@ -29,7 +45,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>Every entity name that was ever registered in this scene, removed ones too (see <see cref="WasSpawned"/>).</summary>
 	readonly HashSet<string> spawned = new( StringComparer.OrdinalIgnoreCase );
-	readonly List<Doom3Mover> physics = [];
+	readonly List<IDoom3Physics> physics = [];
 	readonly List<Doom3Rotating> rotaters = [];
 
 	/// <summary>What changes its look over game time (fades, lights whose material reads the time), brought up to date each update.</summary>
@@ -133,7 +149,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			if ( runs )
 				ServicePosted( now );
 			foreach ( var mover in physics.ToArray() )
-				if ( mover.IsValid() && (runs || mover.RunsEverywhere) )
+				if ( mover is Component { IsValid: true } && (runs || mover.RunsEverywhere) )
 					mover.RunPhysics( now );
 			foreach ( var rotater in rotaters.ToArray() )
 				if ( rotater.IsValid() )
@@ -425,14 +441,14 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	internal void RemoveRotater( Doom3Rotating rotater ) => rotaters.Remove( rotater );
 
-	/// <summary>Run a mover's physics in this scene's frames.</summary>
-	internal void AddPhysics( Doom3Mover mover )
+	/// <summary>Run a mover's or a door's physics in this scene's frames.</summary>
+	internal void AddPhysics( IDoom3Physics mover )
 	{
 		if ( !physics.Contains( mover ) )
 			physics.Add( mover );
 	}
 
-	internal void RemovePhysics( Doom3Mover mover ) => physics.Remove( mover );
+	internal void RemovePhysics( IDoom3Physics mover ) => physics.Remove( mover );
 
 	internal void Register( Doom3Entity entity )
 	{
@@ -563,7 +579,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		foreach ( var (name, calls, handled) in all )
 			Log.Info( $"{(handled ? "   " : "!! ")}{calls,7} {name}" );
 		Log.Info( $"{all.Count( x => x.Handled )}/{all.Length} events called are implemented" );
+		var unanswered = system.Unanswered.ToArray();
+		foreach ( var ((name, kind), calls) in unanswered )
+			Log.Info( $"!! unanswered {calls,7} {name} on {kind}" );
+		Log.Info( $"{unanswered.Length} event and class pairs went unanswered" );
 	}
+
+	/// <summary>Calls that nothing answered, by event and by the spawn class of the entity they were called on.</summary>
+	public IEnumerable<((string Event, string Kind) Key, int Calls)> Unanswered =>
+		runtimes.Values.SelectMany( x => x.Unanswered ).Select( x => (x.Key, x.Value) ).OrderByDescending( x => x.Value );
 
 	[ConCmd( "doom3_script_threads", Help = "List the running Doom 3 script threads" )]
 	static void PrintThreads()

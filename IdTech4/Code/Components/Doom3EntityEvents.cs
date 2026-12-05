@@ -32,6 +32,8 @@ static class Doom3EntityEvents
 			return true;
 		if ( Doom3ShaderParms.TryCall( entity, ref c ) )
 			return true;
+		if ( Doom3SoundEmitter.TryCall( entity, ref c ) )
+			return true;
 		var go = entity.GameObject;
 		switch ( c.Name )
 		{

@@ -629,10 +629,16 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 					if ( words.Count > 1 )
 						Doom3ScriptSystem.Get( Scene )?.RunScript( string.Concat( words.Skip( 1 ) ), $"{Key} gui runScript", GameObject );
 					break;
-				// play shader: from the GUI's entity, for everyone.
+				// play shader: StartSoundShader( shader, SND_CHANNEL_ANY ) on the GUI's entity (0x10024d62), through its emitter
+				// like any other entity sound. A GUI that isn't an entity's plays it from where it is, for everyone.
 				case "play":
 					if ( words.Count > 1 )
-						PlayEverywhere( Key, words[1] );
+					{
+						if ( Entity is { Number: >= 0 } guiEntity )
+							Doom3SoundEmitter.For( guiEntity )?.StartShader( words[1], 0 );
+						else
+							PlayEverywhere( Key, words[1] );
+					}
 					break;
 				// setkeyval entity key value.
 				case "setkeyval":

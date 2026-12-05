@@ -449,6 +449,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var made = go ?? light;
 		if ( made is null && !string.IsNullOrEmpty( entity.Name ) )
 			made = Place( entity, false );
+		// Every entity with s_shader plays it when it spawns unless it waits for a trigger (idEntity::Spawn, gamex86.dll
+		// 0x10023fbd), whatever its class (speakers, lights, func_statics...), so it's there even when its model was batched.
+		if ( !string.IsNullOrWhiteSpace( Value( "s_shader" ) ) )
+		{
+			made ??= Place( entity, false );
+			if ( made.Components.Get<Doom3SoundEmitter>() is null )
+				made.AddComponent<Doom3SoundEmitter>();
+		}
 		if ( made is not null )
 			AddInfo( entity, made, entity.Name, number, spawnClass, hidden );
 		Remember( made );
@@ -543,6 +551,21 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				behavior = go.AddComponent<Doom3UnfinishedTrigger>();
 				((Doom3UnfinishedTrigger)behavior).ClassName = spawnClass;
 				break;
+			case "idSound":
+			{
+				// idSound::Spawn (gamex86.dll 0x10096320): wait and random (both 0 by default); the rest is the entity's sound keys.
+				go ??= Place( entity, false );
+				var speaker = go.AddComponent<Doom3Speaker>();
+				speaker.Wait = Number( value( "wait" ), 0 );
+				speaker.Random = Number( value( "random" ), 0 );
+				if ( speaker.Wait > 0 && speaker.Random >= speaker.Wait )
+				{
+					speaker.Random = speaker.Wait - 0.001f;
+					Log.Warning( $"speaker '{entity.Name}' at ({entity.Origin}) has random >= wait" );
+				}
+				behavior = speaker;
+				break;
+			}
 			case "idActivator":
 			{
 				// Spawn 0x10051050: stay_on, start_off.
@@ -612,13 +635,28 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		float angle = Number( value( "movedir" ) ?? value( "angle" ), 0 );
 		var direction = angle == -1 ? Vector3.Up : angle == -2 ? Vector3.Down : Rotation.FromYaw( angle ).Forward;
-		var size = bounds.Size;
+		// idDoor::Spawn (gamex86.dll 0x10061590): the distance is the movement direction's absolute components times the size of
+		// the door's absolute bounds (its physics' GetAbsBounds, 0x10118450: the clip model's at +0x58), less lip (default 8).
+		// Those bounds are taken to be the model's grown by 1 on every side: that fits the dhewm3 traces of Mars City 1's
+		// func_door_1 (52.08 against a 50.08 box with lip 8) and the other doors checked; where the clip model grows them
+		// wasn't found.
+		var size = bounds.Size + 2;
 		float distance = MathF.Abs( direction.x ) * size.x + MathF.Abs( direction.y ) * size.y + MathF.Abs( direction.z ) * size.z - Number( value( "lip" ), 8 );
 		var move = direction * distance;
 
-		float duration = value( "time" ) is { } time
-			? Number( time, 1 )
-			: distance / MathF.Max( Number( value( "speed" ), 100 ), 0.001f );
+		// How long a move takes, in whole milliseconds rounded up to 16 ms frames (0x100f39b0): with "time" (0x1005bae0),
+		// time × 1000 rounded to the nearest (fistp); otherwise (0x1005b8b0) the distance over "speed" (default 400 in the
+		// dll, 100 from func_door's def; 0 means 100) × 1000, truncated. 0 or less becomes 1 ms.
+		int milliseconds;
+		if ( value( "time" ) is { } time )
+			milliseconds = (int)Math.Round( Number( time, 1 ) * 1000, MidpointRounding.ToEven );
+		else
+		{
+			float speed = Number( value( "speed" ), 400 );
+			milliseconds = (int)(distance / (speed == 0 ? 100 : speed) * 1000);
+		}
+		milliseconds = (milliseconds + 15) / 16 * 16;
+		float duration = (milliseconds <= 0 ? 1 : milliseconds) / 1000f;
 
 		var team = entity.Get( "team" );
 		var door = go.AddComponent<Doom3Door>();

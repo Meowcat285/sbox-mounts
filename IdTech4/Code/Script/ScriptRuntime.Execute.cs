@@ -330,8 +330,13 @@ public sealed partial class ScriptRuntime
 
 		var use = EventUse.GetValueOrDefault( e.Name );
 		EventUse[e.Name] = (use.Calls + 1, use.Handled || handled && (system || target is not null));
-		if ( !handled && reportedUnknown.Add( e.Name ) )
-			Host.UnknownEvent( e, system );
+		if ( !handled )
+		{
+			var key = (e.Name, system ? "sys" : target?.Handler?.Kind ?? "?");
+			Unanswered[key] = Unanswered.GetValueOrDefault( key ) + 1;
+			if ( reportedUnknown.Add( e.Name ) )
+				Host.UnknownEvent( e, system );
+		}
 
 		if ( call.pendingFunction is not null )
 		{

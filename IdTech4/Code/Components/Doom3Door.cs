@@ -13,11 +13,15 @@ namespace IdTech4;
 /// <item>Activating unlocks the team first; a door with <c>locked 2</c> only unlocks.</item>
 /// <item><c>start_open</c> doors start at their open position, and opening moves them to where they're placed.</item>
 /// </list>
+/// It moves in the script system's game frames, by game time, as movers do: a move starts at the game time it's
+/// asked for and is a straight line over its <see cref="Duration"/> (worked out by the map as the dll does, see
+/// <c>MapBuilder.AddDoor</c>); an open door waits its <c>wait</c> from the frame it got there, and starts closing in the
+/// first frame after that.
 /// In multiplayer only the host's door moves, spawns its trigger and is used; <see cref="Doom3EntitySync"/> carries
 /// where it is to the clients, whose copies only put themselves where they start.
 /// </summary>
 [Title( "Doom 3 Door" ), Category( "Doom 3" ), Icon( "door_sliding" )]
-public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
+public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents, IDoom3Physics
 {
 	/// <summary>Doors with the same team move together.</summary>
 	[Property] public string Team { get; set; }
@@ -61,14 +65,44 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	enum State { Closed, Open, Opening, Closing }
 
 	State state;
-	float fraction;
-	TimeSince sinceOpened;
 	float wait;
 	Vector3 closed, move, placed;
 	bool started;
 	GameObject trigger;
 
+	/// <summary>The move under way: from what fraction of the way open, and from what game time in milliseconds.</summary>
+	float moveFrom;
+	int moveStart;
+
+	/// <summary>When it was last fully open, or its wait restarted, in game milliseconds.</summary>
+	int openedAt;
+
+	/// <summary>A whole move in milliseconds, in whole 16 ms frames (see the class).</summary>
+	int MoveTime => Math.Max( (int)MathF.Round( Duration * 1000 ), 1 );
+
+	static Doom3ScriptSystem Scripts( Scene scene ) => Doom3ScriptSystem.Get( scene );
+
+	int Now => Scripts( Scene )?.EventTime ?? 0;
+
+	/// <summary>How far open it is at a game time.</summary>
+	float FractionAt( float time ) => state switch
+	{
+		State.Open => 1,
+		State.Closed => 0,
+		State.Opening => Math.Clamp( moveFrom + (time - moveStart) / MoveTime, 0, 1 ),
+		_ => Math.Clamp( moveFrom - (time - moveStart) / MoveTime, 0, 1 ),
+	};
+
 	protected override void OnStart() => Init();
+
+	protected override void OnEnabled() => Scripts( Scene )?.AddPhysics( this );
+
+	protected override void OnDisabled() => Scripts( Scene )?.RemovePhysics( this );
+
+	bool IDoom3Physics.RunsEverywhere => false;
+
+	(Vector3 Position, Rotation Rotation)? IDoom3Physics.LocalAt( float time ) =>
+		started && state is State.Opening or State.Closing ? (closed + move * FractionAt( time ), LocalRotation) : null;
 
 	void Init()
 	{
@@ -100,6 +134,43 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 				SpawnTrigger( team );
 			HiddenChanged();
 		}
+		if ( IsTeamMaster && Doom3EntitySync.IsAuthority && Components.Get<Doom3Entity>() is { } entity && Doom3EntityEvents.Value( entity, "snd_locked" ) is { Length: > 0 } )
+			soundTrigger = MakeTrigger( TeamMembers().ToArray(), TriggerSize * 0.5f, true );
+	}
+
+	GameObject soundTrigger;
+
+	/// <summary>When the locked sound may play again, in game milliseconds.</summary>
+	int nextLockedSound;
+
+	/// <summary>
+	/// A door sound on the team master, on SND_CHANNEL_ANY: idMover_Binary's state change (gamex86.dll 0x1005b220) plays
+	/// <c>snd_open</c> when the team starts opening and <c>snd_close</c> when it starts closing, its reached-position event
+	/// (0x100620a0) <c>snd_opened</c> when it's open, idDoor::Lock (0x10062630, which activation calls to unlock, 0x10062b10)
+	/// <c>snd_unlocked</c> when a locked team is unlocked. On the host.
+	/// </summary>
+	void Sound( string key )
+	{
+		var master = Master;
+		if ( !Doom3EntitySync.IsAuthority || master.Components.Get<Doom3Entity>() is not { } entity || Doom3EntityEvents.Value( entity, key ) is not { Length: > 0 } )
+			return;
+		Doom3SoundEmitter.For( entity )?.StartKey( key, 0 );
+	}
+
+	/// <summary>
+	/// A player touched the team's sound trigger (spawned by idDoor 0x1005f430: the door trigger's box with half the trigger
+	/// size, whether or not the door can be touched open): while the door is locked, <c>snd_locked</c>, at most every 10 s
+	/// (0x10062a1e).
+	/// </summary>
+	internal void SoundTouched()
+	{
+		if ( !IsLocked || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
+			return;
+		int now = scripts.EventTime;
+		if ( now <= nextLockedSound )
+			return;
+		Sound( "snd_locked" );
+		nextLockedSound = now + 10000;
 	}
 
 	/// <summary>Its team (doors with the same <see cref="Team"/>, or itself).</summary>
@@ -116,6 +187,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	{
 		if ( trigger.IsValid() )
 			trigger.Destroy();
+		if ( soundTrigger.IsValid() )
+			soundTrigger.Destroy();
 	}
 
 	IEnumerable<Doom3Door> TeamMembers() => string.IsNullOrEmpty( Team )
@@ -127,7 +200,9 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	/// <summary>
 	/// The game's trigger is put where the door is placed and doesn't move with it, so it isn't a child of the door.
 	/// </summary>
-	void SpawnTrigger( Doom3Door[] team )
+	void SpawnTrigger( Doom3Door[] team ) => trigger = MakeTrigger( team, TriggerSize, false );
+
+	GameObject MakeTrigger( Doom3Door[] team, float triggerSize, bool forSound )
 	{
 		var box = team.Aggregate( Bounds, ( b, x ) => b.AddBBox( x.Bounds ) );
 		var size = box.Size;
@@ -135,18 +210,21 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		if ( size[axis] > size.z )
 			axis = 2;
 		var grow = Vector3.Zero;
-		grow[axis] = TriggerSize;
+		grow[axis] = triggerSize;
 		box = new BBox( box.Mins - grow, box.Maxs + grow );
 
-		trigger = new GameObject( true, $"{GameObject.Name} trigger" );
-		trigger.Flags |= GameObjectFlags.NotSaved;
+		var made = new GameObject( true, $"{GameObject.Name} {(forSound ? "sound trigger" : "trigger")}" );
+		made.Flags |= GameObjectFlags.NotSaved;
 		// The host's alone: the scene snapshot would otherwise give clients a copy of it.
-		trigger.NetworkMode = NetworkMode.Never;
-		trigger.WorldPosition = box.Center;
-		var collider = trigger.AddComponent<BoxCollider>();
+		made.NetworkMode = NetworkMode.Never;
+		made.WorldPosition = box.Center;
+		var collider = made.AddComponent<BoxCollider>();
 		collider.Scale = box.Size;
 		collider.IsTrigger = true;
-		trigger.AddComponent<Doom3DoorTrigger>().Door = this;
+		var listener = made.AddComponent<Doom3DoorTrigger>();
+		listener.Door = this;
+		listener.ForSound = forSound;
+		return made;
 	}
 
 	/// <summary>Something touched the team's trigger.</summary>
@@ -169,6 +247,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		int locked = Locked;
 		if ( locked != 0 )
 		{
+			Sound( "snd_unlocked" );
 			foreach ( var door in TeamMembers() )
 				door.Locked = 0;
 			if ( locked == 2 )
@@ -197,7 +276,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 					break;
 				foreach ( var door in TeamMembers() )
 				{
-					door.sinceOpened = 0;
+					door.openedAt = Now;
 					door.wait = door.Toggle ? 0 : door.Wait;
 				}
 				break;
@@ -212,49 +291,63 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		}
 	}
 
-	void StartMoving( State to )
+	void StartMoving( State to ) => StartMoving( to, Now );
+
+	/// <summary>Starts opening or closing from where it is, at a game time.</summary>
+	void StartMoving( State to, int time )
 	{
 		Init();
 		if ( to == State.Opening && state == State.Open || to == State.Closing && state == State.Closed )
 			return;
+		bool changed = state != to;
+		moveFrom = FractionAt( time );
+		moveStart = time;
 		state = to;
+		if ( changed && IsTeamMaster )
+			Sound( to == State.Opening ? "snd_open" : "snd_close" );
 	}
 
-	protected override void OnFixedUpdate()
+	/// <summary>
+	/// A game frame, on the host (a client's copy is put where the host's is): where the move has got to by now, the end of
+	/// a move, and an open door's wait running out.
+	/// </summary>
+	void IDoom3Physics.RunPhysics( int time )
 	{
 		Init();
-		// A client's copy is put where the host's is, which this would fight.
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
-		float step = Time.Delta / MathF.Max( Duration, 0.001f );
 		switch ( state )
 		{
 			case State.Opening:
-				fraction = MathF.Min( 1, fraction + step );
-				if ( fraction >= 1 )
+				if ( FractionAt( time ) >= 1 )
 				{
+					// The reached-position event (0x100620a0) is handled in the first frame at or after the move's end, and
+					// posts the return for the wait from then (PostEventSec at 0x10062160), so the wait counts from this frame.
+					openedAt = time;
 					state = State.Open;
-					sinceOpened = 0;
 					wait = Toggle ? -1 : Wait;
+					if ( IsTeamMaster )
+						Sound( "snd_opened" );
 				}
 				break;
 			case State.Open:
-				if ( wait >= 0 && sinceOpened >= wait )
-					state = State.Closing;
+				if ( wait >= 0 && time >= openedAt + (int)MathF.Round( wait * 1000 ) )
+					StartMoving( State.Closing, time );
 				break;
 			case State.Closing:
 				if ( !Crusher && IsBlocked() )
 				{
 					foreach ( var door in TeamMembers() )
-						door.StartMoving( State.Opening );
+						door.StartMoving( State.Opening, time );
 					break;
 				}
-				fraction = MathF.Max( 0, fraction - step );
-				if ( fraction <= 0 )
+				if ( FractionAt( time ) <= 0 )
 					state = State.Closed;
 				break;
 		}
-		LocalPosition = closed + move * fraction;
+		var position = closed + move * FractionAt( time );
+		if ( position != LocalPosition )
+			LocalPosition = position;
 	}
 
 	/// <summary>
@@ -328,13 +421,16 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	/// <summary>
 	/// idDoor::Lock (0x10062630): every door of the team gets the value as its <c>locked</c> key; locking closes the team
-	/// (0x10062766), unlocking doesn't open it. The locked/unlocked sounds and the area portal wait for sounds and portals.
+	/// (0x10062766), unlocking doesn't open it; unlocking a locked team plays the master's <c>snd_unlocked</c>. The area portal
+	/// waits for portals.
 	/// </summary>
 	public void Lock( int locked )
 	{
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
 		Init();
+		if ( locked == 0 && Master.IsLocked )
+			Sound( "snd_unlocked" );
 		foreach ( var door in TeamMembers() )
 			door.Locked = locked;
 		if ( locked != 0 )
@@ -357,12 +453,24 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 {
 	[Property] public Doom3Door Door { get; set; }
 
+	/// <summary>It's the team's sound trigger, which plays the locked sound rather than opening the door.</summary>
+	[Property] public bool ForSound { get; set; }
+
 	readonly HashSet<PlayerController> touching = [];
 
 	void ITriggerListener.OnTriggerEnter( Collider other )
 	{
-		if ( Doom3Entity.PlayerOf( other ) is { } player )
-			touching.Add( player );
+		if ( Doom3Entity.PlayerOf( other ) is not { } player )
+			return;
+		// The locked sound only when a player comes in: in a dhewm3 trace (Mars City 1, tim_func_door_97) a player standing in
+		// the sound trigger for 12 s heard it once, not again after the 10 s limit.
+		if ( ForSound )
+		{
+			if ( Door.IsValid() && Doom3EntitySync.IsAuthority && touching.Add( player ) )
+				Door.SoundTouched();
+			return;
+		}
+		touching.Add( player );
 	}
 
 	void ITriggerListener.OnTriggerExit( Collider other )
@@ -376,6 +484,8 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 	{
 		touching.RemoveWhere( x => !x.IsValid() );
 		if ( !Door.IsValid() || !Doom3EntitySync.IsAuthority )
+			return;
+		if ( ForSound )
 			return;
 		foreach ( var player in touching.ToArray() )
 			Door.Touched( player.GameObject );

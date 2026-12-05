@@ -16,8 +16,12 @@ namespace IdTech4;
 /// </para>
 /// </summary>
 [Title( "Doom 3 Mover" ), Category( "Doom 3" ), Icon( "open_with" )]
-public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatable
+public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Physics
 {
+	void IDoom3Physics.RunPhysics( int time ) => RunPhysics( time );
+	bool IDoom3Physics.RunsEverywhere => RunsEverywhere;
+	(Vector3 Position, Rotation Rotation)? IDoom3Physics.LocalAt( float time ) => LocalAt( time );
+
 	public enum MoverKind
 	{
 		/// <summary>idMover: still until a script moves it.</summary>
@@ -92,8 +96,51 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 			motion.StartBobbing( BobSpeed, Phase, BobHeight );
 		else if ( Kind == MoverKind.Pendulum )
 			motion.StartSwinging( SwingSpeed, Phase, SwingFrequency );
+		else
+		{
+			motion.StageStarted = MoveSound;
+			// DoneMoving (0x1005adc0) and DoneRotating (0x1005ae60) stop SND_CHANNEL_BODY too, stopMoving included.
+			motion.Stopped = () => MoveSound( null );
+		}
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>
+	/// idMover's sounds for the stage of a move or rotation that's starting (gamex86.dll 0x1005aea0, called
+	/// by EV_ReachedPos 0x1005ca20 and EV_ReachedAng 0x1005ce80): accelerating plays <c>snd_accel</c> on SND_CHANNEL_BODY2
+	/// and <c>snd_move</c> on SND_CHANNEL_BODY; moving steadily plays <c>snd_move</c> on BODY; decelerating stops BODY and plays
+	/// <c>snd_decel</c> on BODY2; the end (<paramref name="stage"/> null) stops BODY. The <c>accelSound</c>, <c>decelSound</c>
+	/// and <c>moveSound</c> events do nothing in idMover (0x100f39a0), so only the keys count. On the host, where movers run.
+	/// </summary>
+	void MoveSound( string stage )
+	{
+		const int Body = 3, Body2 = 4;
+		if ( Components.Get<Doom3Entity>() is not { } entity || !Doom3EntitySync.IsAuthority )
+			return;
+		var emitter = Components.Get<Doom3SoundEmitter>();
+		void Start( string key, int channel )
+		{
+			if ( Doom3EntityEvents.Value( entity, key ) is { Length: > 0 } )
+				(emitter ??= Doom3SoundEmitter.For( entity )).StartKey( key, channel );
+		}
+		switch ( stage )
+		{
+			case "accel":
+				Start( "snd_accel", Body2 );
+				Start( "snd_move", Body );
+				break;
+			case "move":
+				Start( "snd_move", Body );
+				break;
+			case "decel":
+				emitter?.Stop( Body );
+				Start( "snd_decel", Body2 );
+				break;
+			default:
+				emitter?.Stop( Body );
+				break;
+		}
 	}
 
 	/// <summary>

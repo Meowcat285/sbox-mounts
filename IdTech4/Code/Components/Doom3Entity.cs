@@ -146,8 +146,23 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
 		if ( IsWorld )
+		{
+			if ( Doom3ScriptSystem.Get( Scene ) is { } scripts && !Scene.IsEditor )
+			{
+				SpawnTime = scripts.EventTime;
+				Doom3EntitySync.Get( Scene )?.SpawnTimeSet( this );
+			}
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
+		}
 	}
+
+	/// <summary>
+	/// For a worldspawn: the game time in milliseconds at which its map spawned on the host (when the worldspawn started there),
+	/// which what the map's entities play when they spawn starts from; null until it's known. The scene's game clock goes on
+	/// across maps, so a map loaded later spawns later. Clients are sent the host's (see <see cref="Doom3EntitySync"/>) and
+	/// never use their own load time. Not kept in the saved scene.
+	/// </summary>
+	public int? SpawnTime { get; internal set; }
 
 	protected override void OnDestroy()
 	{
@@ -343,6 +358,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( Sandbox.Game.ActiveScene is { } scene )
 			Doom3EntitySync.Get( scene )?.Receive( data );
 	}
+
+	string IScriptEventHandler.Kind => string.IsNullOrEmpty( SpawnClass ) ? Key( "classname" ) ?? "?" : SpawnClass;
 
 	bool IScriptEventHandler.IsBusy => Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ).Any( x => x.IsScriptBusy );
 
