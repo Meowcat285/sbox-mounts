@@ -29,7 +29,10 @@ namespace IdTech4;
 /// <see cref="Doom3ShaderParms.Write(ref ByteStream)"/>); 8, a light's state: number, then the same (see
 /// <see cref="Doom3Light.Write(ref ByteStream)"/>).
 /// Those two are sent whole whenever they change; a fade goes once, as a fade. 9, the global shader parms: 12 floats, at
-/// most once a message (a script ramping one every frame sends the last value each fixed update).
+/// most once a message (a script ramping one every frame sends the last value each fixed update). 10, what an entity's
+/// sound emitter plays: number, then its state as bytes (see <see cref="Doom3SoundEmitter.Write(ref ByteStream)"/>), sent
+/// whole whenever the host starts, stops or fades a sound on it. 11, when a map spawned on the host: its worldspawn's number,
+/// then the game time in milliseconds (int; see <see cref="Doom3Entity.SpawnTime"/>).
 /// </para>
 /// </summary>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -40,7 +43,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
-	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9;
+	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -90,8 +93,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public int Number;
 		public Doom3Entity Entity;
 
-		/// <summary>Its func_mover, which moves between fixed updates, if it is one.</summary>
-		public Doom3Mover Mover;
+		/// <summary>Its func_mover or door, which moves in the scripts' frames rather than on fixed updates, if it is one.</summary>
+		public IDoom3Physics Mover;
 
 		/// <summary>What it's under when it's bound to nothing: the map's parent.</summary>
 		public GameObject MapParent;
@@ -129,8 +132,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public float Turned;
 		public long TurnedAt;
 
-		/// <summary>On a client: the host's last shader parms and light state for it, given to it whenever it's there.</summary>
-		public byte[] Parms, Light;
+		/// <summary>On a client: the host's last shader parms, light state and sound state for it, given to it whenever it's there.</summary>
+		public byte[] Parms, Light, Sound;
+
+		/// <summary>On a client: for a worldspawn, when the host's map spawned.</summary>
+		public int? SpawnTime;
 	}
 
 	/// <summary>A change on the host that isn't a move, waiting for the next message.</summary>
@@ -220,7 +226,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		// Its own flag, which the map gives what never moves: IsStatic is also true under a static parent, and a
 		// MapInstance's object may be static.
 		t.Excluded = go.Flags.Contains( GameObjectFlags.Static ) || entity.Components.Get<Doom3Rotating>() is not null || entity.Components.Get<Doom3Mover>() is { RunsEverywhere: true };
-		t.Mover = entity.Components.Get<Doom3Mover>() is { RunsEverywhere: false } mover ? mover : null;
+		t.Mover = entity.Components.Get<Doom3Mover>() is { RunsEverywhere: false } mover ? mover : entity.Components.Get<Doom3Door>();
 		if ( !t.HasSpawn )
 		{
 			t.HasSpawn = true;
@@ -315,14 +321,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	/// <summary>
-	/// Its <see cref="Placement(Doom3Entity)"/> at a scene time of the host's. A func_mover moves in the scripts' frames,
+	/// Its <see cref="Placement(Doom3Entity)"/> at a scene time of the host's. A func_mover or a door moves in the scripts' frames,
 	/// 60 a second, which don't fall on fixed updates, so where it is when a message is made is where it was at its last
 	/// frame; played back by the message's time, it would move one frame's way in some messages and two in others. So
 	/// it's worked out at the message's time from its motion.
 	/// </summary>
 	(int Master, Vector3 Position, Rotation Rotation) PlacementAt( Tracked t, double at )
 	{
-		if ( t.Mover is not { } mover || !mover.IsValid() || Doom3ScriptSystem.Get( Scene ) is not { } scripts || mover.LocalAt( scripts.GameTimeAt( at ) ) is not { } local )
+		if ( t.Mover is not Component { IsValid: true } || t.Mover is not { } mover || Doom3ScriptSystem.Get( Scene ) is not { } scripts || mover.LocalAt( scripts.GameTimeAt( at ) ) is not { } local )
 			return Placement( t.Entity );
 		return Placement( t.Entity, new Transform( local.Position, local.Rotation, t.Entity.LocalScale ) );
 	}
@@ -399,6 +405,35 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( !IsAuthority || light.Components.GetInAncestorsOrSelf<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
 			return;
 		Queue( new Change( LightTag, entity.Number, false, 0, data: StateOf( light ) ) );
+	}
+
+	/// <summary>What an entity's sound emitter plays changed on the host.</summary>
+	internal void SpawnTimeSet( Doom3Entity world )
+	{
+		if ( !IsAuthority || world.Number < 0 || world.SpawnTime is not { } time )
+			return;
+		Queue( new Change( SpawnTimeTag, world.Number, false, 0, time ) );
+	}
+
+	internal void SoundChanged( Doom3SoundEmitter emitter )
+	{
+		if ( !IsAuthority || emitter.Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
+			return;
+		Queue( new Change( SoundTag, entity.Number, false, 0, data: StateOf( emitter ) ) );
+	}
+
+	static byte[] StateOf( Doom3SoundEmitter emitter )
+	{
+		var stream = ByteStream.Create( 128 );
+		try
+		{
+			emitter.Write( ref stream );
+			return stream.ToArray();
+		}
+		finally
+		{
+			stream.Dispose();
+		}
 	}
 
 	static byte[] StateOf( Doom3ShaderParms parms )
@@ -541,6 +576,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					WriteChange( ref stream, new Change( LightTag, t.Number, false, 0, data: StateOf( light ) ) );
 				if ( entity.Components.Get<Doom3ShaderParms>() is { Changed: true } parms )
 					WriteChange( ref stream, new Change( ParmsTag, t.Number, false, 0, data: StateOf( parms ) ) );
+				if ( entity.IsWorld && entity.SpawnTime is { } spawnTime )
+					WriteChange( ref stream, new Change( SpawnTimeTag, t.Number, false, 0, spawnTime ) );
+				if ( entity.Components.Get<Doom3SoundEmitter>() is { Changed: true } emitter )
+					WriteChange( ref stream, new Change( SoundTag, t.Number, false, 0, data: StateOf( emitter ) ) );
 			}
 			if ( Doom3ScriptSystem.Get( Scene ) is { HasGlobals: true } withGlobals )
 				WriteGlobals( ref stream, withGlobals );
@@ -600,7 +639,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				stream.Write( change.Value );
 				stream.Write( change.Frame );
 				break;
-			case ParmsTag or LightTag:
+			case SpawnTimeTag:
+				stream.Write( (int)change.Frame );
+				break;
+			case ParmsTag or LightTag or SoundTag:
 				stream.WriteArray( change.Data ?? [] );
 				break;
 		}
@@ -698,6 +740,16 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						if ( t.Entity.IsValid() )
 							ApplyLight( t );
 						break;
+					case SpawnTimeTag:
+						t.SpawnTime = stream.Read<int>();
+						if ( t.Entity.IsValid() )
+							t.Entity.SpawnTime = t.SpawnTime;
+						break;
+					case SoundTag:
+						t.Sound = stream.ReadArray<byte>();
+						if ( t.Entity.IsValid() )
+							ApplySound( t );
+						break;
 					default:
 						Log.Warning( $"Doom 3 entity sync: unknown record {tag}" );
 						return;
@@ -764,6 +816,29 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			ApplyLight( t );
 		if ( t.Parms is not null )
 			ApplyParms( t );
+		if ( t.SpawnTime is not null )
+			t.Entity.SpawnTime = t.SpawnTime;
+		if ( t.Sound is not null )
+			ApplySound( t );
+	}
+
+	void ApplySound( Tracked t )
+	{
+		if ( Doom3SoundEmitter.For( t.Entity ) is not { } emitter )
+			return;
+		var stream = ByteStream.CreateReader( t.Sound );
+		try
+		{
+			emitter.Read( ref stream );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3 entity sync: bad sound state for entity {t.Number}: {ex.Message}" );
+		}
+		finally
+		{
+			stream.Dispose();
+		}
 	}
 
 	void ApplyParms( Tracked t )

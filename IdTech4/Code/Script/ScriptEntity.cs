@@ -65,6 +65,9 @@ public interface IScriptEventHandler
 	/// false). Movers answer this as the game does, which isn't simply whether they're moving.
 	/// </summary>
 	bool StartWaiting() => IsBusy;
+
+	/// <summary>What kind of entity it is (the game's spawn class), which coverage counts unanswered events by.</summary>
+	string Kind => null;
 }
 
 /// <summary>A native event that a script calls, with its arguments, for a handler to answer.</summary>
@@ -109,6 +112,12 @@ public ref struct ScriptCall
 		result = value;
 		returned = true;
 	}
+
+	/// <summary>
+	/// What the handler returned, if anything. Read only, changes nothing: for test tools that call events themselves and
+	/// compare the result with the game's.
+	/// </summary>
+	public readonly ScriptValue? Returned => returned ? result : null;
 }
 
 /// <summary>A handler made of functions, for entities whose events are filled in piece by piece.</summary>

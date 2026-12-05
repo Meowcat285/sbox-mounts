@@ -67,17 +67,22 @@ sealed class SoundShaderLoader( SoundShaderDecl shader ) : ResourceLoader<IdTech
 		if ( files.Count == 0 )
 			return null;
 
+		// Decibels as Doom3.exe makes them a scale (0x4f1740): 2^(dB/6), silent from -60; clamped to full scale unless the
+		// shader is unclamped (s_clipVolumes, on by default, 0x4f7a84), so a +13 dB pistol isn't played at 4.5 times.
+		float volume = Sounds.SoundEmitterState.Gain( shader.Volume );
+		if ( (shader.Flags & SoundFlags.Unclamped) == 0 )
+			volume = MathF.Min( volume, 1 );
 		var sound = new SoundEvent
 		{
 			Sounds = files,
-			Volume = MathF.Pow( 10, shader.Volume / 20 ),
+			Volume = volume,
 			UI = shader.IsGlobal,
 		};
-		if ( shader.MaxDistance > 0 )
-		{
-			sound.Distance = shader.MaxDistance * UnitsPerMeter;
-			sound.MinDistance = MathF.Min( shader.MinDistance, shader.MaxDistance ) * UnitsPerMeter;
-		}
+		// The game's attenuation over its distances, as the emitters have it (Doom3SoundEmitter.Falloff).
+		sound.Distance = MathF.Max( shader.MaxDistance, 0.01f ) * UnitsPerMeter;
+		sound.MinDistance = MathF.Min( shader.MinDistance, shader.MaxDistance ) * UnitsPerMeter;
+		sound.Falloff = Doom3SoundEmitter.Falloff( shader.MinDistance, shader.MaxDistance );
+		sound.FalloffMode = SoundFalloffMode.Curve;
 		return sound;
 	}
 }

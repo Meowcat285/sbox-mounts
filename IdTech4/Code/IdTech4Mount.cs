@@ -139,12 +139,12 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	void AddSounds( MountContext context )
 	{
-		var looped = Decls.Sounds.Values.Where( x => x.IsLooping ).SelectMany( x => x.Files ).Select( x => FindSoundPath( x ) ).Where( x => x is not null ).ToHashSet();
-		foreach ( var path in Files.Paths.Where( x => x.StartsWith( "sound/" ) && (x.EndsWith( ".wav" ) || x.EndsWith( ".ogg" )) ) )
+		// Every file can loop: an entity's s_looping key loops a shader that doesn't. The game's default sound (what a missing
+		// shader plays) is at the root.
+		foreach ( var path in Files.Paths.Where( x => (x.StartsWith( "sound/" ) || x == DefaultSoundFile) && (x.EndsWith( ".wav" ) || x.EndsWith( ".ogg" )) ) )
 		{
 			context.Add( ResourceType.Sound, path, new SoundFileLoader( path, false ) );
-			if ( looped.Contains( path ) )
-				context.Add( ResourceType.Sound, $"{path}.loop", new SoundFileLoader( path, true ) { Flags = ResourceFlags.DeveloperOnly } );
+			context.Add( ResourceType.Sound, $"{path}.loop", new SoundFileLoader( path, true ) { Flags = ResourceFlags.DeveloperOnly } );
 		}
 		foreach ( var shader in Decls.Sounds.Values )
 			context.Add( ResourceType.GameResource, SoundPath( shader.Name ), new SoundShaderLoader( shader ) );
@@ -209,6 +209,124 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	internal SoundFile FindSoundFile( string path, bool loop ) =>
 		FindSoundPath( path ) is { } found ? SoundFile.Load( $"mount://{Ident}/{found}{(loop ? ".loop" : "")}.vsnd" ) : null;
+
+	/// <summary>The file a missing sound plays (Doom3.exe's default sound shader text, 0x773b0c: <c>_default.wav</c>, shipped as ogg).</summary>
+	const string DefaultSoundFile = "_default.ogg";
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, SoundShaderDecl> implicitSounds = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A sound shader by name, as the game looks one up for an entity (the decl manager call at gamex86.dll 0x10022c40, asked to
+	/// make what's missing): the declared one; for a name that's a
+	/// sound file, one generated from it with the parser's defaults (Doom3.exe 0x773b68); for anything else, the default
+	/// sound, which the game plays as a beep while s_playDefaultSound is 1 (its default, Doom3.exe 0x7daaa0). Null for an
+	/// empty name.
+	/// </summary>
+	internal SoundShaderDecl FindSoundShader( string name )
+	{
+		if ( string.IsNullOrWhiteSpace( name ) )
+			return null;
+		name = name.Trim();
+		if ( Decls.Sounds.TryGetValue( name.ToLowerInvariant(), out var shader ) )
+			return shader;
+		return implicitSounds.GetOrAdd( name, x =>
+		{
+			var path = GameFiles.Normalize( x );
+			return FindSoundPath( path ) is not null ? SoundShaderDecl.Implicit( path ) with { Name = x } : new SoundShaderDecl( x, [DefaultSoundFile] );
+		} );
+	}
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Length, int Channels)> soundHeaders = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// How long a sound file plays in milliseconds, as the game counts it (see <see cref="Formats.SoundLength"/>). The default
+	/// sound is 185 ms in the game (dhewm3 trace, Mars City 1: func_static_2027's missing shader "guisounds"), not the length of
+	/// the shipped _default.ogg (124 ms): a generated 8192 samples at 44.1 kHz would give that (assumed), and a file a shader
+	/// lists that isn't shipped (1,008 such references in base) is taken to get the same.
+	/// </summary>
+	internal int SoundLength( string path ) => SoundHeader( path ).Length;
+
+	/// <summary>How many channels a sound file has (2 for stereo, which the game never places), 1 if it can't be read.</summary>
+	internal int SoundChannels( string path ) => Math.Max( SoundHeader( path ).Channels, 1 );
+
+	(int Length, int Channels) SoundHeader( string path ) => string.IsNullOrEmpty( path ) ? (0, 0) : soundHeaders.GetOrAdd( path, x =>
+	{
+		if ( x == DefaultSoundFile || FindSoundPath( x ) is not { } found )
+			return (DefaultSoundLength, 1);
+		try
+		{
+			var data = Files.Read( found );
+			return (Formats.SoundLength.Milliseconds( data ), Formats.SoundLength.Channels( data ));
+		}
+		catch ( Exception )
+		{
+			return (0, 0);
+		}
+	} );
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, float[]> soundRanges = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// The peak to peak range, over full scale, of a sound file's 512 samples at 44.1 kHz around a place in it (seconds): the
+	/// game keeps such peaks per 512 samples for the amplitude that materials read (Doom3.exe 0x4f54c2..0x4f55dd reads a pair of
+	/// 16-bit values per 512-sample block). Decoded through the engine the first time it's asked for (the downmixed samples of
+	/// the file, so stereo counts as one); 0 until then.
+	/// </summary>
+	internal float SoundRange( string path, float seconds )
+	{
+		if ( string.IsNullOrEmpty( path ) )
+			return 0;
+		if ( !soundRanges.TryGetValue( path, out var ranges ) )
+		{
+			if ( soundRanges.TryAdd( path, null ) )
+				_ = DecodeRanges( path );
+			return 0;
+		}
+		if ( ranges is null || ranges.Length == 0 )
+			return 0;
+		int block = (int)(seconds * 44100 / 512);
+		return ranges[Math.Clamp( block, 0, ranges.Length - 1 )];
+	}
+
+	async Task DecodeRanges( string path )
+	{
+		var ranges = Array.Empty<float>();
+		try
+		{
+			if ( SoundFileFor( path, false ) is { } file && await file.GetSamplesAsync() is { Length: > 0 } samples )
+			{
+				int rate = file.Rate > 0 ? file.Rate : 44100;
+				float perBlock = 512f * rate / 44100;
+				int count = Math.Max( (int)MathF.Ceiling( samples.Length / perBlock ), 1 );
+				ranges = new float[count];
+				for ( int b = 0; b < count; b++ )
+				{
+					int from = (int)(b * perBlock), to = Math.Min( (int)((b + 1) * perBlock), samples.Length );
+					int min = 0, max = 0;
+					for ( int i = from; i < to; i++ )
+					{
+						min = Math.Min( min, samples[i] );
+						max = Math.Max( max, samples[i] );
+					}
+					ranges[b] = (max - min) / 32767f;
+				}
+			}
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3: can't decode {path} for its amplitude: {ex.Message}" );
+		}
+		soundRanges[path] = ranges;
+	}
+
+	/// <summary>How long the default sound plays, in milliseconds (see <see cref="SoundLength"/>).</summary>
+	const int DefaultSoundLength = 185;
+
+	/// <summary>
+	/// A sound file as a sound the engine can play, looped or not; the default sound for one that isn't shipped (the game
+	/// beeps while s_playDefaultSound is 1); null for no path.
+	/// </summary>
+	internal SoundFile SoundFileFor( string path, bool loop ) => string.IsNullOrEmpty( path ) ? null : FindSoundFile( path, loop ) ?? FindSoundFile( DefaultSoundFile, loop );
 
 	/// <summary>A sound shader as a sound event, or null if there's no such shader.</summary>
 	internal SoundEvent FindSound( string shader ) =>

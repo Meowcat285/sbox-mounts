@@ -70,6 +70,12 @@ public sealed partial class ScriptRuntime
 	/// <summary>How many times each event was called, and whether something answered it.</summary>
 	public Dictionary<string, (int Calls, bool Handled)> EventUse { get; } = new( StringComparer.Ordinal );
 
+	/// <summary>
+	/// How many calls of each event went unanswered, by the kind of entity they were called on ("sys" for system events), so
+	/// that one class's answer (a light's <c>On</c>) doesn't hide another's missing one (a speaker's).
+	/// </summary>
+	public Dictionary<(string Event, string Kind), int> Unanswered { get; } = [];
+
 	public ScriptRuntime( ScriptProgram program, IScriptHost host )
 	{
 		Program = program;

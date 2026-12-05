@@ -148,7 +148,12 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		var mount = Entity?.Game;
 		material = mount?.Decls.FindDeclaredMaterial( shaderOverride ?? Shader ?? "" );
 		stage = LightStage( material );
-		readsTime = ReadsTime( stage );
+		// A stage that reads sound follows its emitter's amplitude (see Doom3SoundEmitter.Amplitude), every frame.
+		var withSound = LightStage( material, keepSound: true );
+		readsSound = withSound is not null && (withSound.Color.Take( 3 ).Any( x => x.HasSound ) || withSound.Condition.HasSound);
+		if ( readsSound )
+			stage = withSound;
+		readsTime = ReadsTime( stage ) || readsSound;
 		readsGlobals = stage is not null && (stage.Color.Take( 3 ).Any( x => x.HasGlobals ) || stage.Condition.HasGlobals);
 		if ( started )
 			System( Scene )?.WatchGlobals( this, readsGlobals );
@@ -156,6 +161,45 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	/// <summary>Whether its stage reads a global parm, so it's worked out again whenever one changes.</summary>
 	bool readsGlobals;
+
+	/// <summary>Whether its stage reads <c>sound</c>, the amplitude of what its entity plays.</summary>
+	bool readsSound;
+
+	bool soundSourceFound;
+	Doom3Light lightParent;
+
+	/// <summary>
+	/// The emitter whose amplitude its <c>sound</c> reads. Doom3.exe's register evaluation (sound operation at 0x485c92) asks
+	/// the render light's reference sound for its amplitude, 0 when it has none; idLight sets that (0x1004e953) to its light
+	/// parent's emitter if it has a light parent, else its own. A light gets a light parent in idLight's PostSpawn
+	/// (0x1004ee20): every light whose emitter exists then (an <c>s_shader</c> that started at spawn, <c>start_off</c> or not;
+	/// not one that waits for a trigger) becomes the light parent of the lights it targets, the last such in spawn order
+	/// winning. An emitter that plays nothing gives 0 (see <see cref="Doom3SoundEmitter.Amplitude"/>).
+	/// </summary>
+	Doom3SoundEmitter SoundSource()
+	{
+		if ( !soundSourceFound )
+		{
+			soundSourceFound = true;
+			if ( Entity is { EntityName: { Length: > 0 } name } entity && Scene is not null )
+			{
+				foreach ( var other in Scene.GetAllComponents<Doom3Light>() )
+				{
+					if ( other == this || other.Entity is not { } parent )
+						continue;
+					if ( !parent.Targets.Any( x => string.Equals( x, name, StringComparison.OrdinalIgnoreCase ) ) )
+						continue;
+					if ( Doom3EntityEvents.Value( parent, "s_shader" ) is not { Length: > 0 } || Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( parent, "s_waitfortrigger" ), true ) != 0 )
+						continue;
+					if ( lightParent?.Entity is not { } current || parent.Number > current.Number )
+						lightParent = other;
+				}
+			}
+		}
+		if ( lightParent.IsValid() && lightParent.Entity is { } p )
+			return p.Components.Get<Doom3SoundEmitter>();
+		return Entity?.Components.Get<Doom3SoundEmitter>();
+	}
 
 	/// <summary>A global parm changed (sys.setShaderParm): its colour is worked out again.</summary>
 	internal void GlobalsChanged() => Show();
@@ -342,6 +386,13 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		currentLevel = levels;
 		parms[4] = -Now * 0.001f;
 		SetLightLevel();
+		// 0x1004e2fb: its s_shader starts again if it was playing when the light went off, or if it doesn't wait for a trigger.
+		if ( Doom3EntitySync.IsAuthority && Entity is { } entity && entity.Components.Get<Doom3SoundEmitter>() is { SpawnShader: { } shader } emitter
+			&& (emitter.SoundWasPlaying || !emitter.WaitsForTrigger) )
+		{
+			emitter.StartShader( shader, 0 );
+			emitter.SoundWasPlaying = false;
+		}
 	}
 
 	/// <summary>Off (0x1004e340): level 0.</summary>
@@ -351,6 +402,12 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		Bake( Seen );
 		currentLevel = 0;
 		SetLightLevel();
+		// 0x1004e357: a sound that plays stops, and is remembered for On.
+		if ( Doom3EntitySync.IsAuthority && Entity?.Components.Get<Doom3SoundEmitter>() is { IsPlaying: true } emitter )
+		{
+			emitter.Stop( 0 );
+			emitter.SoundWasPlaying = true;
+		}
 	}
 
 	/// <summary>
@@ -508,6 +565,25 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		}
 		parms[4] = now;
 		parms[7] = 1;
+		// 0x1004e713: with an s_shader or a snd_broken, the sound stops and the shader's altSound plays instead (snd_broken only
+		// for a light without s_shader), on SND_CHANNEL_ANY, its first file.
+		if ( entity is not null && Doom3EntitySync.IsAuthority )
+		{
+			var emitter = entity.Components.Get<Doom3SoundEmitter>();
+			var brokenSound = Doom3EntityEvents.Value( entity, "snd_broken" );
+			if ( emitter?.SpawnShader is { } shader )
+			{
+				emitter.Stop( 0 );
+				if ( entity.Game?.FindSoundShader( shader )?.AltSound is { Length: > 0 } alt )
+					emitter.StartShader( alt, 0, diversity: 0 );
+			}
+			else if ( !string.IsNullOrEmpty( brokenSound ) )
+			{
+				emitter ??= Doom3SoundEmitter.For( entity );
+				emitter.Stop( 0 );
+				emitter.StartShader( brokenSound, 0, diversity: 0 );
+			}
+		}
 		if ( entity is not null && Doom3EntityEvents.Value( entity, "mtr_broken" ) is { Length: > 0 } brokenShader )
 		{
 			shaderOverride = brokenShader;
@@ -640,7 +716,8 @@ public sealed class Doom3Light : Component, IDoom3Animated
 			return;
 		var p = ParmsAt( time );
 		// The game's time register is the game time in seconds (Doom3.exe 0x485ae0 copies view->floatTime).
-		var color = StageColor( stage, time * 0.001f, p, System( Scene )?.GlobalParms );
+		float sound = readsSound ? SoundSource()?.Amplitude( time ) ?? 0 : 1;
+		var color = StageColor( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
 		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		// A light that's off (or faded to black) is turned off in the engine too. One whose material reads the time stays on
 		// while its own colour isn't black, even when its tables dip to black, so that a flicker doesn't turn the engine
@@ -656,22 +733,23 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	/// reference shot of a light whose material has a constant colour, see the package 2 notes); where Doom3.exe reads the
 	/// light stage's colour registers wasn't found (EvaluateRegisters is 0x485ae0).
 	/// </summary>
-	internal static Vector3 StageColor( MaterialStage stage, float seconds, IReadOnlyList<float> p, IReadOnlyList<float> globals = null )
+	internal static Vector3 StageColor( MaterialStage stage, float seconds, IReadOnlyList<float> p, IReadOnlyList<float> globals = null, float sound = 1 )
 	{
 		if ( stage is null )
 			return new Vector3( p[0], p[1], p[2] );
-		if ( stage.Condition.Evaluate( seconds, p, globals ) == 0 )
+		if ( stage.Condition.Evaluate( seconds, p, globals, sound ) == 0 )
 			return Vector3.Zero;
-		return new Vector3( stage.Color[0].Evaluate( seconds, p, globals ), stage.Color[1].Evaluate( seconds, p, globals ), stage.Color[2].Evaluate( seconds, p, globals ) );
+		return new Vector3( stage.Color[0].Evaluate( seconds, p, globals, sound ), stage.Color[1].Evaluate( seconds, p, globals, sound ), stage.Color[2].Evaluate( seconds, p, globals, sound ) );
 	}
 
 	/// <summary>
 	/// The stage a light lights with: its material's first with an image, as the map's record takes. Its colour and condition
-	/// are taken with <c>sound</c> at 1: the game's sound-driven lights (<c>_snd</c> materials, <c>red sound * parm0</c>)
-	/// follow the loudness of the sound the light plays, which the mount doesn't play yet (package 3), and 1 keeps them as lit
-	/// as their colour, as they were before (an assumption until sounds are there).
+	/// are taken with <c>sound</c> at 1 (what the map's build and the editor's view show), unless <paramref name="keepSound"/>:
+	/// the game's sound-driven lights (<c>_snd</c> materials, <c>red sound * parm0</c>; 1,476 campaign lights, 54 materials)
+	/// follow the amplitude of what their entity plays (<see cref="Doom3SoundEmitter.Amplitude"/>), which a light in play
+	/// reads every frame.
 	/// </summary>
-	internal static MaterialStage LightStage( MaterialDecl material )
+	internal static MaterialStage LightStage( MaterialDecl material, bool keepSound = false )
 	{
 		var stage = material?.Stages.FirstOrDefault( x => x.Image is not null );
 		if ( stage is null )
@@ -679,8 +757,8 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		return new MaterialStage
 		{
 			Image = stage.Image,
-			Color = stage.Color.Select( x => x.WithSound( 1 ) ).ToArray(),
-			Condition = stage.Condition.WithSound( 1 ),
+			Color = keepSound ? stage.Color.ToArray() : stage.Color.Select( x => x.WithSound( 1 ) ).ToArray(),
+			Condition = keepSound ? stage.Condition : stage.Condition.WithSound( 1 ),
 		};
 	}
 
