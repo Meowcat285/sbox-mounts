@@ -9,7 +9,7 @@ Written 2026-12-03 for future sessions. It covers making the campaign maps playa
 - **BFG Edition is out of scope (user, 2026-12-03):** it's less well documented and understood. That includes The Lost Mission, which only ships with BFG.
 - **Upstream:** the mount is meant to go to Facepunch/sbox-mounts eventually. Their GoldSrc mount is the model to follow: Half-Life playable in Sandbox, built on the engine's own gameplay types. See "Precedent" below.
 - **Stays in the mount:** whatever makes Doom 3 content work in any host game: entities, movers, GUIs, weapons, monsters (AI included), map scripts, level changes.
-- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, PDA, objectives UI, main menu, difficulty. The question to ask of each feature is "would the map look broken in Sandbox without it?"
+- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, objectives UI, main menu, difficulty. (The PDA is in scope since 2026-12-05, as a weapon: see Phase 2.) The question to ask of each feature is "would the map look broken in Sandbox without it?"
 - **Works outside the maps (user, 2026-12-03):** weapons, NPCs and likely other entities must work on their own too: spawned from Sandbox's spawn menu, placed in any scene, or used in another mount's map. A Doom 3 map is one place they appear, not something they depend on. Concretely:
   - Each spawnable thing is a mount prefab (as weapons and ammo already are), built from its entityDef, with everything it needs on it.
   - Nothing reaches for a map-only object (`MapInstance`, the map's script namespace, `Doom3Entity` names) without working when it's missing.
@@ -415,7 +415,14 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - `weaponState`, `weaponReady`, `weaponRising`, `weaponLowering`, `weaponHolstered`, `weaponReloading`, `weaponOutOfAmmo`
   - `nextWeapon`, `selectWeapon`, `getIdealWeapon`, `getPreviousWeapon` (onto Sandbox's inventory)
   - `isMultiplayer`, `isClient`, `netReload`, `netEndReload`
-  - `inPDA` and `openPDA` return false or do nothing
+  - `inPDA` and `openPDA`: real, for the PDA (below)
+- **The PDA, usable in game as a weapon (user, 2026-12-05).** The game ships it as one: `def/weapon_pda.def`'s `weapon_pda` (`inv_weapon` "weapon_pda", `weapon_scriptobject` "item_pda", view model `viewmodel_pda` with raise/idle/putaway anims, `mtr_guiLightShader`, no ammo or clip), `script/weapon_pda.script`, and `guis/pda.gui` (152 KB). So it's another weapon on the VM, plus its screen:
+  - A prefab like the other weapons' (spawn menu, inventory slot, raise and lower through its script), given by picking up an `idPDAItem` or from the spawn menu.
+  - Selecting it raises it and opens `guis/pda.gui` for that player; putting it away closes it. Find in the dll and with dhewm3 what `openPDA` and `inPDA` do, when the game opens and closes the screen against the raise and lower anims, what input it takes while open (cursor, clicks, movement), and what it does to the view.
+  - The screen is that player's own (full screen or on the view model: check which the game does), not a shared world GUI: its state is per player, and other players only see the world model being held.
+  - Contents: start with what the GUI needs to open and navigate without errors (the player's name and the PDA's own entry). What picked-up PDAs, emails, audio logs, video disks and security clearances fill in comes with `idPDAItem`, `idTarget_GiveEmail`/`_GiveSecurity` and the `pda` decls (Phase 4); list what's empty until then.
+  - Multiplayer: each player has their own PDA and screen; pickups that add to it follow whatever Phase 4 decides for shared or per-player items.
+  - Verify against `doom3-gui-reference` (pda.gui) and `doom3-weapon-capture` (raise, idle, lower).
 - **Delete `Doom3Weapon.Scripts.cs`** once every weapon runs on the VM. Keep `WeaponDecls`, `WeaponPrefabs`, `ModelSkins` and the per-index material override trick (`Doom3Weapon.UseGroup`: choosing a material group by name made the chaingun's muzzle flash draw with the gun's material).
 - **Networking:** the owner runs the weapon's script for responsiveness. Ammo, projectiles and damage stay host-authoritative through RPCs, as now. Proxies don't run the script; they get the view and world animation from synced state. Decide whether the `WEAPON_NET*` paths are worth emulating or the owner/host split replaces them.
 - **Verify:**
@@ -441,7 +448,8 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
 - **Armor** isn't in `IDamageable`, so keep it mount-side per player, applied in damage the way the game does. Check the absorption rule in the dll.
 - **Items:** `idItem` health and armor pickups (ammo and weapons are done). Medkit or health station GUIs are driven by script and GUI parms.
 - **`idTrigger_Hurt`**, exploding barrels (`idExplodingBarrel`, 227), `idMoveable` damage.
-- **Skip:** `idPDAItem` (151) and objectives, or reduce them to a log line, until there's a reason for a UI.
+- **`idPDAItem` (151):** picking one up gives the player the PDA weapon if they haven't got it and adds that PDA's contents (its `pda` decl: emails, audio, video, security) to their PDA's screen (Phase 2 has the weapon and the screen). Check in dhewm3 (`doom3-player-state`) what a pickup adds and what the first PDA differs in.
+- **Skip:** objectives, or reduce them to a log line, until there's a reason for a UI.
 
 ## Phase 5: AI
 
