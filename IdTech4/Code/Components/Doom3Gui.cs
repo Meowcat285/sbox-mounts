@@ -25,6 +25,16 @@ public enum Doom3GuiEvent
 }
 
 /// <summary>
+/// A component that takes GUI commands the game leaves to entities (an entity's HandleSingleGuiCommand), such as an
+/// elevator's <c>changefloor</c>. On the host.
+/// </summary>
+public interface IDoom3GuiCommands
+{
+	/// <summary>Carry out a command (its words, the name first) given by a player's GUI, or return false to leave it to others.</summary>
+	bool OnGuiCommand( IReadOnlyList<string> words, GameObject player );
+}
+
+/// <summary>
 /// A Doom 3 GUI on a surface, drawn by the <see cref="Sandbox.WorldPanel"/> on the same object: a panel for each of its
 /// windows, run by its own time. The object is placed so that the panel covers the GUI's 640 by 480 (see
 /// <c>MapBuilder.AddGuis</c>). Only its file and the state the entity gives it are saved; the rest is made when it's
@@ -556,6 +566,12 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			return "";
 		changed = true;
 		hearsLocalSounds = by == LocalConnection;
+		// A player who points at a GUI sees it, so on their machine it has run up to now (its onEvent, transitions and
+		// timeline), and their cursor and clicks meet the windows as they are. Another machine's copy only runs while it's in
+		// view there: the host's copy of comm1's lift screen still had its first button rects (set by onEvent from
+		// movestate), and a client's click missed. So it's run up to now first wherever it isn't being drawn.
+		if ( kind is Doom3GuiEvent.Cursor or Doom3GuiEvent.Button && !isShown )
+			Gui.Tick( Now );
 		try
 		{
 			switch ( kind )
@@ -668,11 +684,29 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 					AddHealth( player );
 					break;
 				default:
+					if ( EntitiesHandle( words, player ) )
+						break;
 					if ( reported.Add( name ) )
 						Log.Info( $"Doom 3 gui {Key}: '{name}' isn't handled yet" );
 					break;
 			}
 		}
+	}
+
+	/// <summary>
+	/// A command the GUI doesn't know, offered as HandleGuiCommands (gamex86.dll 0x10024910, at 0x1002510f) offers it to
+	/// HandleSingleGuiCommand: the player's (the mount's player commands are the cases above), then the GUI's entity's, then
+	/// each of its targets', until one takes it.
+	/// </summary>
+	bool EntitiesHandle( List<string> words, GameObject player )
+	{
+		if ( Entity is not { } owner || !owner.IsValid() )
+			return false;
+		foreach ( var target in owner.TargetEntities().Prepend( owner ).ToArray() )
+			foreach ( var handler in target.Components.GetAll<IDoom3GuiCommands>( FindMode.EverythingInSelf ) )
+				if ( handler.OnGuiCommand( words, player ) )
+					return true;
+		return false;
 	}
 
 	/// <summary>Commands as words: split by ';' and white space, with quoted words kept whole.</summary>

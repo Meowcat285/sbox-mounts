@@ -548,7 +548,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>Those that move, whose colliders follow them.</summary>
-	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater" or "idMover" or "idBobber" or "idPendulum";
+	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater" or "idMover" or "idBobber" or "idPendulum" or "idElevator";
 
 	/// <summary>
 	/// Whether an entity is never moved or changed, so that it can be batched into the world: of a class that isn't
@@ -577,9 +577,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			case "idRotater" when go is not null:
 				behavior = AddRotater( go, value );
 				break;
-			case "idMover" or "idBobber" or "idPendulum":
+			case "idMover" or "idBobber" or "idPendulum" or "idElevator":
 				go ??= Place( entity, false );
 				behavior = AddMover( spawnClass, go, value );
+				// idElevator is an idMover with floors (see Doom3Elevator), which reads its keys from the entity.
+				if ( spawnClass == "idElevator" )
+					go.AddComponent<Doom3Elevator>();
 				break;
 			case "idTrigger_Multi" or "idTrigger_EntityName":
 				go ??= Place( entity, false );

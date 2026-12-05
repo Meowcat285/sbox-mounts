@@ -94,6 +94,22 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	public Doom3ScriptSystem( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartUpdate, 10, Update, "Doom3Scripts" );
+		Listen( Stage.StartFixedUpdate, 10, PlaceForPhysics, "Doom3MoversForPhysics" );
+	}
+
+	/// <summary>
+	/// Before each physics step: the movers that run here are put where their motion has them at the step's time (see
+	/// <see cref="Doom3Mover.PlaceForPhysics"/>), so that players standing on them are carried along.
+	/// </summary>
+	void PlaceForPhysics()
+	{
+		if ( physics.Count == 0 || Scene.IsEditor )
+			return;
+		bool runs = Runs;
+		float time = GameTimeAt( Time.NowDouble );
+		foreach ( var item in physics )
+			if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
+				mover.PlaceForPhysics( time );
 	}
 
 	/// <summary>The runtime for a mount's scripts in this scene, made if it isn't there yet, or null if they don't compile.</summary>
@@ -122,10 +138,10 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	internal (long Frame, double At) Clock => (frame, frameAt);
 
 	/// <summary>
-	/// The game time in milliseconds at a scene time, between frames too, from the last frame reached; at most
-	/// <see cref="MaxFramesPerUpdate"/> frames on.
+	/// The game time in milliseconds at a scene time, between frames too, from the last frame reached; from one frame
+	/// before it (a physics step can fall just before the last frame) to <see cref="MaxFramesPerUpdate"/> frames on.
 	/// </summary>
-	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (at - frameAt) / FrameTime, 0, MaxFramesPerUpdate )) * 1000.0 / 60);
+	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (at - frameAt) / FrameTime, -1, MaxFramesPerUpdate )) * 1000.0 / 60);
 
 	void Update()
 	{

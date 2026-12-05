@@ -160,6 +160,9 @@ public sealed class MoverMotion
 	public Action<string> StageStarted { get; set; }
 	public Action Stopped { get; set; }
 
+	/// <summary>A move (not a rotation) came to its end, after <see cref="Stopped"/>: what idMover::DoneMoving's overrides add (idElevator's, 0x10063770).</summary>
+	public Action MoveDone { get; set; }
+
 	/// <summary>Where the spline path drives it, if one does (<see cref="StartSpline"/>).</summary>
 	public SplineMotion Spline { get; private set; }
 
@@ -237,6 +240,25 @@ public sealed class MoverMotion
 	}
 
 	float LinearEndTime => Spline is not null ? Spline.EndTime : LinearMotion.EndTime;
+
+	/// <summary>
+	/// Where it is at a game time between frames: on the stage's curve, and past the stage's end on at the speed the stage
+	/// ends with, which is the speed the next stage (started at the next frame) starts with. Not the game's: for placing
+	/// its collider at the physics' own steps, so that what stands on it is carried at an even speed.
+	/// </summary>
+	public Vector3 OriginAt( float time ) => Spline is not null ? Spline.PositionAt( (int)time ) : Continue( LinearMotion, time, move.Stage != Stage.Finished );
+
+	/// <summary>Its angles at a game time between frames, as <see cref="OriginAt"/>.</summary>
+	public Vector3 AnglesAt( float time ) => Spline is not null && UseSplineAngles ? Spline.AnglesAt( (int)time ) : Continue( AngularMotion, time, rotation.Stage != Stage.Finished );
+
+	/// <summary>The motion at a time, carried on past its end if another stage follows, else held there.</summary>
+	static Vector3 Continue( Extrapolate motion, float time, bool more )
+	{
+		float end = motion.EndTime;
+		if ( end == 0 || time <= end || !more )
+			return motion.ValueAt( time );
+		return motion.ValueAt( end ) + motion.SpeedAt( end ) * ((time - end) * 0.001f);
+	}
 
 	public bool IsMoving => LinearMotion.IsMoving || Spline is not null;
 	public bool IsRotating => AngularMotion.IsMoving;
@@ -401,6 +423,7 @@ public sealed class MoverMotion
 		lastCommand = Command.None;
 		MoveWaiting = false;
 		Stopped?.Invoke();
+		MoveDone?.Invoke();
 	}
 
 	/// <summary><c>stopMoving</c> (0x1005ada0): stays where it is now.</summary>

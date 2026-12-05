@@ -93,6 +93,16 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		_ => Math.Clamp( moveFrom - (time - moveStart) / MoveTime, 0, 1 ),
 	};
 
+	/// <summary>Where the map put it in its parent, before anything moved it. Used on clients only (the host's door is where it was built when it starts).</summary>
+	Vector3 builtLocal;
+	bool hasBuiltLocal;
+
+	protected override void OnAwake()
+	{
+		builtLocal = LocalPosition;
+		hasBuiltLocal = true;
+	}
+
 	protected override void OnStart() => Init();
 
 	protected override void OnEnabled() => Scripts( Scene )?.AddPhysics( this );
@@ -109,9 +119,13 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		if ( started )
 			return;
 		started = true;
-		placed = WorldPosition;
-		// It moves in what it's bound to, if anything (its parent), so that it's carried along with that.
-		closed = LocalPosition;
+		// It moves in what it's bound to, if anything (its parent), so that it's carried along with that. Where the map put
+		// it, as a client may have been sent where the host's is before this runs (a start_open door was moved its way twice
+		// on clients that loaded comm1 while connected).
+		var built = hasBuiltLocal && !Doom3EntitySync.IsAuthority ? builtLocal : LocalPosition;
+		bool moved = LocalPosition != built;
+		placed = GameObject.Parent is { } placedIn ? placedIn.WorldTransform.PointToWorld( built ) : built;
+		closed = built;
 		move = GameObject.Parent is { } parent ? parent.WorldRotation.Inverse * Move : Move;
 		wait = Wait;
 		if ( StartOpen )
@@ -119,7 +133,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 			// Where it's placed is where it opens to.
 			closed += move;
 			move = -move;
-			LocalPosition = closed;
+			if ( !moved )
+				LocalPosition = closed;
 		}
 
 		if ( IsTeamMaster && !NoTouch && !ShootToOpen && Doom3EntitySync.IsAuthority )
@@ -374,9 +389,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 			// 0x10062b90 → 0x100623a0, on the team master: closed starts opening, closing turns back; open or opening
 			// does nothing. Locked doesn't matter.
 			case "open":
-				if ( Master.state is State.Closed or State.Closing )
-					foreach ( var door in TeamMembers() )
-						door.StartMoving( State.Opening );
+				Open();
 				return true;
 			case "close":
 				Close();
@@ -404,10 +417,43 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	}
 
 	/// <summary>
+	/// The <c>open</c> event (0x10062b90 → 0x100623a0, on the team master): closed starts opening, closing turns back; open
+	/// or opening does nothing. Locked doesn't matter. idElevator opens its doors with the same function.
+	/// </summary>
+	internal void Open()
+	{
+		Init();
+		if ( Master.state is State.Closed or State.Closing )
+			foreach ( var door in TeamMembers() )
+				door.StartMoving( State.Opening );
+	}
+
+	/// <summary>The team's first door, whose state and enabled flag count for the team (idElevator's GetDoor, 0x1005e260, gives it).</summary>
+	internal Doom3Door TeamMaster => Master;
+
+	/// <summary>Whether it's shut: its mover state is pos1, not open, opening or closing (idMover_Binary +0x294 is 0).</summary>
+	internal bool IsClosed => state == State.Closed;
+
+	/// <summary>
+	/// Binds it to something that moves, keeping it where it is: where it's shut and its way open become the new parent's,
+	/// so that it opens and shuts in it and rides along (idElevator binds its inner door's team to itself, 0x1005b4f0).
+	/// </summary>
+	internal void BindTo( GameObject master )
+	{
+		Init();
+		var parent = GameObject.Parent;
+		var worldClosed = parent is not null ? parent.WorldTransform.PointToWorld( closed ) : closed;
+		var worldMove = parent is not null ? parent.WorldRotation * move : move;
+		GameObject.SetParent( master, true );
+		closed = master.WorldTransform.PointToLocal( worldClosed );
+		move = master.WorldRotation.Inverse * worldMove;
+	}
+
+	/// <summary>
 	/// The <c>close</c> event (0x10062ba0 → 0x100622c0, on the team master): open drops the team's pending return and,
 	/// unless the master's <c>toggle</c> key is set, closes now; opening turns back; closed or closing does nothing.
 	/// </summary>
-	void Close()
+	internal void Close()
 	{
 		var master = Master;
 		master.Init();
