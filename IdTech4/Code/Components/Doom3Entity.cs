@@ -200,6 +200,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		{
 			if ( Doom3ScriptSystem.Get( Scene ) is { } scripts && !Scene.IsEditor )
 			{
+				// A new map load for clients, before anything of this map is sent to them.
+				Doom3EntitySync.Get( Scene )?.MapStarted( this );
 				SpawnTime = scripts.EventTime;
 				Doom3EntitySync.Get( Scene )?.SpawnTimeSet( this );
 			}

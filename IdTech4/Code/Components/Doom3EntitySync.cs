@@ -20,7 +20,8 @@ namespace IdTech4;
 /// <para>
 /// A message (<see cref="Doom3Entity.ReceiveSync"/>) is a byte, 1 for the whole state for a client that joined (then
 /// the host's frame count, a long, and the scene time it reached it at, a double) or 0 for changes (then the host's scene
-/// time, a double, that the message is of), then records, each a tag byte and its data, up to a 0 tag: 1, where an
+/// time, a double, that the message is of), then which of the host's map loads it's of (an int, see below), then records,
+/// each a tag byte and its data, up to a 0 tag: 1, where an
 /// entity is: its number (int), its master's number (int, -1 for none), position (3 floats) and rotation (x, y, z, w
 /// floats), in its master's space or else the world's; 2, hidden: number, then 1 or 0 (byte); 3, removed: number; 4,
 /// rotater: number, on (byte), seconds turned (float) by a frame (long); 5, a GUI's history (see
@@ -35,7 +36,19 @@ namespace IdTech4;
 /// then the game time in milliseconds (int; see <see cref="Doom3Entity.SpawnTime"/>). 12, an entity made while the game
 /// runs (<see cref="Doom3Spawner"/>): its number, then how many keys it was made from (int) and each key and value (strings);
 /// a client builds it if it hasn't already. A client that joins gets these first. Removing one sends 3, after which nothing
-/// is kept of it. 13, the model <c>setModel</c> gave an entity: number, then the model's name (string).
+/// is kept of it. 13, the model <c>setModel</c> gave an entity: number, then the model's name (string). 14, the host's map:
+/// its worldspawn's map name and the path its MapInstance loads it by (strings); first in a whole state, in the first
+/// message after the host's map started, and with every game clock.
+/// </para>
+/// <para>
+/// The host's map can change while clients are connected (its MapInstance given another map). The engine doesn't tell
+/// clients: a MapInstance is part of the scene snapshot, sent once, and only the machine whose MapInstance's map changes
+/// loads another one. So the host counts its map loads, and every message says which it's of. A client applies only
+/// what's of the load its own map was built for (and it asked the whole state of); anything else is dropped, as numbers
+/// mean other entities in another map. When the host's load changes, the client has its own MapInstance load the host's
+/// map (or load the same one again), and its worldspawn then asks for the whole state as when it joined. A client with no
+/// MapInstance (a mount scene played directly, see <see cref="Doom3MapSource"/>) can't follow; its host can't change maps
+/// without changing scenes either.
 /// </para>
 /// </summary>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -47,7 +60,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
 	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11,
-		SpawnTag = 12, ModelTag = 13;
+		SpawnTag = 12, ModelTag = 13, MapTag = 14;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -158,7 +171,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public float Value;
 		public long Frame;
 		public byte[] Data;
-		public string Text;
+		public string Text, Path;
 		public IReadOnlyDictionary<string, string> Keys;
 
 		public Change( byte tag, int number, bool flag, float value, long frame = 0, byte[] data = null )
@@ -170,9 +183,31 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Frame = frame;
 			Data = data;
 			Text = null;
+			Path = null;
 			Keys = null;
 		}
 	}
+
+	/// <summary>On the host: how many maps it has started, which every message says it's of; and the last one's name and path.</summary>
+	int mapLoad;
+	string mapName, mapPath;
+
+	/// <summary>
+	/// On a client: the host's map load as its last message said, and that map's name and path once a record 14 said them
+	/// (null until then).
+	/// </summary>
+	int hostLoad = -1;
+	string hostMapName, hostMapPath;
+
+	/// <summary>
+	/// On a client: which of the host's map loads this machine's map was built for: -1 not known yet (a map built here that
+	/// no message has been matched with), -2 an earlier one (the host has changed maps since).
+	/// </summary>
+	int builtLoad = -1;
+
+	/// <summary>On a client: this machine's worldspawn, and whether its MapInstance was told to load the host's map.</summary>
+	Doom3Entity world;
+	bool switching, warnedNoInstance;
 
 	readonly Dictionary<int, Tracked> tracked = [];
 	readonly List<Change> changes = [];
@@ -208,6 +243,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	double playback;
 	bool hasPlayback;
 
+	/// <summary>On a client: this machine's scene time when <see cref="playback"/> was last moved on.</summary>
+	double playbackAt;
+
 	/// <summary>On a client, where the host's scene time is now, as far as its messages tell; null before the first.</summary>
 	internal double? HostNow => hasDelay ? RealTime.NowDouble - appliedDelay : null;
 
@@ -221,6 +259,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		Listen( Stage.FinishFixedUpdate, 10, SendChanges, "Doom3EntitySync" );
 		Listen( Stage.StartUpdate, 20, Interpolate, "Doom3EntityInterpolate" );
+		Listen( Stage.StartFixedUpdate, 20, PlaceForPhysics, "Doom3EntityPlaceForPhysics" );
 	}
 
 	Tracked Track( int number )
@@ -252,6 +291,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 		if ( IsAuthority || Scene.IsEditor )
 			return;
+		if ( entity.IsWorld && world != entity )
+		{
+			// A map built here: which of the host's loads it's of is known once it's matched with the host's map.
+			world = entity;
+			builtLoad = -1;
+			switching = false;
+			Follow();
+		}
 		// Whenever a client's worldspawn is there it asks what happened in the map before; an answer that came while it
 		// wasn't (the map's objects were made again, or it was disabled) can't be told from one that never came.
 		if ( entity.IsWorld && Networking.IsActive )
@@ -279,11 +326,92 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( world.Number < 0 || tracked.TryGetValue( world.Number, out var t ) && t.Entity is { } other && other != world && other.IsValid() )
 			return;
+		Forget();
+		awaiting = false;
+		if ( this.world == world )
+		{
+			this.world = null;
+			builtLoad = -1;
+		}
+	}
+
+	/// <summary>Drops everything known of the map's entities.</summary>
+	void Forget()
+	{
 		tracked.Clear();
 		changes.Clear();
 		moving.Clear();
 		waiting.Clear();
-		awaiting = false;
+	}
+
+	/// <summary>
+	/// On the host: a map's worldspawn started, so a new map load begins, which every message from now on is of. Clients
+	/// are told its name and path first thing.
+	/// </summary>
+	internal void MapStarted( Doom3Entity world )
+	{
+		if ( !IsAuthority || Scene.IsEditor )
+			return;
+		mapLoad++;
+		mapName = world.MapName ?? "";
+		// The path that this machine's MapInstance loaded it by, which a client's MapInstance can load too; else the scene
+		// that the map was built in.
+		mapPath = world.Components.Get<MapInstance>( FindMode.EverythingInAncestors )?.MapName
+			?? Scene.GetAllComponents<Doom3MapSource>().FirstOrDefault()?.Path ?? "";
+		Queue( new Change( MapTag, world.Number, false, 0 ) { Text = mapName, Path = mapPath } );
+	}
+
+	/// <summary>
+	/// On a client: the host's messages are of another map load than before, so its map changed (or this is the first
+	/// message). What's known of this machine's map is of the old one; until its map is built again for the new load, the
+	/// host's records are dropped and its GUIs ignore events (see <see cref="AwaitingState"/>).
+	/// </summary>
+	void HostMapChanged( int load )
+	{
+		hostLoad = load;
+		hostMapName = hostMapPath = null;
+		if ( builtLoad >= 0 && builtLoad != load )
+		{
+			Forget();
+			builtLoad = -2;
+		}
+		if ( builtLoad != load )
+		{
+			awaiting = true;
+			awaitingSince = 0;
+		}
+	}
+
+	/// <summary>
+	/// On a client: matches this machine's map with the host's. A map built here that no message was matched with yet and
+	/// is the host's map is taken to be of the host's current load (its worldspawn has asked for the whole state, which is
+	/// of that load). Otherwise its MapInstance is told to load the host's map, or to load the same map again when it's of
+	/// an earlier load; when that map's worldspawn is there it asks for the whole state.
+	/// </summary>
+	void Follow()
+	{
+		if ( hostMapName is null || builtLoad == hostLoad || !world.IsValid() )
+			return;
+		if ( builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) )
+		{
+			builtLoad = hostLoad;
+			return;
+		}
+		if ( switching )
+			return;
+		if ( world.Components.Get<MapInstance>( FindMode.EverythingInAncestors ) is not { } instance || string.IsNullOrEmpty( hostMapPath ) )
+		{
+			if ( !warnedNoInstance )
+				Log.Warning( $"Doom 3: the host is on {hostMapName}, and this machine's map has no MapInstance to load it with" );
+			warnedNoInstance = true;
+			return;
+		}
+		switching = true;
+		Log.Info( $"Doom 3: the host changed its map to {hostMapName}; loading it here" );
+		if ( instance.MapName == hostMapPath )
+			instance.UnloadMap();
+		else
+			instance.MapName = hostMapPath;
 	}
 
 	// ---- What's being compared
@@ -530,6 +658,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			stream.Write( (byte)0 );
 			stream.Write( now );
+			stream.Write( mapLoad );
 			bool any = false;
 			foreach ( var t in tracked.Values )
 			{
@@ -567,6 +696,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				stream.Write( ClockTag );
 				stream.Write( frame );
 				stream.Write( at );
+				// The map too, for a client that missed the message it was first in.
+				if ( mapName is not null )
+					WriteChange( ref stream, new Change( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath } );
 				any = true;
 			}
 			if ( !any )
@@ -592,6 +724,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			stream.Write( (byte)1 );
 			stream.Write( frame );
 			stream.Write( at );
+			stream.Write( mapLoad );
+			// Which map it is first, so that the client can tell whether it has it.
+			if ( mapName is not null )
+				WriteChange( ref stream, new Change( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath } );
 			// What was made at run time first, so that it's there before what names it.
 			if ( Doom3Spawner.Get( Scene ) is { } spawner )
 				foreach ( var spawned in spawner.Live )
@@ -697,6 +833,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			case ModelTag:
 				stream.Write( change.Text ?? "" );
 				break;
+			case MapTag:
+				stream.Write( change.Text ?? "" );
+				stream.Write( change.Path ?? "" );
+				break;
 			case SpawnTag:
 				var keys = change.Keys ?? new Dictionary<string, string>();
 				stream.Write( keys.Count );
@@ -727,7 +867,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( IsAuthority || Scene.IsEditor )
 			return;
 		var stream = ByteStream.CreateReader( data );
-		bool full = false;
+		bool full = false, apply = false;
 		try
 		{
 			full = stream.Read<byte>() == 1;
@@ -743,6 +883,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				hostTime = stream.Read<double>();
 				NoteDelay( hostTime );
 			}
+			int load = stream.Read<int>();
+			if ( load != hostLoad )
+				HostMapChanged( load );
+			// Only what's of the map load this machine's map was built for; the rest is read past.
+			apply = builtLoad == load;
 			while ( true )
 			{
 				byte tag = stream.Read<byte>();
@@ -750,7 +895,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					break;
 				if ( tag == GuiTag )
 				{
-					Doom3Gui.ReadHistory( ref stream, Doom3GuiFocus.Get( Scene ) );
+					Doom3Gui.ReadHistory( ref stream, apply ? Doom3GuiFocus.Get( Scene ) : null );
 					continue;
 				}
 				if ( tag == GlobalsTag )
@@ -758,17 +903,30 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					var values = new float[Formats.Expression.ParmCount];
 					for ( int i = 0; i < values.Length; i++ )
 						values[i] = stream.Read<float>();
-					Doom3ScriptSystem.Get( Scene )?.SetGlobals( values );
+					if ( apply )
+						Doom3ScriptSystem.Get( Scene )?.SetGlobals( values );
 					continue;
 				}
 				if ( tag == ClockTag )
 				{
+					// The game clock goes on across maps.
 					long frame = stream.Read<long>();
 					double at = stream.Read<double>();
 					Doom3ScriptSystem.Get( Scene )?.SetFrame( frame, at );
 					continue;
 				}
-				var t = Track( stream.Read<int>() );
+				if ( tag == MapTag )
+				{
+					stream.Read<int>();
+					hostMapName = stream.Read<string>() ?? "";
+					hostMapPath = stream.Read<string>() ?? "";
+					Follow();
+					apply = builtLoad == load;
+					continue;
+				}
+				// What isn't applied goes to an entry that isn't kept.
+				int number = stream.Read<int>();
+				var t = apply ? Track( number ) : new Tracked { Number = number };
 				switch ( tag )
 				{
 					case TransformTag:
@@ -780,6 +938,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 							Doom3EntityEvents.SetHidden( t.Entity, t.Hidden == 1 );
 						break;
 					case RemovedTag:
+						if ( !apply )
+							break;
 						t.Removed = true;
 						Remove( t );
 						// One made at run time is gone for good; nothing is kept of it.
@@ -796,7 +956,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 							keys[key] = stream.Read<string>() ?? "";
 						}
 						t.SpawnKeys = keys;
-						BuildSpawned( t );
+						if ( apply )
+							BuildSpawned( t );
 						break;
 					}
 					case ModelTag:
@@ -845,7 +1006,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		finally
 		{
 			stream.Dispose();
-			if ( full )
+			// A whole state for a map this machine hasn't got yet isn't the answer it waits for.
+			if ( full && apply )
 				awaiting = false;
 		}
 	}
@@ -914,10 +1076,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( t.SpawnKeys is null || t.Removed || t.Entity.IsValid() )
 			return;
-		var world = Scene.GetAllComponents<Doom3Entity>().FirstOrDefault( x => x.IsWorld && x.IsValid() );
-		if ( world is null )
+		var map = world.IsValid() ? world : Scene.GetAllComponents<Doom3Entity>().FirstOrDefault( x => x.IsWorld && x.IsValid() );
+		if ( map is null )
 			return;
-		Doom3Spawner.Get( Scene )?.Build( world.Game, world, t.Number, t.SpawnKeys );
+		Doom3Spawner.Get( Scene )?.Build( map.Game, map, t.Number, t.SpawnKeys );
 	}
 
 	void ApplySound( Tracked t )
@@ -1093,6 +1255,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		else
 			playback += Math.Clamp( target - playback, -slew, slew );
 		hasPlayback = true;
+		playbackAt = Time.NowDouble;
 		if ( moving.Count == 0 )
 			return;
 		for ( int i = moving.Count - 1; i >= 0; i-- )
@@ -1124,6 +1287,40 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				continue;
 			var to = snapshots[1];
 			float f = (float)((playback - from.Time) / (to.Time - from.Time));
+			Place( t, from.Position.LerpTo( to.Position, f ), Rotation.Slerp( from.Rotation, to.Rotation, f ) );
+		}
+	}
+
+	/// <summary>
+	/// Before each physics step on a client: what's being played back is put where it was at the host time that this step
+	/// falls on (the playback time moved on by this machine's scene time since the last frame), so that its collider (a
+	/// keyframed body, moved to wherever the object is at each step) goes at an even speed and carries the player standing
+	/// on it, as <see cref="Doom3Mover.PlaceForPhysics"/> does on the host. The frame then puts it where
+	/// <see cref="Interpolate"/> has it.
+	/// </summary>
+	void PlaceForPhysics()
+	{
+		if ( moving.Count == 0 || !hasPlayback || IsAuthority || Scene.IsEditor )
+			return;
+		double at = playback + (Time.NowDouble - playbackAt);
+		foreach ( var t in moving )
+		{
+			var snapshots = t.Snapshots;
+			if ( !t.Entity.IsValid() || snapshots.Count == 0 )
+				continue;
+			// Placed as it is, not smoothed toward as what's set in a fixed update otherwise is (see Doom3Mover.PlaceForPhysics).
+			t.Entity.GameObject.Flags |= GameObjectFlags.NoInterpolation;
+			int i = 0;
+			while ( i < snapshots.Count - 1 && snapshots[i + 1].Time <= at )
+				i++;
+			var from = snapshots[i];
+			if ( i == snapshots.Count - 1 || at <= from.Time )
+			{
+				Place( t, from.Position, from.Rotation );
+				continue;
+			}
+			var to = snapshots[i + 1];
+			float f = (float)((at - from.Time) / (to.Time - from.Time));
 			Place( t, from.Position.LerpTo( to.Position, f ), Rotation.Slerp( from.Rotation, to.Rotation, f ) );
 		}
 	}

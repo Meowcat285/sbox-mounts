@@ -101,10 +101,16 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 			motion.StageStarted = MoveSound;
 			// DoneMoving (0x1005adc0) and DoneRotating (0x1005ae60) stop SND_CHANNEL_BODY too, stopMoving included.
 			motion.Stopped = () => MoveSound( null );
+			elevator = Components.Get<Doom3Elevator>();
+			if ( elevator is not null )
+				motion.MoveDone = elevator.DoneMoving;
 		}
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
 	}
+
+	/// <summary>Its idElevator part, if it's a <c>func_elevator</c>.</summary>
+	Doom3Elevator elevator;
 
 	/// <summary>
 	/// idMover's sounds for the stage of a move or rotation that's starting (gamex86.dll 0x1005aea0, called
@@ -160,7 +166,17 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	{
 		Init();
 		CatchUp();
-		motion.Step( time );
+		if ( elevator is not null )
+		{
+			// idElevator::Think (0x10065450) does its part before running its physics, so a move it begins starts in this
+			// frame (the dhewm3 trace: a gotoFloor given at the start of tic 300 has the move start at that tic's time).
+			int previous = motion.Time;
+			motion.Time = time;
+			elevator.Think();
+			motion.Step( time, previous );
+		}
+		else
+			motion.Step( time );
 		var position = motion.Origin;
 		var rotation = RotationOf( motion.Angles );
 		if ( position != LocalPosition )
@@ -194,10 +210,28 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	{
 		if ( motion is not { } m || !m.IsMoving && !m.IsRotating || LocalPosition != appliedPosition || LocalRotation != appliedRotation )
 			return null;
-		// As Step works it out for a frame.
-		var origin = m.Spline is not null ? m.Spline.PositionAt( (int)time ) : m.LinearMotion.ValueAt( time );
-		var angles = m.Spline is not null && m.UseSplineAngles ? m.Spline.AnglesAt( (int)time ) : m.AngularMotion.ValueAt( time );
-		return (origin, RotationOf( angles ));
+		return (m.OriginAt( time ), RotationOf( m.AnglesAt( time ) ));
+	}
+
+	/// <summary>
+	/// Puts it where its motion has it at a game time between frames (see <see cref="MoverMotion.OriginAt"/>), right before
+	/// a physics step, so that its collider (a keyframed body, which the engine moves to wherever the object is at each
+	/// step) goes at the speed it moves at. In 60 Hz frames alone it moved 0, 1 or 2 frames' way per 50 Hz step, and a
+	/// player standing on it was given 0, 54 or 108 units a second on a 64 units a second move: it bounced on a lift and
+	/// slid off one moving sideways. The next frame puts it where the frame has it, as before.
+	/// </summary>
+	internal void PlaceForPhysics( float time )
+	{
+		if ( LocalAt( time ) is not { } local )
+			return;
+		// What's set in a fixed update is otherwise smoothed toward for drawing, and reads back as the smoothed place until
+		// it gets there, which CatchUp took for something else moving it (the curve was started again from there every
+		// frame, and a lift shot off).
+		GameObject.Flags |= GameObjectFlags.NoInterpolation;
+		LocalPosition = local.Position;
+		LocalRotation = local.Rotation;
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
 	}
 
 	/// <summary>A point in the world, in what it's bound to (idEntity::GetLocalCoordinates, 0x10021c80).</summary>
@@ -329,8 +363,15 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 
 	bool IDoom3ScriptEvents.StartScriptWait() => Motion.StartWaiting();
 
-	/// <summary>Being activated (0x10061430) shows it and starts it along its own curve, if it has one.</summary>
-	public void Activate( GameObject activator ) => StartSpline( Components.Get<Doom3Entity>() );
+	/// <summary>
+	/// Being activated (0x10061430) shows it and starts it along its own curve, if it has one. An idElevator's activation is
+	/// its own (see <see cref="Doom3Elevator"/>).
+	/// </summary>
+	public void Activate( GameObject activator )
+	{
+		if ( Components.Get<Doom3Elevator>() is null )
+			StartSpline( Components.Get<Doom3Entity>() );
+	}
 
 	void StartSpline( Doom3Entity path )
 	{
