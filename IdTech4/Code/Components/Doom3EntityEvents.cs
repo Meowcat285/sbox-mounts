@@ -21,10 +21,17 @@ static class Doom3EntityEvents
 				entity.TriggerGuis();
 			}
 		} );
+		// 0x10141350: the global shader parms (see Doom3ScriptSystem.GlobalParms). The game has no event that reads them.
+		runtime.SetSystemNative( "setShaderParm", ( ref ScriptCall c ) => system.SetGlobalParm( (int)c.Float( 0 ), c.Float( 1 ) ) );
 	}
 
 	public static bool TryCall( Doom3Entity entity, ref ScriptCall c )
 	{
+		// A light's own events, and colour, which idLight has its own SetColor / GetColor for; then shader parms.
+		if ( Doom3Light.Of( entity ) is { } light && light.TryCall( ref c ) )
+			return true;
+		if ( Doom3ShaderParms.TryCall( entity, ref c ) )
+			return true;
 		var go = entity.GameObject;
 		switch ( c.Name )
 		{
@@ -273,20 +280,25 @@ static class Doom3EntityEvents
 
 	/// <summary>
 	/// Shows or hides the entity on this machine only, once per change; the host goes through
-	/// <see cref="Doom3EntitySync.Hide"/>, which calls this. Showing turns on what hiding turns off, except a light that
-	/// starts off (<c>start_off</c>), whose being on is the light's own business (idLight's show, 0x1004ed30, presents it
-	/// only if it's on). A rigidbody's motion stops while it's hidden: the game's moveable keeps its physics but has no
-	/// contents, and the engine's body would fall through the world without its collider. A hidden door's trigger is off
-	/// too (idDoor::Hide disables its team's triggers).
+	/// <see cref="Doom3EntitySync.Hide"/>, which calls this. Showing turns on what hiding turns off. A map light is left to
+	/// its <see cref="Doom3Light"/>: idLight's Hide (0x1004eca0) puts it at level 0 and its Show (0x1004ed30) turns it on,
+	/// whatever <c>start_off</c> said, which the host does and sends (or every machine, for one that
+	/// <paramref name="starts"/> hidden). A rigidbody's motion stops while it's hidden: the game's moveable keeps its physics
+	/// but has no contents, and the engine's body would fall through the world without its collider. A hidden door's
+	/// trigger is off too (idDoor::Hide disables its team's triggers).
 	/// </summary>
-	internal static void SetHidden( Doom3Entity entity, bool hidden )
+	internal static void SetHidden( Doom3Entity entity, bool hidden, bool starts = false )
 	{
 		if ( !entity.IsValid() || entity.IsHidden == hidden )
 			return;
 		entity.IsHidden = hidden;
-		bool lightOn = LeadingNumber( entity.Key( "start_off" ), true ) == 0;
 		foreach ( var part in Parts( entity ).ToArray() )
-			part.Enabled = !hidden && (part is not Light || lightOn);
+		{
+			if ( part is Light && part.Components.Get<Doom3Light>( FindMode.EverythingInSelf ) is not null )
+				continue;
+			part.Enabled = !hidden;
+		}
+		Doom3Light.Of( entity )?.EntityHidden( hidden, starts );
 
 		// Decided from what it is rather than remembered, as nothing remembered at run time survives the map's scene being
 		// saved and loaded again.

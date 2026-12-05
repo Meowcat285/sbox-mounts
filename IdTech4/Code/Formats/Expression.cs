@@ -59,9 +59,33 @@ public abstract record Expression
 	public sealed record Lookup( Table Table, Expression Index ) : Expression;
 	/// <summary>One of the shader parms of what it's drawn on (<c>parm0</c> to <c>parm11</c>).</summary>
 	public sealed record Parm( int Index ) : Expression;
+	/// <summary>
+	/// The loudness of the sound that what it's drawn on plays (<c>sound</c>), which the mount hasn't got: 0, except where
+	/// <see cref="WithSound"/> gives it a value (lights, see <c>Doom3Light</c>).
+	/// </summary>
+	public sealed record Sound : Expression;
+	/// <summary>
+	/// One of the global shader parms (<c>global0</c> to <c>global7</c>), which <c>sys.setShaderParm</c> sets for everything
+	/// drawn: Doom3.exe's EvaluateRegisters (0x485ae0) puts the view's 8 shader parms in registers 13 to 20, after the
+	/// entity's 12. 0 in what's drawn (surface materials don't follow them yet); lights work them out with the scene's
+	/// values (<c>Doom3Light</c>).
+	/// </summary>
+	public sealed record Global( int Index ) : Expression;
+
+	/// <summary>The same with <c>sound</c> at a value, worked out again where that makes it simpler.</summary>
+	public Expression WithSound( float value ) => this switch
+	{
+		Sound => value,
+		Binary x => Of( x.Operation, x.A.WithSound( value ), x.B.WithSound( value ) ),
+		Lookup x => Find( x.Table, x.Index.WithSound( value ) ),
+		_ => this
+	};
 
 	/// <summary>How many shader parms there are.</summary>
 	public const int ParmCount = 12;
+
+	/// <summary>How many global parms materials can read (Doom3.exe 0x485ae0 copies 8 into the registers).</summary>
+	public const int GlobalCount = 8;
 
 	public static readonly Expression Zero = new Constant( 0 );
 	public static readonly Expression One = new Constant( 1 );
@@ -88,18 +112,34 @@ public abstract record Expression
 		Binary x => Apply( x.Operation, x.A.Evaluate( time ), x.B.Evaluate( time ) ),
 		Lookup x => x.Table.Lookup( x.Index.Evaluate( time ) ),
 		Parm x => DefaultParm( x.Index ),
+		Sound => 0,
+		Global => 0,
 		_ => throw new InvalidOperationException()
 	};
 
-	/// <summary>Worked out with parms of its own, without binding them in (for what changes them every frame).</summary>
-	public float Evaluate( float time, IReadOnlyList<float> parms ) => this switch
+	/// <summary>
+	/// Worked out with parms of its own, without binding them in (for what changes them every frame), and the global
+	/// parms if they're given (else 0, as they are when a map starts).
+	/// </summary>
+	public float Evaluate( float time, IReadOnlyList<float> parms, IReadOnlyList<float> globals = null ) => this switch
 	{
 		Constant x => x.Value,
 		Time => time,
-		Binary x => Apply( x.Operation, x.A.Evaluate( time, parms ), x.B.Evaluate( time, parms ) ),
-		Lookup x => x.Table.Lookup( x.Index.Evaluate( time, parms ) ),
+		Binary x => Apply( x.Operation, x.A.Evaluate( time, parms, globals ), x.B.Evaluate( time, parms, globals ) ),
+		Lookup x => x.Table.Lookup( x.Index.Evaluate( time, parms, globals ) ),
 		Parm x => x.Index < parms.Count ? parms[x.Index] : DefaultParm( x.Index ),
+		Sound => 0,
+		Global x => globals is not null && x.Index < globals.Count ? globals[x.Index] : 0,
 		_ => throw new InvalidOperationException()
+	};
+
+	/// <summary>Whether it reads a global parm.</summary>
+	public bool HasGlobals => this switch
+	{
+		Global => true,
+		Binary x => x.A.HasGlobals || x.B.HasGlobals,
+		Lookup x => x.Index.HasGlobals,
+		_ => false
 	};
 
 	/// <summary>Whether it reads any parm.</summary>
@@ -111,12 +151,25 @@ public abstract record Expression
 		_ => false
 	};
 
-	/// <summary>With its parms as given, worked out again where that makes it simpler.</summary>
-	public Expression Bind( IReadOnlyList<float> parms ) => this switch
+	/// <summary>Whether it reads the time.</summary>
+	public bool HasTime => this switch
+	{
+		Time => true,
+		Binary x => x.A.HasTime || x.B.HasTime,
+		Lookup x => x.Index.HasTime,
+		_ => false
+	};
+
+	/// <summary>
+	/// With its parms as given, worked out again where that makes it simpler. A <paramref name="timeOffset"/> is added to
+	/// the time it reads, for a clock that's that far behind the one it should read.
+	/// </summary>
+	public Expression Bind( IReadOnlyList<float> parms, float timeOffset = 0 ) => this switch
 	{
 		Parm x => x.Index < parms.Count ? parms[x.Index] : DefaultParm( x.Index ),
-		Binary x when HasParms => Of( x.Operation, x.A.Bind( parms ), x.B.Bind( parms ) ),
-		Lookup x when HasParms => Find( x.Table, x.Index.Bind( parms ) ),
+		Time when timeOffset != 0 => new Binary( Operation.Add, this, new Constant( timeOffset ) ),
+		Binary x when HasParms || timeOffset != 0 && HasTime => Of( x.Operation, x.A.Bind( parms, timeOffset ), x.B.Bind( parms, timeOffset ) ),
+		Lookup x when HasParms || timeOffset != 0 && HasTime => Find( x.Table, x.Index.Bind( parms, timeOffset ) ),
 		_ => this
 	};
 
@@ -216,12 +269,12 @@ public abstract record Expression
 			case "fragmentprograms":
 				return One;
 			case "sound":
-				return Zero;
+				return new Sound();
 		}
 		if ( name.StartsWith( "parm" ) && int.TryParse( name[4..], out int parm ) )
 			return parm is >= 0 and < ParmCount ? new Parm( parm ) : Zero;
-		if ( name.StartsWith( "global" ) && int.TryParse( name[6..], out _ ) )
-			return Zero;
+		if ( name.StartsWith( "global" ) && int.TryParse( name[6..], out int global ) )
+			return global is >= 0 and < GlobalCount ? new Global( global ) : Zero;
 
 		if ( findTable( name ) is not { } table )
 			throw new InvalidDataException( $"Unknown term {token.Text} on line {token.Line}" );

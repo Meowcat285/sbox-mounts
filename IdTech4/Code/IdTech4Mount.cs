@@ -419,9 +419,51 @@ public abstract class IdTech4Mount : BaseGameMount
 	{
 		if ( builtMaterials.TryGetValue( decl.Name, out var weak ) && weak.TryGetTarget( out var found ) && found.IsValid() )
 			return found;
-		var material = new MaterialBuilder( this, decl ).Build( $"mount://{Ident}/{decl.Name}.vmat" );
+		var builder = new MaterialBuilder( this, decl ) { Globals = globals };
+		bool readsGlobals = decl.HasGlobals;
+		var material = builder.Build( $"mount://{Ident}/{decl.Name}.vmat", dynamic: readsGlobals );
 		builtMaterials[decl.Name] = new WeakReference<Material>( material );
+		if ( readsGlobals )
+			globalMaterials.Add( (new WeakReference<Material>( material ), new WeakReference<Texture>( builder.Values ), decl) );
 		return material;
+	}
+
+	/// <summary>The materials built that read a global parm, whose numbers follow <see cref="ApplyGlobals"/>.</summary>
+	readonly List<(WeakReference<Material> Material, WeakReference<Texture> Values, MaterialDecl Decl)> globalMaterials = [];
+
+	/// <summary>The global parms the materials were last written with.</summary>
+	float[] globals;
+
+	/// <summary>How many materials built and still alive read a global parm, and the globals they were last written with (for <c>doom3_shader_parms</c>).</summary>
+	internal string GlobalMaterialsInfo =>
+		$"{globalMaterials.Count( x => x.Material.TryGetTarget( out var m ) && m.IsValid() )} materials that read global parms, written with [{string.Join( " ", (globals ?? []).Take( 8 ).Select( x => x.ToString( "0.###" ) ) )}]";
+
+	/// <summary>
+	/// New global parms (<c>sys.setShaderParm</c>, see <see cref="Doom3ScriptSystem.GlobalParms"/>): every material built
+	/// that reads one gets its numbers written again, which changes nothing else of it (a <c>globalN</c> is an instruction
+	/// holding its value). Materials are the mount's, shared by the scenes that use it, so a second scene with other global
+	/// parms would share these (not a case the game has: it plays one map at a time).
+	/// </summary>
+	internal void ApplyGlobals( IReadOnlyList<float> values )
+	{
+		if ( globals is not null && values.SequenceEqual( globals ) )
+			return;
+		globals = values.ToArray();
+		for ( int i = globalMaterials.Count - 1; i >= 0; i-- )
+		{
+			var (weakMaterial, weakValues, decl) = globalMaterials[i];
+			if ( !weakMaterial.TryGetTarget( out var material ) || !material.IsValid() || !weakValues.TryGetTarget( out var texture ) || !texture.IsValid() )
+			{
+				globalMaterials.RemoveAt( i );
+				continue;
+			}
+			var plan = new MaterialBuilder( this, decl ) { Globals = globals }.Plan();
+			if ( plan.Width != texture.Width || plan.Height != texture.Height )
+				continue;
+			texture.Update<float>( plan.Texels );
+			foreach ( var (name, value) in plan.Values )
+				MaterialBuilder.SetValue( material, name, value );
+		}
 	}
 
 	/// <summary>The cube that a sky is drawn with, or null if it isn't one that the engine can draw.</summary>

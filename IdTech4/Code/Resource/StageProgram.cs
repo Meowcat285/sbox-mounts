@@ -22,6 +22,12 @@ sealed class StageProgram
 
 	public int InstructionCount => instructions.Count;
 
+	/// <summary>
+	/// The global parms the program is written with: each <c>globalN</c> is an instruction holding its value, so that new
+	/// values only change numbers (see <c>IdTech4Mount.ApplyGlobals</c>). Null for 0, as when a map starts.
+	/// </summary>
+	public IReadOnlyList<float> Globals { get; init; }
+
 	/// <summary>Make room up to a number of values.</summary>
 	public void PadTo( int count )
 	{
@@ -57,6 +63,9 @@ sealed class StageProgram
 		{
 			Expression.Constant x => new Vector4( ConstantCode, x.Value, 0, 0 ),
 			Expression.Time => new Vector4( TimeCode, 0, 0, 0 ),
+			// The mount plays no sound into materials: it's heard as silence.
+			Expression.Sound => new Vector4( ConstantCode, 0, 0, 0 ),
+			Expression.Global x => new Vector4( ConstantCode, Globals is not null && x.Index < Globals.Count ? Globals[x.Index] : 0, 0, 0 ),
 			Expression.Binary x => new Vector4( (int)x.Operation, Compile( x.A ), Compile( x.B ), 0 ),
 			Expression.Lookup x => Lookup( x ),
 			_ => throw new InvalidOperationException()
@@ -78,12 +87,27 @@ sealed class StageProgram
 		return new Vector4( LookupCode + flags, index, FirstTableRow + table, lookup.Table.Values.Length );
 	}
 
-	public Texture Build()
+	/// <summary>
+	/// The texture. One that's <paramref name="dynamic"/> can have its texels written again (see
+	/// <see cref="Texels"/>), for a material whose numbers change at run time.
+	/// </summary>
+	public Texture Build( bool dynamic = false )
 	{
-		int width = Math.Max( MinWidth, Math.Max( instructions.Count, tables.Select( x => x.Values.Length ).DefaultIfEmpty().Max() ) );
-		int height = FirstTableRow + tables.Count;
+		var texels = Texels( out int width, out int height );
+		var data = new byte[texels.Length * sizeof( float )];
+		Buffer.BlockCopy( texels, 0, data, 0, data.Length );
+		var builder = Texture.Create( width, height, ImageFormat.RGBA32323232F );
+		return (dynamic ? builder : builder.WithStaticUsage()).WithData( data ).Finish();
+	}
+
+	/// <summary>What <see cref="Build"/> puts in the texture, RGBA by RGBA, and how big it is.</summary>
+	public float[] Texels( out int width, out int height )
+	{
+		width = Math.Max( MinWidth, Math.Max( instructions.Count, tables.Select( x => x.Values.Length ).DefaultIfEmpty().Max() ) );
+		height = FirstTableRow + tables.Count;
 		var texels = new float[width * height * 4];
-		void Put( int row, int index, float value ) => texels[row * width * 4 + index] = value;
+		int rowWidth = width;
+		void Put( int row, int index, float value ) => texels[row * rowWidth * 4 + index] = value;
 
 		for ( int i = 0; i < values.Count; i++ )
 		{
@@ -100,9 +124,6 @@ sealed class StageProgram
 			for ( int i = 0; i < tables[table].Values.Length; i++ )
 				Put( FirstTableRow + table, i * 4, tables[table].Values[i] );
 		}
-
-		var data = new byte[texels.Length * sizeof( float )];
-		Buffer.BlockCopy( texels, 0, data, 0, data.Length );
-		return Texture.Create( width, height, ImageFormat.RGBA32323232F ).WithStaticUsage().WithData( data ).Finish();
+		return texels;
 	}
 }

@@ -31,6 +31,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	readonly HashSet<string> spawned = new( StringComparer.OrdinalIgnoreCase );
 	readonly List<Doom3Mover> physics = [];
 	readonly List<Doom3Rotating> rotaters = [];
+
+	/// <summary>What changes its look over game time (fades, lights whose material reads the time), brought up to date each update.</summary>
+	readonly List<IDoom3Animated> animated = [];
 	double time, accumulated;
 	long frame;
 
@@ -110,7 +113,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	void Update()
 	{
-		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 || Scene.IsEditor )
+		LiveMaterial.Collect();
+		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && !globalsDirty || Scene.IsEditor )
 			return;
 		bool runs = Runs;
 		accumulated = Math.Min( accumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
@@ -140,6 +144,119 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			inFrame = false;
 		}
 		frameAt = Time.NowDouble - accumulated;
+
+		if ( globalsDirty )
+		{
+			globalsDirty = false;
+			NotifyGlobals();
+		}
+
+		// On every machine, by the game time of the last frame, as the game draws by it.
+		int gameTime = GameTime;
+		for ( int i = animated.Count - 1; i >= 0; i-- )
+		{
+			bool keep;
+			try
+			{
+				keep = animated[i].Animate( gameTime );
+			}
+			catch ( Exception ex )
+			{
+				Log.Warning( $"Doom 3: drawing a fade failed: {ex.Message}" );
+				keep = false;
+			}
+			if ( !keep )
+				animated.RemoveAt( i );
+		}
+	}
+
+	// ---- Global shader parms
+
+	readonly float[] globalParms = new float[Formats.Expression.ParmCount];
+	readonly HashSet<Doom3Light> globalReaders = [];
+
+	/// <summary>
+	/// The global shader parms (gameLocal's globalShaderParms, base gamex86.dll 0x101f6b50, 12 floats) that
+	/// <c>sys.setShaderParm</c> sets and materials read as <c>global0</c> to <c>global7</c>. The game clears them when a map
+	/// is set up and when it's shut down (rep stosd at 0x1003bcda and 0x1003e40f), so a map starts with them at 0; here they
+	/// belong to the scene and are cleared when its map goes (<see cref="MapGone"/>). The game also sends them in its
+	/// multiplayer snapshots (0x10045870 / 0x1004637f); here <see cref="Doom3EntitySync"/> does.
+	/// </summary>
+	public IReadOnlyList<float> GlobalParms => globalParms;
+
+	/// <summary>Whether the host changed a global parm since the last message to clients.</summary>
+	internal bool GlobalsChanged { get; set; }
+
+	/// <summary>Whether a global parm isn't 0, so that clients that join are sent them.</summary>
+	internal bool HasGlobals => globalParms.Any( x => x != 0 );
+
+	/// <summary>
+	/// <c>sys.setShaderParm( index, value )</c> (idThread, base gamex86.dll 0x10141350): an index outside 0 to 11 only warns
+	/// (the game then writes past its array; here it's ignored). On the host; clients are sent the values.
+	/// </summary>
+	internal void SetGlobalParm( int index, float value )
+	{
+		if ( index is < 0 or >= Formats.Expression.ParmCount )
+		{
+			Log.Warning( $"shader parm index ({index}) out of range" );
+			return;
+		}
+		if ( globalParms[index] == value )
+			return;
+		globalParms[index] = value;
+		GlobalsChanged = true;
+		// Once per update, after its frames: a ramp sets three of them each frame.
+		globalsDirty = true;
+	}
+
+	bool globalsDirty;
+
+	/// <summary>On a client: the host's global parms.</summary>
+	internal void SetGlobals( IReadOnlyList<float> values )
+	{
+		bool changed = false;
+		for ( int i = 0; i < globalParms.Length && i < values.Count; i++ )
+		{
+			changed |= globalParms[i] != values[i];
+			globalParms[i] = values[i];
+		}
+		if ( changed )
+			globalsDirty = true;
+	}
+
+	/// <summary>
+	/// The lights whose colour reads a global are worked out again. A script ramping one sets it every frame (delta1's
+	/// power_level_0..2): that only sets those lights' colours, which makes nothing new.
+	/// </summary>
+	void NotifyGlobals()
+	{
+		// The surface materials that read them (delta1's strip lights and flares), whose numbers are written again.
+		foreach ( var info in Sandbox.Mounting.Directory.GetAll() )
+			if ( Sandbox.Mounting.Directory.Get( info.Ident ) is IdTech4Mount mount )
+				mount.ApplyGlobals( globalParms );
+		foreach ( var light in globalReaders.ToArray() )
+		{
+			if ( light.IsValid() )
+				light.GlobalsChanged();
+			else
+				globalReaders.Remove( light );
+		}
+	}
+
+	/// <summary>Has a light told (or no longer told) when a global parm changes.</summary>
+	internal void WatchGlobals( Doom3Light light, bool watch )
+	{
+		if ( watch )
+			globalReaders.Add( light );
+		else
+			globalReaders.Remove( light );
+	}
+
+	/// <summary>Keeps something up to date with the game time each update, until it says it no longer changes.</summary>
+	internal void Animate( IDoom3Animated thing )
+	{
+		if ( !animated.Contains( thing ) )
+			animated.Add( thing );
 	}
 
 	/// <summary>
@@ -285,6 +402,11 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	internal void MapGone( Doom3Entity world )
 	{
 		worlds.Remove( world );
+		// The game clears its global shader parms when a map shuts down (base gamex86.dll 0x1003e40f).
+		Array.Clear( globalParms );
+		GlobalsChanged = false;
+		// The mount's materials that read them go back to 0 for the next map.
+		globalsDirty = true;
 		int killed = 0;
 		foreach ( var runtime in runtimes.Values )
 			killed += runtime.KillOwnedBy( world );

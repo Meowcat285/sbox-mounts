@@ -61,6 +61,9 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// </summary>
 	[Property] public bool StartHidden { get; set; }
 
+	/// <summary>The light it is, once <see cref="Doom3Light.Of"/> has found it.</summary>
+	internal Doom3Light Light { get; set; }
+
 	/// <summary>Whether it's hidden on this machine now (the game's fl.hidden, which <c>isHidden</c> reads).</summary>
 	public bool IsHidden { get; internal set; }
 
@@ -103,6 +106,19 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	internal IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 
 	public string Key( string key ) => Keys?.GetValueOrDefault( key );
+
+	protected override void OnAwake()
+	{
+		// The game's spawnArgs ignore case ("shaderparm7", "fadeTime" against "fadetime"). The map makes the dictionary so,
+		// but a scene loaded from its saved form gets a plain one back.
+		if ( Keys is not null && Keys.Comparer != StringComparer.OrdinalIgnoreCase )
+		{
+			var keys = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var (key, value) in Keys )
+				keys[key] = value;
+			Keys = keys;
+		}
+	}
 
 	protected override void OnEnabled()
 	{
@@ -148,7 +164,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( !StartHidden || startHiddenDone )
 			return;
 		startHiddenDone = true;
-		Doom3EntityEvents.SetHidden( this, true );
+		Doom3EntityEvents.SetHidden( this, true, starts: true );
 	}
 
 	/// <summary>
@@ -242,7 +258,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// targets...), from base gamex86.dll:
 	/// <list type="bullet">
 	/// <item>idStaticEntity (0x10052fd0): one with a <c>hide</c> key (any value) is shown if it's hidden and hidden if it's
-	/// not. Its shader parms 4, 5 and 7 change too, which waits for shader parms.</item>
+	/// not; then its shader parms 4, 5 and 7 change (see <see cref="Doom3ShaderParms.StaticActivated"/>).</item>
+	/// <item>idLight (0x1004eda0): see <see cref="Doom3Light.Activate"/>.</item>
 	/// <item>idMoveable and idBarrel (0x1005a4a0): shown, its physics woken (unless <c>notPushable</c>) and given its
 	/// <c>init_velocity</c>, after <c>init_velocityDelay</c> seconds if that's set. <c>init_avelocity</c> isn't done.</item>
 	/// </list>
@@ -253,8 +270,13 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			return;
 		switch ( SpawnClass )
 		{
-			case "idStaticEntity" when Keys.ContainsKey( "hide" ):
-				Doom3EntitySync.Hide( this, !IsHidden );
+			case "idStaticEntity":
+				if ( Keys.ContainsKey( "hide" ) )
+					Doom3EntitySync.Hide( this, !IsHidden );
+				Doom3ShaderParms.For( this )?.StaticActivated();
+				break;
+			case "idLight":
+				Doom3Light.Of( this )?.Activate( activator );
 				break;
 			case "idMoveable" or "idBarrel":
 				Doom3EntitySync.Hide( this, false );

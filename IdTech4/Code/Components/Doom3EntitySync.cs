@@ -25,7 +25,11 @@ namespace IdTech4;
 /// floats), in its master's space or else the world's; 2, hidden: number, then 1 or 0 (byte); 3, removed: number; 4,
 /// rotater: number, on (byte), seconds turned (float) by a frame (long); 5, a GUI's history (see
 /// <see cref="Doom3Gui.WriteHistory"/>); 6, the game clock: the host's frame count (long) and the scene time it reached it
-/// at (double).
+/// at (double); 7, an entity's shader parms: number, then its state as bytes with their count (see
+/// <see cref="Doom3ShaderParms.Write(ref ByteStream)"/>); 8, a light's state: number, then the same (see
+/// <see cref="Doom3Light.Write(ref ByteStream)"/>).
+/// Those two are sent whole whenever they change; a fade goes once, as a fade. 9, the global shader parms: 12 floats, at
+/// most once a message (a script ramping one every frame sends the last value each fixed update).
 /// </para>
 /// </summary>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -36,7 +40,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
-	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6;
+	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -124,6 +128,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public bool HasRotater, RotaterOn;
 		public float Turned;
 		public long TurnedAt;
+
+		/// <summary>On a client: the host's last shader parms and light state for it, given to it whenever it's there.</summary>
+		public byte[] Parms, Light;
 	}
 
 	/// <summary>A change on the host that isn't a move, waiting for the next message.</summary>
@@ -134,14 +141,16 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public bool Flag;
 		public float Value;
 		public long Frame;
+		public byte[] Data;
 
-		public Change( byte tag, int number, bool flag, float value, long frame = 0 )
+		public Change( byte tag, int number, bool flag, float value, long frame = 0, byte[] data = null )
 		{
 			Tag = tag;
 			Number = number;
 			Flag = flag;
 			Value = value;
 			Frame = frame;
+			Data = data;
 		}
 	}
 
@@ -376,6 +385,50 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		Queue( new Change( RotaterTag, entity.Number, on, turned, frame ) );
 	}
 
+	/// <summary>An entity's shader parms changed on the host.</summary>
+	internal void ParmsChanged( Doom3ShaderParms parms )
+	{
+		if ( !IsAuthority || parms.Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
+			return;
+		Queue( new Change( ParmsTag, entity.Number, false, 0, data: StateOf( parms ) ) );
+	}
+
+	/// <summary>A light's state changed on the host.</summary>
+	internal void LightChanged( Doom3Light light )
+	{
+		if ( !IsAuthority || light.Components.GetInAncestorsOrSelf<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
+			return;
+		Queue( new Change( LightTag, entity.Number, false, 0, data: StateOf( light ) ) );
+	}
+
+	static byte[] StateOf( Doom3ShaderParms parms )
+	{
+		var stream = ByteStream.Create( 128 );
+		try
+		{
+			parms.Write( ref stream );
+			return stream.ToArray();
+		}
+		finally
+		{
+			stream.Dispose();
+		}
+	}
+
+	static byte[] StateOf( Doom3Light light )
+	{
+		var stream = ByteStream.Create( 160 );
+		try
+		{
+			light.Write( ref stream );
+			return stream.ToArray();
+		}
+		finally
+		{
+			stream.Dispose();
+		}
+	}
+
 	void Queue( Change change )
 	{
 		if ( Networking.IsActive && Networking.IsHost && !Scene.IsEditor )
@@ -422,6 +475,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				any = true;
 			}
 			changes.Clear();
+			if ( Doom3ScriptSystem.Get( Scene ) is { GlobalsChanged: true } withGlobals )
+			{
+				withGlobals.GlobalsChanged = false;
+				WriteGlobals( ref stream, withGlobals );
+				any = true;
+			}
 			// Sent even when nothing else changed, as clients follow it.
 			if ( now - clockSent >= ClockInterval && Doom3ScriptSystem.Get( Scene ) is { } scripts )
 			{
@@ -477,7 +536,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					var (on, turned, turnedAt) = rotating.State;
 					WriteChange( ref stream, new Change( RotaterTag, t.Number, on, turned, turnedAt ) );
 				}
+				// The light before its model's parms, which may differ from what the light would give them.
+				if ( Doom3Light.Of( entity ) is { Changed: true } light )
+					WriteChange( ref stream, new Change( LightTag, t.Number, false, 0, data: StateOf( light ) ) );
+				if ( entity.Components.Get<Doom3ShaderParms>() is { Changed: true } parms )
+					WriteChange( ref stream, new Change( ParmsTag, t.Number, false, 0, data: StateOf( parms ) ) );
 			}
+			if ( Doom3ScriptSystem.Get( Scene ) is { HasGlobals: true } withGlobals )
+				WriteGlobals( ref stream, withGlobals );
 			if ( Doom3GuiFocus.Get( Scene ) is { } focus )
 			{
 				foreach ( var gui in focus.All.ToArray() )
@@ -497,6 +563,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			stream.Dispose();
 		}
+	}
+
+	static void WriteGlobals( ref ByteStream stream, Doom3ScriptSystem scripts )
+	{
+		stream.Write( GlobalsTag );
+		foreach ( var value in scripts.GlobalParms )
+			stream.Write( value );
 	}
 
 	static void WriteTransform( ref ByteStream stream, int number, int master, Vector3 position, Rotation rotation )
@@ -526,6 +599,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				stream.Write( (byte)(change.Flag ? 1 : 0) );
 				stream.Write( change.Value );
 				stream.Write( change.Frame );
+				break;
+			case ParmsTag or LightTag:
+				stream.WriteArray( change.Data ?? [] );
 				break;
 		}
 	}
@@ -574,6 +650,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					Doom3Gui.ReadHistory( ref stream, Doom3GuiFocus.Get( Scene ) );
 					continue;
 				}
+				if ( tag == GlobalsTag )
+				{
+					var values = new float[Formats.Expression.ParmCount];
+					for ( int i = 0; i < values.Length; i++ )
+						values[i] = stream.Read<float>();
+					Doom3ScriptSystem.Get( Scene )?.SetGlobals( values );
+					continue;
+				}
 				if ( tag == ClockTag )
 				{
 					long frame = stream.Read<long>();
@@ -603,6 +687,16 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						t.TurnedAt = stream.Read<long>();
 						if ( t.Entity.IsValid() )
 							t.Entity.Components.Get<Doom3Rotating>()?.SetState( t.RotaterOn, t.Turned, t.TurnedAt );
+						break;
+					case ParmsTag:
+						t.Parms = stream.ReadArray<byte>();
+						if ( t.Entity.IsValid() )
+							ApplyParms( t );
+						break;
+					case LightTag:
+						t.Light = stream.ReadArray<byte>();
+						if ( t.Entity.IsValid() )
+							ApplyLight( t );
 						break;
 					default:
 						Log.Warning( $"Doom 3 entity sync: unknown record {tag}" );
@@ -666,6 +760,48 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Doom3EntityEvents.SetHidden( t.Entity, t.Hidden == 1 );
 		if ( t.HasRotater )
 			t.Entity.Components.Get<Doom3Rotating>()?.SetState( t.RotaterOn, t.Turned, t.TurnedAt );
+		if ( t.Light is not null )
+			ApplyLight( t );
+		if ( t.Parms is not null )
+			ApplyParms( t );
+	}
+
+	void ApplyParms( Tracked t )
+	{
+		if ( Doom3ShaderParms.For( t.Entity ) is not { } parms )
+			return;
+		var stream = ByteStream.CreateReader( t.Parms );
+		try
+		{
+			parms.Read( ref stream );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3 entity sync: bad shader parms for entity {t.Number}: {ex.Message}" );
+		}
+		finally
+		{
+			stream.Dispose();
+		}
+	}
+
+	void ApplyLight( Tracked t )
+	{
+		if ( Doom3Light.Of( t.Entity ) is not { } light )
+			return;
+		var stream = ByteStream.CreateReader( t.Light );
+		try
+		{
+			light.Read( ref stream );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3 entity sync: bad light state for entity {t.Number}: {ex.Message}" );
+		}
+		finally
+		{
+			stream.Dispose();
+		}
 	}
 
 	/// <summary>Moves those whose master wasn't there before, now that another entity is.</summary>

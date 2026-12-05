@@ -34,6 +34,49 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 	readonly List<Resource> used = [];
 	Material material;
 
+	/// <summary>
+	/// What can't be changed on a material once it's made, or only at a cost: its features, its textures and how many
+	/// stages it draws. Two builds with the same signature differ only in values that can be set on the same material (see
+	/// <see cref="LiveMaterial"/>).
+	/// </summary>
+	readonly System.Text.StringBuilder signature = new();
+
+	/// <summary>The plain values a build sets (vectors and floats), which a material of the same signature takes in place.</summary>
+	readonly List<(string Name, Vector4 Value)> values = [];
+
+	/// <summary>Only working out what would be set, without a material.</summary>
+	bool dry;
+
+	public string Signature => signature.ToString();
+
+	/// <summary>The texture of the material's numbers, once it's built.</summary>
+	public Texture Values { get; private set; }
+
+	/// <summary>The global parms its numbers are written with (see <see cref="StageProgram.Globals"/>); null for 0.</summary>
+	public IReadOnlyList<float> Globals { get; init; }
+
+	/// <summary>
+	/// What a build would set, without making anything: its <see cref="Signature"/>, the texels of its numbers and their
+	/// size, and its <c>g_vCounts</c>.
+	/// </summary>
+	public (string Signature, float[] Texels, int Width, int Height, IReadOnlyList<(string Name, Vector4 Value)> Values) Plan()
+	{
+		dry = true;
+		var (program, counts) = Setup();
+		var texels = program.Texels( out int width, out int height );
+		values.Add( ("g_vCounts", counts) );
+		return (Signature, texels, width, height, values);
+	}
+
+	/// <summary>Sets a value that <see cref="Plan"/> gave on a material: floats are in the vector's x.</summary>
+	public static void SetValue( Material material, string name, Vector4 value )
+	{
+		if ( name is "g_flBlendsAlpha" or "g_flDeform" )
+			material.Set( name, value.x );
+		else
+			material.Set( name, value );
+	}
+
 	/// <summary>A material that's never seen.</summary>
 	public static Material BuildInvisible( string path )
 	{
@@ -46,10 +89,23 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 		return material;
 	}
 
-	public Material Build( string path )
+	/// <param name="path">Its name, which it's known by.</param>
+	/// <param name="dynamic">Whether its numbers can be written again later (see <see cref="LiveMaterial"/>).</param>
+	public Material Build( string path, bool dynamic = false )
 	{
 		material = Material.Create( path, Shader );
+		var (program, counts) = Setup();
+		Values = program.Build( dynamic );
+		material.Set( "g_tValues", Values );
+		used.Add( Values );
+		material.Set( "g_vCounts", counts );
+		Dependencies.Keep( material, used );
+		return material;
+	}
 
+	/// <summary>Sets everything up but the material's numbers, which it gives with its <c>g_vCounts</c>.</summary>
+	(StageProgram Program, Vector4 Counts) Setup()
+	{
 		var layers = SplitLayers().Take( MaxLayers ).ToArray();
 		var stages = decl.Stages.Where( IsDrawn ).Take( MaxStages ).ToArray();
 		var haze = decl.Stages.FirstOrDefault( x => !x.Condition.Is( 0 ) && x.Program?.StartsWith( "heathaze" ) == true );
@@ -57,31 +113,53 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 		bool isMultiplied = isTranslucent && layers.Length == 0 && haze is null && stages.Length > 0 && stages.All( OnlyDarkens );
 		bool isTested = !isTranslucent && (layers.Any( x => x.Diffuse?.AlphaTest is not null ) || stages.Any( x => x.AlphaTest is not null ));
 
-		material.SetFeature( "F_RENDER_BACKFACES", decl.IsTwoSided || decl.IsBackSided || decl.Deform is DeformKind.Sprite or DeformKind.Tube ? 1 : 0 );
-		material.SetFeature( "F_BLEND", isMultiplied ? 2 : isTranslucent ? 1 : 0 );
-		material.SetFeature( "F_ALPHA_TEST", isTested ? 1 : 0 );
-		material.SetFeature( "F_TWO_LAYERS", layers.Length > 1 ? 1 : 0 );
-		material.SetFeature( "F_HEAT_HAZE", haze is not null && isTranslucent && layers.Length < 2 ? 1 : 0 );
+		SetFeature( "F_RENDER_BACKFACES", decl.IsTwoSided || decl.IsBackSided || decl.Deform is DeformKind.Sprite or DeformKind.Tube ? 1 : 0 );
+		SetFeature( "F_BLEND", isMultiplied ? 2 : isTranslucent ? 1 : 0 );
+		SetFeature( "F_ALPHA_TEST", isTested ? 1 : 0 );
+		SetFeature( "F_TWO_LAYERS", layers.Length > 1 ? 1 : 0 );
+		SetFeature( "F_HEAT_HAZE", haze is not null && isTranslucent && layers.Length < 2 ? 1 : 0 );
 
-		var program = new StageProgram();
+		var program = new StageProgram { Globals = Globals };
 		SetLayers( program, layers );
 		SetStages( program, stages );
 		if ( haze is not null && isTranslucent )
 			SetHaze( haze );
 
-		SetTexture( "g_tValues", program.Build() );
-		material.Set( "g_vCounts", new Vector4( stages.Length, program.InstructionCount, 0, 0 ) );
-		material.Set( "g_flBlendsAlpha", stages.Any( x => x.Source == BlendFactor.SourceAlpha || x.Dest == BlendFactor.InverseSourceAlpha ) ? 1f : 0f );
-		material.Set( "g_flDeform", decl.Deform switch { DeformKind.Sprite => 1f, DeformKind.Tube => 2f, _ => 0f } );
-		// Shaders ask for this themselves, but materials made at runtime don't pick that up.
-		material.Attributes.Set( "NeedsLightProbe", true );
-		// The same for what's blended: the scene's objects take whether they're translucent from this, and draw what isn't
-		// in the depth prepass, which hid everything behind glass in the editor's view (renders of a single camera don't go
-		// by it, so they looked right)
-		if ( isTranslucent )
-			material.Attributes.Set( "translucent", 1 );
-		Dependencies.Keep( material, used );
-		return material;
+		signature.Append( "stages=" ).Append( stages.Length ).Append( ';' );
+		Set( "g_flBlendsAlpha", stages.Any( x => x.Source == BlendFactor.SourceAlpha || x.Dest == BlendFactor.InverseSourceAlpha ) ? 1f : 0f );
+		Set( "g_flDeform", decl.Deform switch { DeformKind.Sprite => 1f, DeformKind.Tube => 2f, _ => 0f } );
+		if ( !dry )
+		{
+			// Shaders ask for this themselves, but materials made at runtime don't pick that up.
+			material.Attributes.Set( "NeedsLightProbe", true );
+			// The same for what's blended: the scene's objects take whether they're translucent from this, and draw what isn't
+			// in the depth prepass, which hid everything behind glass in the editor's view (renders of a single camera don't go
+			// by it, so they looked right)
+			if ( isTranslucent )
+				material.Attributes.Set( "translucent", 1 );
+		}
+		return (program, new Vector4( stages.Length, program.InstructionCount, 0, 0 ));
+	}
+
+	void SetFeature( string name, int value )
+	{
+		signature.Append( name ).Append( '=' ).Append( value ).Append( ';' );
+		if ( !dry )
+			material.SetFeature( name, value );
+	}
+
+	void Set( string name, Vector4 value )
+	{
+		values.Add( (name, value) );
+		if ( !dry )
+			material.Set( name, value );
+	}
+
+	void Set( string name, float value )
+	{
+		values.Add( (name, new Vector4( value, 0, 0, 0 )) );
+		if ( !dry )
+			material.Set( name, value );
 	}
 
 	/// <summary>Whether a stage is one of those on top that there's anything to be seen of.</summary>
@@ -172,8 +250,8 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 			SetTexture( $"g_tSpecular{i}", Find( layer.Specular?.Image ) ?? Texture.Black );
 		}
 		program.PadTo( MaxLayers * LayerValues );
-		material.Set( "g_vLayerColors", colors );
-		material.Set( "g_vLit", new Vector4( layers.Length > 0 ? 1 : 0, (int)decl.Repeat, 0, 0 ) );
+		Set( "g_vLayerColors", colors );
+		Set( "g_vLit", new Vector4( layers.Length > 0 ? 1 : 0, (int)decl.Repeat, 0, 0 ) );
 	}
 
 	void SetStages( StageProgram program, MaterialStage[] stages )
@@ -199,11 +277,11 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 			{
 				SetTexture( $"g_tStage{i}", Find( stage.Image ) ?? Texture.Black );
 			}
-			material.Set( $"g_vStage{i}", new Vector4( (int)stage.Source, (int)stage.Dest, source, (int)(stage.Repeat ?? decl.Repeat) ) );
+			Set( $"g_vStage{i}", new Vector4( (int)stage.Source, (int)stage.Dest, source, (int)(stage.Repeat ?? decl.Repeat) ) );
 		}
 		program.PadTo( MaxLayers * LayerValues + MaxStages * StageValues );
-		material.Set( "g_vStageColors", colors );
-		material.Set( "g_vMasks", masks );
+		Set( "g_vStageColors", colors );
+		Set( "g_vMasks", masks );
 	}
 
 	void SetHaze( MaterialStage stage )
@@ -217,7 +295,7 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 
 		var mask = stage.FragmentMaps.GetValueOrDefault( MaskMap );
 		float maskKind = mask is null || stage.Program == "heathaze.vfp" ? 0 : stage.Program.Contains( "vertex" ) ? 2 : 1;
-		material.Set( "g_vHaze", new Vector4( RateOf( Parm( ScrollParm, 0 ) ), RateOf( Parm( ScrollParm, 1 ) ), Parm( MagnitudeParm, 0 ).Initial, maskKind ) );
+		Set( "g_vHaze", new Vector4( RateOf( Parm( ScrollParm, 0 ) ), RateOf( Parm( ScrollParm, 1 ) ), Parm( MagnitudeParm, 0 ).Initial, maskKind ) );
 		SetTexture( "g_tHaze", Find( stage.FragmentMaps.GetValueOrDefault( NormalMap ) ) ?? mount.FlatNormal );
 		SetTexture( "g_tHazeMask", Find( mask ) ?? Texture.White );
 	}
@@ -241,7 +319,110 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 	{
 		if ( texture is null )
 			return;
+		signature.Append( name ).Append( '=' ).Append( texture.Index ).Append( ';' );
+		if ( dry )
+			return;
 		material.Set( name, texture );
 		used.Add( texture );
+	}
+}
+
+/// <summary>
+/// A material of one entity's whose parms change at run time (scripts, targets, fades), so that it can't share the
+/// materials that the map baked its parms into (see <c>Decls.WithParms</c>). It's made from the material as declared, with
+/// the entity's parms bound in; when they change, only its numbers are written again if nothing else of it changed (the
+/// same stages, images and features), else it's made again. Its time is the game's (the script clock that parm 4's time
+/// offsets are taken from) rather than the scene's, which baked materials read.
+/// </summary>
+sealed class LiveMaterial
+{
+	static int count;
+
+	/// <summary>How many live materials have been made in this session, for checking that changes don't make new ones.</summary>
+	public static int Made => count;
+
+	public Material Material { get; private set; }
+
+	string signature;
+	int width, height;
+	Texture values;
+
+	/// <summary>
+	/// Numbers textures of materials that were put out of use, freed a little later, once nothing draws with them any more
+	/// (an override replaced this frame may still be drawn with this frame).
+	/// </summary>
+	static readonly List<(Texture Texture, double At)> retired = [];
+
+	/// <summary>Frees what was retired long enough ago. Called each update by <see cref="Doom3ScriptSystem"/>.</summary>
+	public static void Collect()
+	{
+		for ( int i = retired.Count - 1; i >= 0; i-- )
+		{
+			if ( RealTime.NowDouble - retired[i].At < 1 )
+				continue;
+			retired[i].Texture?.Dispose();
+			retired.RemoveAt( i );
+		}
+	}
+
+	/// <summary>
+	/// It's no longer used (its renderer's override was cleared or replaced): its numbers texture is freed soon. The
+	/// material itself holds no bindless slot of its own and goes with the garbage collector; its images are the mount's,
+	/// shared with every other material.
+	/// </summary>
+	public void Release()
+	{
+		if ( values is not null )
+			retired.Add( (values, RealTime.NowDouble) );
+		values = null;
+		Material = null;
+	}
+
+	/// <summary>Made for a material as it's declared, bound with these parms and a time offset (see <see cref="Expression.Bind"/>).</summary>
+	public static LiveMaterial Build( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
+	{
+		var live = new LiveMaterial();
+		live.Make( mount, declared.Bind( declared.Name, parms, timeOffset ) );
+		return live;
+	}
+
+	void Make( IdTech4Mount mount, MaterialDecl bound )
+	{
+		var builder = new MaterialBuilder( mount, bound );
+		Material = builder.Build( $"mount://{mount.Ident}/{bound.Name}@live{++count}.vmat", dynamic: true );
+		signature = builder.Signature;
+		values = builder.Values;
+		width = values.Width;
+		height = values.Height;
+	}
+
+	/// <summary>
+	/// Takes new parms. Gives whether <see cref="Material"/> is now another material, which then has to be put in place of
+	/// the old one (the old one is then released). Only a change of features, images or the number of stages drawn (a
+	/// parm turning a stage on or off), or numbers that outgrow the texture, makes a new one; everything else (the
+	/// program's numbers, colours, vertex colour modes, haze values) is set on the same material.
+	/// </summary>
+	public bool Update( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
+	{
+		var bound = declared.Bind( declared.Name, parms, timeOffset );
+		var plan = new MaterialBuilder( mount, bound ).Plan();
+		if ( plan.Signature == signature && plan.Width <= width && plan.Height <= height && values.IsValid() )
+		{
+			// Into a texture of the size it has: the rest stays zero, which the shader never reads.
+			var texels = plan.Texels;
+			if ( plan.Width != width || plan.Height != height )
+			{
+				texels = new float[width * height * 4];
+				for ( int row = 0; row < plan.Height; row++ )
+					Array.Copy( plan.Texels, row * plan.Width * 4, texels, row * width * 4, plan.Width * 4 );
+			}
+			values.Update<float>( texels );
+			foreach ( var (name, value) in plan.Values )
+				MaterialBuilder.SetValue( Material, name, value );
+			return false;
+		}
+		Release();
+		Make( mount, bound );
+		return true;
 	}
 }
