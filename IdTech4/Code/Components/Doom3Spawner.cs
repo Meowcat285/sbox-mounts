@@ -65,7 +65,7 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 			return null;
 		var className = args.GetValueOrDefault( "classname" ) ?? "";
 		var world = thread?.Owner as Doom3Entity ?? OnlyWorld();
-		var mount = world?.Game ?? Sandbox.Mounting.Directory.GetAll().Select( x => Sandbox.Mounting.Directory.Get( x.Ident ) as IdTech4Mount ).FirstOrDefault( x => x?.Scripts == runtime.Program );
+		var mount = world?.Game ?? Sandbox.Mounting.Directory.GetAll().Select( x => Sandbox.Mounting.Directory.Get( x.Ident ) as IdTech4Mount ).FirstOrDefault( x => x?.CompiledScripts == runtime.Program );
 		if ( mount?.Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is null )
 		{
 			runtime.Host.Warning( thread, $"Unknown classname '{className}'." );

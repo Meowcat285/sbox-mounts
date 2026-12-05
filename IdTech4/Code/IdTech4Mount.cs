@@ -9,8 +9,14 @@ public abstract class IdTech4Mount : BaseGameMount
 {
 	protected abstract long AppId { get; }
 
+	/// <summary>The Steam app whose install folder holds the game's folders (<see cref="AppId"/> unless the game shares another's install).</summary>
+	protected virtual long InstallAppId => AppId;
+
 	/// <summary>The folders that the game's archives are in. Those of later ones override earlier ones.</summary>
 	protected abstract IReadOnlyList<string> Folders { get; }
+
+	/// <summary>The folder that has to have archives for the game to count as installed (the game's own, the last one).</summary>
+	protected virtual string OwnFolder => Folders[^1];
 
 	/// <summary>Folders of materials that are only for something other than surfaces.</summary>
 	protected virtual IReadOnlyList<string> ExcludedMaterials => ["lights/", "fogs/", "guis/", "gfx/", "fonts/", "ui/", "video/", "splash/", "sound/", "_"];
@@ -18,6 +24,9 @@ public abstract class IdTech4Mount : BaseGameMount
 	public override long? SteamAppId => AppId;
 
 	BaseFileSystem fileSystem;
+
+	/// <summary>The number of the first archive of <see cref="OwnFolder"/> in <see cref="Files"/>.</summary>
+	int ownArchives;
 	readonly Dictionary<string, TextureLoader> textures = [];
 	readonly Dictionary<string, MaterialLoader> materials = [];
 	readonly Dictionary<ImageProgram, WeakReference<Texture>> programs = [];
@@ -66,11 +75,11 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	protected override void Initialize( InitializeContext context )
 	{
-		if ( !context.IsAppInstalled( AppId ) )
+		if ( !context.IsAppInstalled( InstallAppId ) )
 			return;
 
-		fileSystem = context.GetFileSystem( AppId );
-		IsInstalled = fileSystem is not null && Folders.Any( x => Archives( x ).Any() );
+		fileSystem = context.GetFileSystem( InstallAppId );
+		IsInstalled = fileSystem is not null && fileSystem.DirectoryExists( OwnFolder ) && Archives( OwnFolder ).Any();
 	}
 
 	/// <summary>In the order that they're loaded in.</summary>
@@ -82,8 +91,14 @@ public abstract class IdTech4Mount : BaseGameMount
 			return Task.CompletedTask;
 
 		Files = new GameFiles();
-		foreach ( var archive in Folders.SelectMany( Archives ) )
-			Files.Add( () => fileSystem.OpenRead( archive ) );
+		ownArchives = 0;
+		foreach ( var folder in Folders )
+		{
+			if ( folder == OwnFolder )
+				ownArchives = Files.ArchiveCount;
+			foreach ( var archive in Archives( folder ) )
+				Files.Add( () => fileSystem.OpenRead( archive ) );
+		}
 
 		Decls = new Decls( Files );
 		foreach ( var error in Decls.Errors )
@@ -222,6 +237,16 @@ public abstract class IdTech4Mount : BaseGameMount
 				}
 				return scripts;
 			}
+		}
+	}
+
+	/// <summary>The game's scripts if they've been compiled, without compiling them.</summary>
+	internal Scripting.ScriptProgram CompiledScripts
+	{
+		get
+		{
+			lock ( scriptsLock )
+				return scripts;
 		}
 	}
 
@@ -459,16 +484,23 @@ public abstract class IdTech4Mount : BaseGameMount
 	internal string Localize( string text ) =>
 		text?.StartsWith( '#' ) == true && Files is not null ? (strings ??= ReadStrings()).GetValueOrDefault( text, text ) : text;
 
-	/// <summary>The game's text in English, by the names that stand in for it.</summary>
+	/// <summary>
+	/// The game's text in English, by the names that stand in for it: <c>strings/english.lang</c>, then numbered ones
+	/// (Doom3.exe has the name <c>strings/english%.3i.lang</c>; Resurrection of Evil ships <c>english001.lang</c>, which
+	/// shares no name with base's <c>english.lang</c>, so which would win doesn't arise). How the exe walks the numbers wasn't
+	/// looked up.
+	/// </summary>
 	Dictionary<string, string> ReadStrings()
 	{
 		var strings = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
-		if ( !Files.Has( "strings/english.lang" ) )
-			return strings;
-		var scanner = new Scanner( Files.Read( "strings/english.lang" ) );
-		scanner.Expect( '{' );
-		while ( !scanner.AtEnd && !scanner.TryTake( '}' ) )
-			strings.TryAdd( scanner.Next(), scanner.Next() );
+		var files = new[] { "strings/english.lang" }.Concat( Enumerable.Range( 0, 1000 ).Select( x => $"strings/english{x:000}.lang" ) );
+		foreach ( var path in files.Where( Files.Has ) )
+		{
+			var scanner = new Scanner( Files.Read( path ) );
+			scanner.Expect( '{' );
+			while ( !scanner.AtEnd && !scanner.TryTake( '}' ) )
+				strings.TryAdd( scanner.Next(), scanner.Next() );
+		}
 		return strings;
 	}
 
@@ -483,8 +515,9 @@ public abstract class IdTech4Mount : BaseGameMount
 			var decl = Decls.Maps.GetValueOrDefault( name );
 			var title = decl is null ? null : Decls.ValueOf( decl, "devname" ) ?? Decls.ValueOf( decl, "name" );
 			title = Localize( title );
-			// Those that aren't played: tests, and what holds the model of the PDA.
-			var flags = decl is null ? ResourceFlags.DeveloperOnly : default;
+			// Those that aren't played: tests, and what holds the model of the PDA. Also those of the game this one is a mod of
+			// (Resurrection of Evil's mount has base's maps), which that game's mount lists; they still load by path.
+			var flags = decl is null || Files.ArchiveOf( path ) < ownArchives ? ResourceFlags.DeveloperOnly : default;
 			context.Add( ResourceType.Scene, $"maps/{name}", new MapLoader( name, title ) { Flags = flags } );
 		}
 	}

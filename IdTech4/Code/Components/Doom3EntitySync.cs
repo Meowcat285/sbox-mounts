@@ -392,7 +392,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( hostMapName is null || builtLoad == hostLoad || !world.IsValid() )
 			return;
-		if ( builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) )
+		// The same map name in another mount is another map (Resurrection of Evil's mount has base's maps too).
+		if ( builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) && IsOfMount( hostMapPath, world.Mount ) )
 		{
 			builtLoad = hostLoad;
 			return;
@@ -413,6 +414,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		else
 			instance.MapName = hostMapPath;
 	}
+
+	/// <summary>Whether a map's path is in a mount: true for a path that isn't a <c>mount://</c> one, which names none.</summary>
+	static bool IsOfMount( string path, string mount ) =>
+		string.IsNullOrEmpty( path ) || !path.StartsWith( "mount://", StringComparison.OrdinalIgnoreCase )
+			|| path.AsSpan( "mount://".Length ).StartsWith( $"{mount}/", StringComparison.OrdinalIgnoreCase );
 
 	// ---- What's being compared
 
