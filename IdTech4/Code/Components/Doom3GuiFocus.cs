@@ -57,6 +57,9 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>
 	/// <summary>A GUI by its key, as events over the network name it.</summary>
 	public Doom3Gui Find( string key ) => key is not null && byKey.TryGetValue( key, out var gui ) && gui.IsValid() ? gui : null;
 
+	/// <summary>Every GUI in the scene, by key, for what the host gives clients that join.</summary>
+	internal IEnumerable<Doom3Gui> All => byKey.Values;
+
 	/// <summary>The GUI the local player has focused, if any.</summary>
 	public Doom3Gui Focused => focused;
 

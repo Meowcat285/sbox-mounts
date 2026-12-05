@@ -13,6 +13,8 @@ namespace IdTech4;
 /// <item>Activating unlocks the team first; a door with <c>locked 2</c> only unlocks.</item>
 /// <item><c>start_open</c> doors start at their open position, and opening moves them to where they're placed.</item>
 /// </list>
+/// In multiplayer only the host's door moves, spawns its trigger and is used; <see cref="Doom3EntitySync"/> carries
+/// where it is to the clients, whose copies only put themselves where they start.
 /// </summary>
 [Title( "Doom 3 Door" ), Category( "Doom 3" ), Icon( "door_sliding" )]
 public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
@@ -78,7 +80,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 			LocalPosition = closed;
 		}
 
-		if ( IsTeamMaster && !NoTouch && !ShootToOpen )
+		if ( IsTeamMaster && !NoTouch && !ShootToOpen && Doom3EntitySync.IsAuthority )
 		{
 			var team = TeamMembers().ToArray();
 			if ( team.Any( x => x.Toggle ) )
@@ -119,6 +121,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 		trigger = new GameObject( true, $"{GameObject.Name} trigger" );
 		trigger.Flags |= GameObjectFlags.NotSaved;
+		// The host's alone: the scene snapshot would otherwise give clients a copy of it.
+		trigger.NetworkMode = NetworkMode.Never;
 		trigger.WorldPosition = box.Center;
 		var collider = trigger.AddComponent<BoxCollider>();
 		collider.Scale = box.Size;
@@ -130,7 +134,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	public void Touched( GameObject activator )
 	{
 		Init();
-		if ( NoTouch || IsLocked || state == State.Opening )
+		if ( NoTouch || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
 			return;
 		Use( activator );
 	}
@@ -139,6 +143,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	public void Activate( GameObject activator )
 	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		Init();
 		int locked = Locked;
 		if ( locked != 0 )
@@ -193,6 +199,9 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	protected override void OnFixedUpdate()
 	{
 		Init();
+		// A client's copy is put where the host's is, which this would fight.
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
 		float step = Time.Delta / MathF.Max( Duration, 0.001f );
 		switch ( state )
 		{
@@ -267,7 +276,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	}
 }
 
-/// <summary>The trigger that a door's team spawns, which opens it when a player touches it.</summary>
+/// <summary>The trigger that a door's team spawns on the host, which opens it when a player touches it.</summary>
 [Title( "Doom 3 Door Trigger" ), Category( "Doom 3" ), Icon( "sensor_door" )]
 public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 {
@@ -291,7 +300,7 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 	protected override void OnFixedUpdate()
 	{
 		touching.RemoveWhere( x => !x.IsValid() );
-		if ( !Door.IsValid() )
+		if ( !Door.IsValid() || !Doom3EntitySync.IsAuthority )
 			return;
 		foreach ( var player in touching.ToArray() )
 			Door.Touched( player.GameObject );

@@ -1,0 +1,65 @@
+namespace IdTech4;
+
+/// <summary>
+/// An item that gives nothing but ammo (an idItem with an <c>inv_ammo_</c> key), taken by a player who touches it while
+/// they can carry more of that ammo. Not a <see cref="BaseInventoryItem"/>, as Sandbox's inventory takes nothing but
+/// weapons from the world.
+/// </summary>
+/// <remarks>
+/// Checked in the game (dhewm3): an item is taken when only part of it fits, filling up to the cap, and is left at the
+/// cap; one that a player stands on is taken as soon as they drop below the cap, so touching is checked every fixed
+/// update rather than only when a player arrives.
+/// </remarks>
+[Title( "Doom 3 Ammo" ), Category( "Doom 3" ), Icon( "workspaces" )]
+public sealed class Doom3Ammo : Component
+{
+	/// <summary>The mount that it's from.</summary>
+	[Property, Group( "Doom 3" )] public string Mount { get; set; } = "doom3";
+
+	[Property] public BaseAmmoResource AmmoType { get; set; }
+
+	[Property] public int Amount { get; set; }
+
+	/// <summary>What it plays when it's taken (<c>snd_acquire</c>): a sound shader or a sound file.</summary>
+	[Property] public string Sound { get; set; }
+
+	protected override void OnFixedUpdate()
+	{
+		// Only the machine that runs the map gives it: clients' copies of one that's bound to another entity give nothing.
+		if ( !Doom3EntitySync.IsAuthority || AmmoType is null || Amount <= 0 )
+			return;
+		var box = Components.Get<BoxCollider>();
+		var bounds = box is null ? BBox.FromPositionAndSize( WorldPosition ) : BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform );
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			// As close as the inventory reaches for weapons (its touch pickup).
+			var inventory = player.GameObject.Components.GetInDescendantsOrSelf<BaseInventoryComponent>();
+			if ( !inventory.IsValid() || bounds.ClosestPoint( inventory.WorldPosition ).Distance( inventory.WorldPosition ) > inventory.PickupRadius )
+				continue;
+			if ( inventory.GetAmmo( AmmoType ) >= AmmoType.MaxReserve || inventory.GiveAmmo( AmmoType, Amount ) <= 0 )
+				continue;
+			PlayTaken( Mount, Sound ?? "", bounds.Center, player.Network.OwnerId );
+			// One bound to another entity is a map entity on every machine: clients remove theirs, and late joiners never see it.
+			if ( Components.Get<Doom3Entity>() is { Number: >= 0 } entity && !Doom3EntitySync.IsNetworked( GameObject ) )
+				Doom3EntitySync.Get( Scene )?.Removed( entity );
+			GameObject.Destroy();
+			return;
+		}
+	}
+
+	/// <summary>The sound of a pickup, for everyone. By value, as a bound item is a different object on each machine.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	static void PlayTaken( string mount, string sound, Vector3 position, Guid taker )
+	{
+		if ( Application.IsDedicatedServer || sound.Length == 0 || Sandbox.Mounting.Directory.Get( mount ) is not IdTech4Mount game )
+			return;
+		var handle = game.FindSound( sound ) is { } shader ? Sandbox.Sound.Play( shader, position )
+			: game.FindSoundFile( sound, false ) is { } file ? Sandbox.Sound.PlayFile( file ) : null;
+		if ( !handle.IsValid() )
+			return;
+		handle.Position = position;
+		// The one who took it hears it as their own.
+		if ( Connection.Local is null || Connection.Local.Id == taker )
+			handle.SpacialBlend = 0;
+	}
+}

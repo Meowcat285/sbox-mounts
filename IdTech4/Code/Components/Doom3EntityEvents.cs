@@ -54,11 +54,12 @@ static class Doom3EntityEvents
 				go.LocalRotation = new Angles( v.x, v.y, v.z ).ToRotation();
 				return true;
 			}
+			// Through the sync system, which keeps the flag for clients that join later and sends it to the others.
 			case "hide":
-				SetHidden( entity, true );
+				Doom3EntitySync.Hide( entity, true );
 				return true;
 			case "show":
-				SetHidden( entity, false );
+				Doom3EntitySync.Hide( entity, false );
 				return true;
 			case "isHidden":
 				c.Return( IsHidden( entity ) );
@@ -167,13 +168,14 @@ static class Doom3EntityEvents
 				yield return component;
 	}
 
-	static void SetHidden( Doom3Entity entity, bool hidden )
+	/// <summary>Shows or hides the entity on this machine only; the host goes through <see cref="Doom3EntitySync.Hide"/>, which calls this.</summary>
+	internal static void SetHidden( Doom3Entity entity, bool hidden )
 	{
 		foreach ( var part in Parts( entity ) )
 			part.Enabled = !hidden;
 	}
 
-	static bool IsHidden( Doom3Entity entity ) => Parts( entity ).FirstOrDefault() is { } part && !part.Enabled;
+	internal static bool IsHidden( Doom3Entity entity ) => Parts( entity ).FirstOrDefault() is { } part && !part.Enabled;
 
 	static void Remove( Doom3Entity entity, ScriptRuntime runtime )
 	{
@@ -181,6 +183,8 @@ static class Doom3EntityEvents
 		script.IsRemoved = true;
 		runtime.KillThreadsOf( script );
 		runtime.StartMethod( script, "destroy" );
+		// Clients remove their own copy of it when the host tells them.
+		Doom3EntitySync.Get( entity.Scene )?.Removed( entity );
 		entity.GameObject.Destroy();
 	}
 }

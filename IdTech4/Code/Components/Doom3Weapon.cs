@@ -134,10 +134,38 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		var existing = inventory.GetComponentsInChildren<Doom3Weapon>( true ).FirstOrDefault( x => x != this && x.Definition == Definition && x.Inventory == inventory );
 		if ( existing is null )
-			return base.OnAdding( inventory );
+		{
+			if ( !base.OnAdding( inventory ) )
+				return false;
+			LeaveMap( true );
+			return true;
+		}
 		if ( existing.UsesAmmo && existing.PrimaryAmmoType is not null && StartingAmmo > 0 && inventory.GiveAmmo( existing.PrimaryAmmoType, StartingAmmo ) > 0 )
+		{
+			LeaveMap( false );
 			GameObject.Destroy();
+		}
 		return false;
+	}
+
+	/// <summary>
+	/// Taken on the host. One that the map bound to another entity is a local copy on every machine (see
+	/// <c>MapBuilder</c>): clients remove theirs, and the host's, if it's kept, becomes a network object, as what's in an
+	/// inventory has to be. It's no longer a map entity anywhere.
+	/// </summary>
+	void LeaveMap( bool kept )
+	{
+		if ( Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || Doom3EntitySync.IsNetworked( GameObject ) )
+			return;
+		Doom3EntitySync.Get( Scene )?.Removed( entity );
+		entity.Destroy();
+		if ( !kept )
+			return;
+		GameObject.SetParent( null, true );
+		if ( GetComponent<Rigidbody>( true ) is { } body )
+			body.MotionEnabled = true;
+		GameObject.NetworkMode = NetworkMode.Object;
+		GameObject.NetworkSpawn();
 	}
 
 	/// <summary>Move up to so much of what's carried into the clip (<c>addToClip</c>).</summary>
