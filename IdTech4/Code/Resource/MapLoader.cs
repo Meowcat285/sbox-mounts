@@ -233,6 +233,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			if ( root.NetworkMode == NetworkMode.Object )
 				continue;
 			root.NetworkMode = NetworkMode.Never;
+			// And what's under it, which is left at the default (Snapshot): what's bound is a child of what it's bound to,
+			// and once unbound it's a root object of the map's parent, which as a snapshot object a client's MapInstance
+			// keeps when it unloads the map (it only destroys what isn't, sbox-public MapInstance.UnloadMap).
+			foreach ( var go in root.GetAllObjects( false ) )
+				if ( go.NetworkMode == NetworkMode.Snapshot )
+					go.NetworkMode = NetworkMode.Never;
 		}
 		foreach ( var prop in physicsProps )
 		{
