@@ -35,6 +35,12 @@ public sealed class ScriptThread
 
 	public int Number { get; internal set; }
 	public string Name { get; set; }
+
+	/// <summary>
+	/// What the thread belongs to, for the host to end it with (a map). Threads it starts with <c>thread</c> belong to the
+	/// same. Null for one that belongs to nothing.
+	/// </summary>
+	public object Owner { get; set; }
 	public ScriptRuntime Runtime { get; internal set; }
 
 	public ScriptWait Wait { get; internal set; }

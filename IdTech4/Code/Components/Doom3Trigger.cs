@@ -1,15 +1,85 @@
 namespace IdTech4;
 
 /// <summary>
-/// <c>trigger_multiple</c>, <c>trigger_once</c> and <c>trigger_relay</c> (idTrigger_Multi): activates its targets
-/// when a player touches it or something activates it, then waits before it can again (forever if wait is -1).
-/// What the keys do is from the game's <c>def/triggers.def</c>, not disassembled. Required items aren't done. In
-/// multiplayer it only goes off on the host; clients' copies do nothing.
+/// What every Doom 3 trigger has (idTrigger): the <c>enable</c> and <c>disable</c> events (gamex86.dll 0x1009c970 /
+/// 0x1001aca0 → vtable Enable 0x1009c860 / Disable 0x1009c890) give its clip model the trigger contents or none, so a
+/// disabled trigger can't be touched but can still be activated. Hiding doesn't change that (idTrigger has idEntity::Hide,
+/// 0x10024320). Only the host's state matters: clients' triggers never go off.
+/// </summary>
+public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents
+{
+	/// <summary>Whether touching it does anything (the trigger contents).</summary>
+	[Property] public bool Touchable { get; set; } = true;
+
+	/// <summary>The game time now, in milliseconds (the game's gameLocal.time).</summary>
+	protected int Now => Doom3ScriptSystem.Get( Scene )?.EventTime ?? 0;
+
+	protected Doom3ScriptSystem Scripts => Doom3ScriptSystem.Get( Scene );
+
+	protected Doom3Entity Entity => Components.Get<Doom3Entity>();
+
+	/// <summary>crandom(): a random number from -1 to 1.</summary>
+	protected static float CRandom() => Game.Random.Float( -1, 1 );
+
+	/// <summary>Seconds to whole milliseconds, rounded to nearest as the game's fistp does.</summary>
+	protected static int Milliseconds( float seconds ) => (int)MathF.Round( seconds * 1000 );
+
+	/// <summary>
+	/// The name the game would give an activator: its map entity's name, or <c>player1</c> for a player (the campaign's
+	/// player entity; every player of a session is taken to be it).
+	/// </summary>
+	protected static string NameOf( GameObject activator )
+	{
+		if ( !activator.IsValid() )
+			return null;
+		if ( activator.Components.GetInAncestorsOrSelf<PlayerController>() is not null )
+			return "player1";
+		return activator.Components.Get<Doom3Entity>()?.EntityName ?? activator.Name;
+	}
+
+	public virtual bool OnScriptEvent( ref Scripting.ScriptCall call )
+	{
+		switch ( call.Name )
+		{
+			case "enable":
+				SetTouchable( true );
+				return true;
+			case "disable":
+				SetTouchable( false );
+				return true;
+		}
+		return false;
+	}
+
+	protected virtual void SetTouchable( bool touchable ) => Touchable = touchable;
+}
+
+/// <summary>
+/// <c>trigger_multiple</c>, <c>trigger_once</c>, <c>trigger_relay</c> (idTrigger_Multi) and <c>trigger_entityname</c>
+/// (idTrigger_EntityName, when <see cref="EntityNameFilter"/> is set). Base gamex86.dll:
+/// <list type="bullet">
+/// <item>Touch (Multi 0x1009dd60): nothing while it waits to be triggered first, if the toucher isn't allowed
+/// (<see cref="TouchClient"/> for players, <see cref="TouchOther"/> for anything else), before its next trigger time,
+/// or if it faces the wrong way (<see cref="Facing"/>). <c>toggleTriggerFirst</c> makes it wait to be triggered again.
+/// EntityName (0x1009e400): only what has its <c>entityname</c> (case sensitive).</item>
+/// <item>Activate (Multi 0x1009dc30, EntityName 0x1009e2f0): nothing before its next trigger time (or, for
+/// EntityName, from anything not named so); if it waits to be triggered first, that's all it does.</item>
+/// <item>Either way its next trigger time becomes a millisecond on; with a <c>delay</c> it's pushed by
+/// delay + random_delay·crandom and the action is posted for <c>delay</c> seconds (random_delay isn't in that), else it
+/// happens at once.</item>
+/// <item>The action (TriggerAction 0x1009db50 / 0x1009e220) activates its targets (with itself as the activator if
+/// <c>triggerWithSelf</c>), then starts its <c>call</c> function, then sets the next trigger time wait + random·crandom
+/// on, or with a negative wait removes the trigger (posted for 0 ms).</item>
+/// </list>
+/// Required items (<c>requires</c>, <c>removeItem</c>) aren't done: players are taken to have them. Touch is by players,
+/// and by <see cref="Doom3Activator"/>s as "other"; monsters and moveables don't touch triggers in the mount. In
+/// multiplayer every player touches the host's copy, which alone goes off; what it does reaches clients through
+/// <see cref="Doom3EntitySync"/>.
 /// </summary>
 [Title( "Doom 3 Trigger" ), Category( "Doom 3" ), Icon( "sensors" )]
-public sealed class Doom3Trigger : Component, Component.ITriggerListener, IDoom3Activatable
+public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener, IDoom3Activatable
 {
-	/// <summary>Seconds between firings, or -1 for once.</summary>
+	/// <summary>Seconds between firings, or negative to fire once and be removed.</summary>
 	[Property] public float Wait { get; set; } = 0.5f;
 	[Property] public float Random { get; set; }
 
@@ -17,18 +87,39 @@ public sealed class Doom3Trigger : Component, Component.ITriggerListener, IDoom3
 	[Property] public float Delay { get; set; }
 	[Property] public float RandomDelay { get; set; }
 
-	/// <summary>Only fires when activated (relays, and <c>noTouch</c> or <c>noClient</c> triggers).</summary>
-	[Property] public bool NoTouch { get; set; }
+	/// <summary>Whether players touching it set it off (Spawn 0x1009f090: on unless <c>noTouch</c> or <c>noClient</c>).</summary>
+	[Property] public bool TouchClient { get; set; } = true;
+
+	/// <summary>Whether anything else touching it sets it off (<c>anyTouch</c> or <c>noClient</c>).</summary>
+	[Property] public bool TouchOther { get; set; }
 
 	/// <summary>Has to be activated once before it does anything.</summary>
 	[Property] public bool TriggerFirst { get; set; }
+	[Property] public bool ToggleTriggerFirst { get; set; }
+	[Property] public bool TriggerWithSelf { get; set; }
 
-	TimeUntil ready;
-	bool spent, waitingForFirst, started;
+	/// <summary>
+	/// Players only set it off looking within <see cref="AngleLimit"/> degrees of its forward (<c>facing</c>,
+	/// 0x1009da20: the angle between its axis and the player's view, against <c>angleLimit</c>, default 30).
+	/// </summary>
+	[Property] public bool Facing { get; set; }
+	[Property] public float AngleLimit { get; set; } = 30;
+
+	/// <summary>For a trigger_entityname: the name of what sets it off. Null for the others.</summary>
+	[Property] public string EntityNameFilter { get; set; }
+
+	bool waitingForFirst, started;
+	int nextTriggerTime;
 	readonly HashSet<PlayerController> touching = [];
 
-	protected override void OnStart()
+	bool IsEntityName => EntityNameFilter is not null;
+
+	protected override void OnStart() => Init();
+
+	void Init()
 	{
+		if ( started )
+			return;
 		started = true;
 		waitingForFirst = TriggerFirst;
 	}
@@ -48,60 +139,105 @@ public sealed class Doom3Trigger : Component, Component.ITriggerListener, IDoom3
 	protected override void OnFixedUpdate()
 	{
 		touching.RemoveWhere( x => !x.IsValid() );
-		// Only the host's triggers go off; what they do reaches clients from there.
-		if ( NoTouch || waitingForFirst || !Doom3EntitySync.IsAuthority )
+		// Only the host's triggers go off; what they do reaches clients from there. The game touches it for every entity
+		// in it each frame; all but the first are then before its next trigger time.
+		if ( !Touchable || !Doom3EntitySync.IsAuthority || touching.Count == 0 )
 			return;
-		if ( touching.FirstOrDefault() is { } player )
-			Fire( player.GameObject );
+		foreach ( var player in touching.ToArray() )
+			Touch( player.GameObject, true );
+	}
+
+	/// <summary>Something touched it: a player, or (<paramref name="isPlayer"/> false) anything else.</summary>
+	public void Touch( GameObject other, bool isPlayer )
+	{
+		Init();
+		if ( !Touchable || !Doom3EntitySync.IsAuthority || waitingForFirst || nextTriggerTime > Now )
+			return;
+		if ( IsEntityName )
+		{
+			if ( !other.IsValid() || NameOf( other ) != EntityNameFilter )
+				return;
+		}
+		else
+		{
+			if ( isPlayer ? !TouchClient : !TouchOther )
+				return;
+			if ( !IsFacing( other ) )
+				return;
+			if ( ToggleTriggerFirst )
+				waitingForFirst = true;
+		}
+		Trigger( other );
 	}
 
 	public void Activate( GameObject activator )
 	{
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
-		if ( !started )
-			OnStart();
+		Init();
+		if ( nextTriggerTime > Now )
+			return;
+		if ( IsEntityName )
+		{
+			if ( !activator.IsValid() || NameOf( activator ) != EntityNameFilter )
+				return;
+		}
+		else if ( !IsFacing( activator ) )
+			return;
 		if ( waitingForFirst )
 		{
 			waitingForFirst = false;
 			return;
 		}
-		Fire( activator );
+		Trigger( activator );
 	}
 
-	void Fire( GameObject activator )
+	bool IsFacing( GameObject activator )
 	{
-		if ( spent || !ready )
-			return;
-		if ( Wait >= 0 )
-			ready = MathF.Max( 0, Wait + Random * (Game.Random.Float() * 2 - 1) );
-		else
-			spent = true;
+		if ( !Facing || activator?.Components.GetInAncestorsOrSelf<PlayerController>() is not { } player )
+			return true;
+		float dot = Vector3.Dot( WorldRotation.Forward, player.EyeAngles.Forward );
+		float angle = dot <= -1 ? 180 : dot >= 1 ? 0 : MathF.Acos( dot ) * 180 / MathF.PI;
+		return angle <= AngleLimit;
+	}
 
-		float delay = MathF.Max( 0, Delay + RandomDelay * (Game.Random.Float() * 2 - 1) );
-		var entity = Components.Get<Doom3Entity>();
+	void Trigger( GameObject activator )
+	{
+		nextTriggerTime = Now + 1;
+		if ( Delay > 0 )
+		{
+			nextTriggerTime += Milliseconds( Delay + RandomDelay * CRandom() );
+			Scripts?.Post( this, Delay, () => TriggerAction( activator ) );
+		}
+		else
+			TriggerAction( activator );
+	}
+
+	void TriggerAction( GameObject activator )
+	{
+		var entity = Entity;
 		if ( entity is null )
 			return;
-		if ( delay <= 0 )
-			entity.Fire( activator );
+		entity.ActivateTargets( TriggerWithSelf && !IsEntityName ? GameObject : activator );
+		entity.CallScript();
+		if ( Wait >= 0 )
+			nextTriggerTime = Now + Milliseconds( Wait + Random * CRandom() );
 		else
-			_ = FireLater( entity, activator, delay );
-	}
-
-	async Task FireLater( Doom3Entity entity, GameObject activator, float delay )
-	{
-		await Task.DelaySeconds( delay );
-		if ( entity.IsValid() )
-			entity.Fire( activator );
+		{
+			nextTriggerTime = Now + 1;
+			Scripts?.Post( this, 0, entity.Remove );
+		}
 	}
 }
 
 /// <summary>
-/// <c>trigger_count</c> (idTrigger_Count): fires its targets once it's been activated <see cref="Count"/> times,
-/// then again each time as many more if it repeats. From <c>def/triggers.def</c>. Only the host counts.
+/// <c>trigger_count</c> (idTrigger_Count, base gamex86.dll): each activation (0x1009e900) counts, and at its
+/// <c>count</c> (Spawn 0x1009cc20, default 1) it posts its action for <c>delay</c> seconds (0 too) and starts counting
+/// again if <c>repeat</c>, else stops counting. The action (0x1009cc70) activates its targets, starts its <c>call</c>
+/// function, and removes the trigger once it's stopped counting. Only the host counts.
 /// </summary>
 [Title( "Doom 3 Count Trigger" ), Category( "Doom 3" ), Icon( "pin" )]
-public sealed class Doom3CountTrigger : Component, IDoom3Activatable
+public sealed class Doom3CountTrigger : Doom3TriggerBase, IDoom3Activatable
 {
 	[Property] public int Count { get; set; } = 1;
 	[Property] public bool Repeat { get; set; }
@@ -112,27 +248,163 @@ public sealed class Doom3CountTrigger : Component, IDoom3Activatable
 
 	public void Activate( GameObject activator )
 	{
-		// Only the host counts.
-		if ( !Doom3EntitySync.IsAuthority || spent || ++count < Count )
+		if ( !Doom3EntitySync.IsAuthority || spent || Count < 0 || ++count < Count )
 			return;
 		if ( Repeat )
 			count = 0;
 		else
 			spent = true;
-		var entity = Components.Get<Doom3Entity>();
-		if ( entity is null )
-			return;
-		if ( Delay <= 0 )
+		Scripts?.Post( this, Delay, () =>
+		{
+			if ( Entity is not { } entity )
+				return;
 			entity.Fire( activator );
-		else
-			_ = FireLater( entity, activator );
+			if ( spent )
+				entity.Remove();
+		} );
+	}
+}
+
+/// <summary>
+/// <c>trigger_timer</c> (idTrigger_Timer, base gamex86.dll): while it's on it activates its targets, with itself as the
+/// activator and without its <c>call</c> function (0x1009e740), every <c>wait</c> + <c>random</c>·crandom seconds (both
+/// default 1; random is cut to wait - 0.001 if it's not less, Spawn 0x1009e600), or once with a negative wait.
+/// <c>start_on</c> starts it, the first time after <c>delay</c> seconds. Activating it (0x1009e7b0) turns it off if it's
+/// on and the activator is named its <c>offName</c> (any activator without one), else on, after <c>delay</c> again, if
+/// the activator is named its <c>onName</c> (names compared ignoring case). Runs on the host; what it activates reaches
+/// clients through <see cref="Doom3EntitySync"/>.
+/// </summary>
+[Title( "Doom 3 Timer Trigger" ), Category( "Doom 3" ), Icon( "timer" )]
+public sealed class Doom3TimerTrigger : Doom3TriggerBase, IDoom3Activatable
+{
+	[Property] public float Wait { get; set; } = 1;
+	[Property] public float Random { get; set; } = 1;
+	[Property] public float Delay { get; set; }
+	[Property] public bool StartOn { get; set; }
+	[Property] public string OnName { get; set; }
+	[Property] public string OffName { get; set; }
+
+	const string TimerTag = "timer";
+	bool on, started;
+
+	protected override void OnStart()
+	{
+		if ( started || !Doom3EntitySync.IsAuthority )
+			return;
+		started = true;
+		on = StartOn;
+		if ( on )
+			Scripts?.Post( this, Delay, Timer, TimerTag );
 	}
 
-	async Task FireLater( Doom3Entity entity, GameObject activator )
+	void Timer()
 	{
-		await Task.DelaySeconds( Delay );
-		if ( entity.IsValid() )
-			entity.Fire( activator );
+		Entity?.ActivateTargets( GameObject );
+		if ( Wait >= 0 )
+			Scripts?.Post( this, Wait + Random * CRandom(), Timer, TimerTag );
+	}
+
+	static bool Named( GameObject activator, string name ) =>
+		string.IsNullOrEmpty( name ) || string.Equals( NameOf( activator ), name, StringComparison.OrdinalIgnoreCase );
+
+	public void Activate( GameObject activator )
+	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
+		OnStart();
+		if ( on )
+		{
+			if ( !Named( activator, OffName ) )
+				return;
+			on = false;
+			Scripts?.CancelPosted( this, TimerTag );
+		}
+		else if ( Named( activator, OnName ) )
+		{
+			on = true;
+			Scripts?.Post( this, Delay, Timer, TimerTag );
+		}
+	}
+}
+
+/// <summary>
+/// <c>trigger_touch</c> (idTrigger_Touch, base gamex86.dll): while it's on (<c>start_on</c>, Spawn 0x1009ed50), every
+/// frame (Think 0x1009ef60 → 0x1009ee20) each entity in its box has the trigger's targets activated with it as the
+/// activator and gets a new thread of the <c>call</c> function on itself (see <see cref="Run"/>), DelayedStart( 0 ); without
+/// a call function it does nothing. Activating it turns it on or off (0x1009ce00), <c>enable</c> on and <c>disable</c> off
+/// (0x1009ce20 / 0x1009ce30). The mount counts players (with no self: they aren't script entities) and map entities whose
+/// colliders are in its box. Runs on the host, at the fixed-update rate rather than the game's 60 frames a second (a
+/// difference: with a slower fixed rate its function runs fewer times a second).
+/// </summary>
+[Title( "Doom 3 Touch Trigger" ), Category( "Doom 3" ), Icon( "touch_app" )]
+public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
+{
+	[Property] public bool On { get; set; }
+
+	/// <summary>Its box, in its own space.</summary>
+	[Property] public BBox Box { get; set; }
+
+	public void Activate( GameObject activator ) => On = !On;
+
+	protected override void SetTouchable( bool touchable ) => On = touchable;
+
+	protected override void OnFixedUpdate()
+	{
+		if ( !On || !Doom3EntitySync.IsAuthority || Entity is not { } entity || entity.Key( "call" ) is not { Length: > 0 } function )
+			return;
+		var box = Box.Transform( WorldTransform );
+		var seen = new HashSet<GameObject>();
+		foreach ( var found in Scene.FindInPhysics( box ) )
+		{
+			GameObject other = found.Components.GetInAncestorsOrSelf<PlayerController>()?.GameObject;
+			Doom3Entity otherEntity = null;
+			if ( other is null )
+			{
+				otherEntity = found.Components.GetInAncestorsOrSelf<Doom3Entity>();
+				if ( otherEntity is null || otherEntity == entity || otherEntity.IsWorld )
+					continue;
+				other = otherEntity.GameObject;
+			}
+			if ( !seen.Add( other ) )
+				continue;
+			entity.ActivateTargets( other );
+			Run( entity, function, otherEntity?.Script );
+		}
+	}
+
+	/// <summary>
+	/// Starts the call function for what touched it. The game's CallFunction( other, function ) puts the toucher where a
+	/// method's self goes, which for a plain function is its first parameter: alphalabs3's <c>kill_lastobject( entity
+	/// lastobject )</c> is called so, and guards against the toucher being the player.
+	/// </summary>
+	void Run( Doom3Entity entity, string function, Scripting.ScriptEntity toucher )
+	{
+		if ( Scripts?.RuntimeFor( entity ) is not { } runtime || runtime.Program.FindFunction( function.Trim() ) is not { } target )
+			return;
+		var owner = Scripts.WorldOf( GameObject );
+		var thread = target.Object is null && target.Parameters.Length > 0 && target.Parameters[0].HoldsEntity
+			? runtime.Start( target, null, [Scripting.ScriptValue.FromEntity( toucher )], null, owner )
+			: runtime.Start( target, toucher, default, null, owner );
+		thread.Cause = $"{entity.EntityName} call";
+	}
+}
+
+/// <summary>
+/// A trigger class whose effect the mount doesn't have yet (<c>trigger_hurt</c>, idTrigger_Hurt; <c>trigger_fade</c>,
+/// idTrigger_Fade: player effects for later phases). It's a named entity that scripts can find, enable and disable, and
+/// activating it says once per class that nothing happens.
+/// </summary>
+[Title( "Doom 3 Unfinished Trigger" ), Category( "Doom 3" ), Icon( "sensors_off" )]
+public sealed class Doom3UnfinishedTrigger : Doom3TriggerBase, IDoom3Activatable
+{
+	[Property] public string ClassName { get; set; }
+
+	static readonly HashSet<string> reported = new( StringComparer.Ordinal );
+
+	public void Activate( GameObject activator )
+	{
+		if ( Doom3EntitySync.IsAuthority && reported.Add( ClassName ?? "" ) )
+			Log.Info( $"Doom 3: {ClassName} does nothing yet when activated" );
 	}
 }
 

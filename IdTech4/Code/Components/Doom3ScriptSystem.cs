@@ -26,10 +26,26 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	readonly Dictionary<string, ScriptRuntime> runtimes = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, List<Doom3Entity>> entities = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
+
+	/// <summary>Every entity name that was ever registered in this scene, removed ones too (see <see cref="WasSpawned"/>).</summary>
+	readonly HashSet<string> spawned = new( StringComparer.OrdinalIgnoreCase );
 	readonly List<Doom3Mover> physics = [];
 	readonly List<Doom3Rotating> rotaters = [];
 	double time, accumulated;
 	long frame;
+
+	/// <summary>Something an entity does later, at a game time in milliseconds, as the game's posted events.</summary>
+	sealed class Posted
+	{
+		public int Due;
+		public long Order;
+		public Component Owner;
+		public string Tag;
+		public Action Action;
+	}
+
+	readonly List<Posted> posted = [];
+	long postedCount;
 
 	/// <summary>The scene time at which the frame count became <see cref="frame"/>.</summary>
 	double frameAt;
@@ -45,6 +61,16 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// real time; the mount keeps to real time, as the scripts' clock does.
 	/// </summary>
 	public int GameTime => (int)Math.Ceiling( frame * 1000.0 / 60 );
+
+	/// <summary>Whether a script frame is being run now (posted events, physics, threads).</summary>
+	bool inFrame;
+
+	/// <summary>
+	/// The game time that what happens now belongs to, in milliseconds (the game's gameLocal.time): the frame being run,
+	/// or between frames (a player touching a trigger, a GUI click) the next one, as the game handles those inside its next
+	/// frame. Checked against the dhewm3 trace of a delayed relay: posted from a trigger, it went off 600 frames later.
+	/// </summary>
+	public int EventTime => inFrame ? GameTime : (int)Math.Ceiling( (frame + 1) * 1000.0 / 60 );
 
 	public Doom3ScriptSystem( Scene scene ) : base( scene )
 	{
@@ -84,7 +110,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	void Update()
 	{
-		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 || Scene.IsEditor )
+		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 || Scene.IsEditor )
 			return;
 		bool runs = Runs;
 		accumulated = Math.Min( accumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
@@ -99,16 +125,19 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			// next frame and a script waiting for one carries on in the frame it stops. A client runs only the movers
 			// that move by game time alone; the host's position of the rest reaches it through Doom3EntitySync.
 			int now = GameTime;
+			inFrame = true;
+			if ( runs )
+				ServicePosted( now );
 			foreach ( var mover in physics.ToArray() )
 				if ( mover.IsValid() && (runs || mover.RunsEverywhere) )
 					mover.RunPhysics( now );
 			foreach ( var rotater in rotaters.ToArray() )
 				if ( rotater.IsValid() )
 					rotater.RunFrame( frame );
-			if ( !runs )
-				continue;
-			foreach ( var runtime in runtimes.Values )
-				runtime.RunFrame( time );
+			if ( runs )
+				foreach ( var runtime in runtimes.Values )
+					runtime.RunFrame( time );
+			inFrame = false;
 		}
 		frameAt = Time.NowDouble - accumulated;
 	}
@@ -153,6 +182,118 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		accumulated += behind * FrameTime * Math.Min( 1, Time.Delta * SteerRate );
 	}
 
+	/// <summary>
+	/// Has an entity do something after some seconds of game time, as the game's PostEventSec / PostEventMS do: on the
+	/// host, at the start of the first script frame whose game time has reached it (0 seconds: the next frame's start).
+	/// What's posted for an owner that's gone by then is dropped, as the game drops a removed entity's events. The tag is
+	/// what <see cref="CancelPosted"/> knows it by.
+	/// </summary>
+	internal void Post( Component owner, double seconds, Action action, string tag = null )
+	{
+		if ( !Runs || action is null )
+			return;
+		// The game takes whole milliseconds (PostEventSec: SEC2MS).
+		int due = EventTime + (int)MathF.Round( (float)(seconds * 1000) );
+		posted.Add( new Posted { Due = due, Order = postedCount++, Owner = owner, Tag = tag, Action = action } );
+	}
+
+	/// <summary>Drops what an owner posted with a tag, as the game's CancelEvents.</summary>
+	internal void CancelPosted( Component owner, string tag ) =>
+		posted.RemoveAll( x => x.Owner == owner && x.Tag == tag );
+
+	/// <summary>Runs what's due, earliest first, including what that posts for now.</summary>
+	void ServicePosted( int now )
+	{
+		while ( posted.Count > 0 )
+		{
+			Posted next = null;
+			foreach ( var p in posted )
+				if ( p.Due <= now && (next is null || p.Due < next.Due || p.Due == next.Due && p.Order < next.Order) )
+					next = p;
+			if ( next is null )
+				return;
+			posted.Remove( next );
+			if ( next.Owner is not null && !next.Owner.IsValid() )
+				continue;
+			try
+			{
+				next.Action();
+			}
+			catch ( Exception ex )
+			{
+				Log.Warning( $"Doom 3: an entity's posted event failed: {ex.Message}" );
+			}
+		}
+	}
+
+	/// <summary>
+	/// The player that the game's "the player" stands for, such as <c>sys.trigger</c>'s activator (gamex86.dll 0x101419b0
+	/// takes the local client's player, 0x10036d70). In a session that's this machine's own player (the host's, where the
+	/// map logic runs); a dedicated host, or a scene whose players aren't networked, takes the first.
+	/// </summary>
+	internal GameObject LocalPlayer
+	{
+		get
+		{
+			PlayerController first = null;
+			foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+			{
+				if ( !player.IsValid() )
+					continue;
+				first ??= player;
+				if ( Networking.IsActive && player.Network.Owner == Connection.Local )
+					return player.GameObject;
+			}
+			return first?.GameObject;
+		}
+	}
+
+	/// <summary>
+	/// Whether an entity of a name was ever there in this scene. The game resolves an entity's targets once, when the map
+	/// has spawned (idGameLocal::GetTargets, gamex86.dll 0x1003c8e0, from idEntity::FindTargets 0x1001eff0), dropping the
+	/// names that nothing has; one removed later stays in the list as a null entity.
+	/// </summary>
+	internal bool WasSpawned( string name ) => !string.IsNullOrEmpty( name ) && spawned.Contains( name );
+
+	/// <summary>The worldspawns of the maps in this scene, which own the threads their maps start.</summary>
+	readonly List<Doom3Entity> worlds = [];
+
+	/// <summary>
+	/// The worldspawn of the map that an object is in: the only map's, or with several, the one under the same root; null
+	/// for what's in no map (a weapon, say), whose threads then belong to nothing and outlive maps.
+	/// </summary>
+	internal Doom3Entity WorldOf( GameObject go )
+	{
+		worlds.RemoveAll( x => !x.IsValid() );
+		if ( go is null || worlds.Count == 0 )
+			return null;
+		var root = go.Root;
+		foreach ( var world in worlds )
+			if ( world.GameObject.Root == root )
+				return world;
+		if ( go.Components.GetInAncestorsOrSelf<Doom3Entity>() is null )
+			return null;
+		return worlds.Count == 1 ? worlds[0] : null;
+	}
+
+	/// <summary>
+	/// A map's worldspawn is going (the map is unloaded or replaced): every thread its map started ends, along with the
+	/// threads those started. The game loads its scripts again for each map;
+	/// the mount keeps one runtime per mount and scene, so a second map or something outside any map keeps running.
+	/// The scripts' global variables aren't reset (assumed harmless: map scripts set theirs in main).
+	/// </summary>
+	internal void MapGone( Doom3Entity world )
+	{
+		worlds.Remove( world );
+		int killed = 0;
+		foreach ( var runtime in runtimes.Values )
+			killed += runtime.KillOwnedBy( world );
+		// What its entities posted goes with them: an event whose owner is gone is dropped when it comes due.
+		posted.RemoveAll( x => x.Owner is not null && !x.Owner.IsValid() );
+		if ( killed > 0 )
+			Log.Info( $"Doom 3 script: {world.Mount} map gone, ended {killed} of its threads" );
+	}
+
 	/// <summary>Turn a rotater in this scene's frames.</summary>
 	internal void AddRotater( Doom3Rotating rotater )
 	{
@@ -175,6 +316,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( string.IsNullOrEmpty( entity.EntityName ) )
 			return;
+		spawned.Add( entity.EntityName );
+		if ( entity.IsWorld && !worlds.Contains( entity ) )
+			worlds.Add( entity );
 		if ( !entities.TryGetValue( entity.EntityName, out var list ) )
 			entities[entity.EntityName] = list = [];
 		if ( !list.Contains( entity ) )
@@ -215,21 +359,33 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				Call( world, value, key );
 	}
 
-	/// <summary>Start a thread on a script function named by an entity's key.</summary>
-	internal ScriptThread Call( Doom3Entity entity, string function, string cause )
+	/// <summary>
+	/// Start a thread on a script function named by an entity's key, on <paramref name="self"/> if that's given. With
+	/// <paramref name="now"/> it runs straight away until it ends or waits (idThread::Start, gamex86.dll 0x10143020) rather
+	/// than later in the frame (DelayedStart( 0 ), 0x10140e90).
+	/// </summary>
+	internal void Call( Doom3Entity entity, string function, string cause, ScriptEntity self = null, bool now = false )
 	{
 		if ( !Runs || RuntimeFor( entity ) is not { } runtime )
-			return null;
+			return;
 		var target = runtime.Program.FindFunction( function.Trim() );
 		if ( target is null )
 		{
 			Log.Warning( $"Doom 3 script: {entity.EntityName} {cause} names \"{function}\", which isn't a script function" );
-			return null;
+			return;
 		}
-		var thread = runtime.Start( target );
+		if ( now )
+		{
+			runtime.Call( target, self, default, WorldOf( entity.GameObject ) );
+			return;
+		}
+		var thread = runtime.Start( target, self, default, null, WorldOf( entity.GameObject ) );
 		thread.Cause = $"{entity.EntityName} {cause}";
-		return thread;
 	}
+
+	/// <summary>The runtime of an entity's mount in this scene if one was made, without making it.</summary>
+	internal ScriptRuntime ExistingRuntimeFor( Doom3Entity entity ) =>
+		entity.Game is { } mount && runtimes.TryGetValue( mount.Ident, out var runtime ) ? runtime : null;
 
 	/// <summary>
 	/// Start a thread on a script function with no self, as a GUI's runScript does (gamex86.dll 0x10024cc6). The runtime is
@@ -250,7 +406,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			Log.Warning( $"Doom 3 script: can't find function '{function}' for gui in {cause}" );
 			return null;
 		}
-		var thread = runtime.Start( target );
+		var thread = runtime.Start( target, null, default, null, from is null ? null : WorldOf( from ) );
 		thread.Cause = cause;
 		return thread;
 	}
