@@ -9,7 +9,7 @@ Written 2026-12-03 for future sessions. It covers making the campaign maps playa
 - **BFG Edition is out of scope (user, 2026-12-03):** it's less well documented and understood. That includes The Lost Mission, which only ships with BFG.
 - **Upstream:** the mount is meant to go to Facepunch/sbox-mounts eventually. Their GoldSrc mount is the model to follow: Half-Life playable in Sandbox, built on the engine's own gameplay types. See "Precedent" below.
 - **Stays in the mount:** whatever makes Doom 3 content work in any host game: entities, movers, GUIs, weapons, monsters (AI included), map scripts, level changes.
-- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, objectives UI, main menu, difficulty. (The PDA is in scope since 2026-12-05, as a weapon: see Phase 2.) The question to ask of each feature is "would the map look broken in Sandbox without it?"
+- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, main menu, difficulty. (In scope since 2026-12-05: the PDA, as a weapon, see Phase 2; and objectives on Doom 3 maps, a notice and the PDA's list, see Phase 4.) The question to ask of each feature is "would the map look broken in Sandbox without it?"
 - **Works outside the maps (user, 2026-12-03):** weapons, NPCs and likely other entities must work on their own too: spawned from Sandbox's spawn menu, placed in any scene, or used in another mount's map. A Doom 3 map is one place they appear, not something they depend on. Concretely:
   - Each spawnable thing is a mount prefab (as weapons and ammo already are), built from its entityDef, with everything it needs on it.
   - Nothing reaches for a map-only object (`MapInstance`, the map's script namespace, `Doom3Entity` names) without working when it's missing.
@@ -449,7 +449,12 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
 - **Items:** `idItem` health and armor pickups (ammo and weapons are done). Medkit or health station GUIs are driven by script and GUI parms.
 - **`idTrigger_Hurt`**, exploding barrels (`idExplodingBarrel`, 227), `idMoveable` damage.
 - **`idPDAItem` (151):** picking one up gives the player the PDA weapon if they haven't got it and adds that PDA's contents (its `pda` decl: emails, audio, video, security) to their PDA's screen (Phase 2 has the weapon and the screen). Check in dhewm3 (`doom3-player-state`) what a pickup adds and what the first PDA differs in.
-- **Skip:** objectives, or reduce them to a log line, until there's a reason for a UI.
+- **Objectives, on Doom 3 maps only (user, 2026-12-05).** Nothing shows on other maps because only Doom 3's maps have the entities that set them; weapons and the PDA don't depend on it.
+  - **In the game's files:** `item_objective` (spawnclass `idObjective`) and `item_objectivecomplete` (`idObjectiveComplete`) in `def/items.def`, `target_primaryobjective` (`idTarget_SetPrimaryObjective`) in `def/target.def`; `guis/hud.gui` has the notices: named events `newObjective`, `newObjectiveComplete`, `closeObjective`, and windows that draw `gui::objectivetitle` and `gui::objectivetext`. Find in the dll and with dhewm3 what each entity does when activated (keys read, what it sends the HUD and the PDA, sounds, how long the notice stays, the screenshot the game takes for the PDA's entry).
+  - **HUD notice:** a small overlay per player drawn from `hud.gui`'s objective windows only (the rest of the Doom 3 HUD stays out of scope), shown when an objective is given or completed.
+  - **PDA:** the current objectives listed on the PDA's screen (Phase 2), fed the same data.
+  - **Multiplayer:** objectives are map state on the host, shared by every player; each machine shows the notice, and a client that joins gets the current list without the notices replayed.
+  - Verify the notice against `doom3-gui-reference` (hud.gui with the objective windows up) and the timing against `doom3-script-trace` or `doom3-entity-trace` on a map that gives one early (Mars City 1).
 
 ## Phase 5: AI
 
