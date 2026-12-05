@@ -71,7 +71,8 @@ public sealed class Doom3LightRecord : Component
 		record ??= Texture.Create( Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
 			.WithData( WorldData ).Finish();
 		written = WorldTransform;
-		if ( Components.Get<Light>() is { } light && StrengthFor( record ) is { } strength )
+		// The light may be off now (start_off), and be turned on later.
+		if ( Components.Get<Light>( FindMode.EverythingInSelf ) is { } light && StrengthFor( record ) is { } strength )
 			light.FogStrength = strength;
 	}
 
@@ -84,6 +85,14 @@ public sealed class Doom3LightRecord : Component
 	protected override void OnPreRender()
 	{
 		if ( record is null || WorldTransform == written )
+			return;
+		Rewrite();
+	}
+
+	/// <summary>Writes the record again now, after its planes or images changed (a light's radius or material, see <see cref="Doom3Light"/>).</summary>
+	internal void Rewrite()
+	{
+		if ( record is null )
 			return;
 		written = WorldTransform;
 		record.Update<float>( WorldData );

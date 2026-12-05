@@ -12,8 +12,11 @@ namespace IdTech4;
 /// one's <c>locked</c> key (default 1), as the door's <c>lock</c> event does. It stays.</item>
 /// <item><c>idTarget_SetKeyVal</c> (0x1009c2c0): for every target, each of its own keys that starts with <c>keyval</c>
 /// holds "key;value" (split at the first ';', which must not be first), and the target gets that key; for a key that
-/// starts with <c>gui_</c> its GUIs' state gets it too. What the game then reads again from the changed keys
-/// (UpdateChangeableSpawnArgs: colour, shader parms...) waits for those to be done.</item>
+/// starts with <c>gui_</c> its GUIs' state gets it too. Then the game reads some keys again (UpdateChangeableSpawnArgs):
+/// a light its colour and parms (see <see cref="Doom3Light.KeysChanged"/>); idEntity's own (0x1001d510) reads only
+/// <c>cameraTarget</c> and GUI keys, not colour or parms.</item>
+/// <item><c>idTarget_SetShaderParm</c>, <c>_SetShaderTime</c>, <c>_FadeEntity</c>, <c>_LightFadeIn</c>,
+/// <c>_LightFadeOut</c>: see each one's method.</item>
 /// <item><c>idTarget_CallObjectFunction</c> (0x10099d90): every target with a script object runs that object's
 /// function named by the <c>call</c> key on itself, at once (idThread::Start). Targets without an object are skipped.</item>
 /// <item>The player's (<c>idTarget_EnableLevelWeapons</c>, <c>_RemoveWeapons</c>, <c>_Tip</c>, <c>_GiveEmail</c>,
@@ -68,6 +71,100 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 			case "idTarget_CallObjectFunction":
 				CallObjectFunction( entity, scripts );
 				break;
+			case "idTarget_SetShaderParm":
+				SetShaderParm( entity );
+				break;
+			case "idTarget_SetShaderTime":
+			{
+				// 0x10097a70: parm 4 of every target becomes minus the game time in seconds, and a light's own parm 4 too.
+				float offset = -(scripts?.EventTime ?? 0) * 0.001f;
+				foreach ( var target in entity.TargetEntities().ToArray() )
+				{
+					Doom3ShaderParms.For( target )?.SetParm( 4, offset );
+					Doom3Light.Of( target )?.SetParm( 4, offset );
+				}
+				break;
+			}
+			case "idTarget_FadeEntity":
+				FadeEntity( entity, scripts );
+				break;
+			case "idTarget_LightFadeIn" or "idTarget_LightFadeOut":
+			{
+				// 0x10097db0 / 0x10097f40: every light it targets fades in or out over its "fadetime" (0); others are warned of.
+				float seconds = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "fadetime" ) ?? "0", false );
+				foreach ( var target in entity.TargetEntities().ToArray() )
+				{
+					if ( Doom3Light.Of( target ) is not { } light )
+					{
+						Log.Warning( $"'{entity.EntityName}' targets non-light '{target.EntityName}'" );
+						continue;
+					}
+					if ( ClassName == "idTarget_LightFadeIn" )
+						light.FadeIn( seconds );
+					else
+						light.FadeOut( seconds );
+				}
+				break;
+			}
+		}
+	}
+
+	/// <summary>
+	/// idTarget_SetShaderParm (0x10097810): with a <c>_color</c> key, every target gets that colour (the class's SetColor,
+	/// so a light's base colour); then for each of its <c>shaderParm0</c> to <c>11</c> keys, every target gets that parm (the
+	/// entity's, which for a light is its model's). With <c>toggle</c>, a parm that was 0 or 1 is flipped in its own key for
+	/// the next time.
+	/// </summary>
+	static void SetShaderParm( Doom3Entity entity )
+	{
+		var targets = entity.TargetEntities().ToArray();
+		if ( Doom3EntityEvents.Value( entity, "_color" ) is { } text )
+		{
+			var color = Doom3EntityEvents.Vector( text );
+			foreach ( var target in targets )
+			{
+				if ( Doom3Light.Of( target ) is { } light )
+					light.SetColor( color );
+				else
+					Doom3ShaderParms.For( target )?.SetColor( color );
+			}
+		}
+		bool toggle = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "toggle" ), true ) != 0;
+		for ( int i = 0; i < Formats.Expression.ParmCount; i++ )
+		{
+			if ( Doom3EntityEvents.Value( entity, $"shaderParm{i}" ) is not { } value )
+				continue;
+			float parm = Doom3EntityEvents.LeadingNumber( value, false );
+			foreach ( var target in targets )
+				Doom3ShaderParms.For( target )?.SetParm( i, parm );
+			if ( toggle && parm is 0 or 1 )
+				entity.Keys[$"shaderParm{i}"] = ((int)parm ^ 1).ToString( "F6", System.Globalization.CultureInfo.InvariantCulture );
+		}
+	}
+
+	/// <summary>
+	/// idTarget_FadeEntity (0x10097b10, Think 0x10097c00): with targets, it fades every one of them from the colour and
+	/// alpha its first target has now to its own (its <c>_color</c> and <c>shaderParm3</c>) over its <c>fadetime</c>
+	/// (0), starting at the game time now. A light fades its base colour, as its SetColor does.
+	/// </summary>
+	static void FadeEntity( Doom3Entity entity, Doom3ScriptSystem scripts )
+	{
+		var targets = entity.TargetEntities().ToArray();
+		if ( targets.Length == 0 )
+			return;
+		var first = targets[0];
+		var from = Doom3Light.Of( first ) is { } firstLight ? firstLight.Color : Doom3ShaderParms.For( first )?.Color ?? Vector4.One;
+		var own = Doom3ShaderParms.SpawnParms( entity );
+		var to = entity.Components.Get<Doom3ShaderParms>()?.Color ?? new Vector4( own[0], own[1], own[2], own[3] );
+		int start = scripts?.EventTime ?? 0;
+		float seconds = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "fadetime" ) ?? "0", false );
+		int end = start + (int)MathF.Round( seconds * 1000 );
+		foreach ( var target in targets )
+		{
+			if ( Doom3Light.Of( target ) is { } light )
+				light.Fade( from, to, start, end );
+			else
+				Doom3ShaderParms.For( target )?.Fade( from, to, start, end );
 		}
 	}
 
@@ -94,6 +191,9 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 					if ( gui.IsValid() && gui.Slot is >= 1 and <= 3 )
 						gui.SetState( key, value );
 			}
+			// 0x1009c541: then the target's UpdateChangeableSpawnArgs, which for a light reads its colour and parms again.
+			if ( pairs.Length > 0 )
+				Doom3Light.Of( target )?.KeysChanged();
 		}
 	}
 

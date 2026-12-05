@@ -88,8 +88,14 @@ public sealed class MaterialStage
 	/// <summary>Whether anything of it reads the parms of what it's drawn on.</summary>
 	public bool HasParms => Expressions.Any( x => x.HasParms );
 
-	/// <summary>The same, with the parms of what it's drawn on bound in.</summary>
-	public MaterialStage Bind( IReadOnlyList<float> parms )
+	/// <summary>Whether anything of it reads a global parm (<c>global0</c> to <c>global7</c>).</summary>
+	public bool HasGlobals => Expressions.Any( x => x.HasGlobals );
+
+	/// <summary>
+	/// The same, with the parms of what it's drawn on bound in, and <paramref name="timeOffset"/> added to the time it
+	/// reads (see <see cref="Expression.Bind"/>).
+	/// </summary>
+	public MaterialStage Bind( IReadOnlyList<float> parms, float timeOffset = 0 )
 	{
 		var stage = new MaterialStage
 		{
@@ -99,12 +105,12 @@ public sealed class MaterialStage
 		};
 		foreach ( var (index, map) in FragmentMaps )
 			stage.FragmentMaps[index] = map;
-		stage.Color = Color.Select( x => x.Bind( parms ) ).ToArray();
-		stage.AlphaTest = AlphaTest?.Bind( parms );
-		stage.Condition = Condition.Bind( parms );
-		stage.Matrix = new TextureMatrix( Matrix.M00.Bind( parms ), Matrix.M01.Bind( parms ), Matrix.M02.Bind( parms ),
-			Matrix.M10.Bind( parms ), Matrix.M11.Bind( parms ), Matrix.M12.Bind( parms ) );
-		stage.VertexParms = VertexParms.ToDictionary( x => x.Key, x => x.Value.Select( y => y.Bind( parms ) ).ToArray() );
+		stage.Color = Color.Select( x => x.Bind( parms, timeOffset ) ).ToArray();
+		stage.AlphaTest = AlphaTest?.Bind( parms, timeOffset );
+		stage.Condition = Condition.Bind( parms, timeOffset );
+		stage.Matrix = new TextureMatrix( Matrix.M00.Bind( parms, timeOffset ), Matrix.M01.Bind( parms, timeOffset ), Matrix.M02.Bind( parms, timeOffset ),
+			Matrix.M10.Bind( parms, timeOffset ), Matrix.M11.Bind( parms, timeOffset ), Matrix.M12.Bind( parms, timeOffset ) );
+		stage.VertexParms = VertexParms.ToDictionary( x => x.Key, x => x.Value.Select( y => y.Bind( parms, timeOffset ) ).ToArray() );
 		return stage;
 	}
 }
@@ -197,10 +203,14 @@ public sealed class MaterialDecl
 	/// <summary>Whether anything of it reads the parms of what it's drawn on.</summary>
 	public bool HasParms => Stages.Any( x => x.HasParms ) || DeformValues.Any( x => x.HasParms );
 
+	/// <summary>Whether anything of it reads a global parm, which <c>sys.setShaderParm</c> changes while the map runs.</summary>
+	public bool HasGlobals => Stages.Any( x => x.HasGlobals );
+
 	/// <summary>
-	/// The same, with the parms of what it's drawn on bound in, under another name (it's a material of its own).
+	/// The same, with the parms of what it's drawn on bound in, under another name (it's a material of its own), and
+	/// <paramref name="timeOffset"/> added to the time it reads.
 	/// </summary>
-	public MaterialDecl Bind( string name, IReadOnlyList<float> parms )
+	public MaterialDecl Bind( string name, IReadOnlyList<float> parms, float timeOffset = 0 )
 	{
 		var material = new MaterialDecl( name )
 		{
@@ -210,8 +220,8 @@ public sealed class MaterialDecl
 			HasUnsmoothedTangents = HasUnsmoothedTangents, CastsShadows = CastsShadows, Repeat = Repeat, Deform = Deform,
 			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage,
 		};
-		material.Stages = Stages.Select( x => x.Bind( parms ) ).ToList();
-		material.DeformValues = DeformValues.Select( x => x.Bind( parms ) ).ToArray();
+		material.Stages = Stages.Select( x => x.Bind( parms, timeOffset ) ).ToList();
+		material.DeformValues = DeformValues.Select( x => x.Bind( parms, timeOffset ) ).ToArray();
 		return material;
 	}
 

@@ -555,7 +555,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 			case "idTarget" or "idTarget_Remove" or "idTarget_Show" or "idTarget_LockDoor" or "idTarget_SetKeyVal" or "idTarget_CallObjectFunction"
 				or "idTarget_EnableLevelWeapons" or "idTarget_RemoveWeapons" or "idTarget_Tip" or "idTarget_GiveEmail" or "idTarget_GiveSecurity"
-				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idObjective" or "idObjectiveComplete":
+				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idObjective" or "idObjectiveComplete"
+				or "idTarget_SetShaderParm" or "idTarget_SetShaderTime" or "idTarget_FadeEntity" or "idTarget_LightFadeIn" or "idTarget_LightFadeOut":
 				go ??= Place( entity, false );
 				behavior = go.AddComponent<Doom3Target>();
 				((Doom3Target)behavior).ClassName = spawnClass;
@@ -1205,7 +1206,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			light = point;
 		}
 
-		var color = entity.Vector( "_color" ) ?? Vector3.One;
+		// Its colour as Doom3Light works it out in play (the light stage's colour with the light's parms), so that the
+		// editor's view and play agree (a flicker shows as it is at time 0 until play works it out each frame).
+		var spawnParms = Doom3Light.SpawnParms( entity.Get );
+		var lightStage = Doom3Light.LightStage( Decls.FindDeclaredMaterial( material?.Name ?? "" ) );
+		var color = Doom3Light.StageColor( lightStage, 0, spawnParms );
 		light.LightColor = new Color( Linear( color.x ), Linear( color.y ), Linear( color.z ) );
 		// Ambient lights cast none in the game, as fog and blend lights don't.
 		light.Shadows = kind == LightKind.Normal && !entity.Bool( "noshadows" );
@@ -1231,20 +1236,38 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			contribution &= ~Light.LightContribution.Diffuse;
 		light.Contribution = contribution;
 		light.Enabled = !entity.Bool( "start_off" );
+
+		// What scripts, targets and its material's expressions do to it (colour, on and off, fades, parms).
+		var state = go.AddComponent<Doom3Light>();
+		state.Shader = material?.Name ?? "";
+		state.IsProjected = isProjected;
+		state.Center = center;
+		// idLight::Spawn (gamex86.dll 0x1004f881, 0x1004f95c): its "broken" key, else for one with health its model's name
+		// with "_broken" before the extension.
+		if ( entity.Get( "broken" ) is { Length: > 0 } broken )
+			state.BrokenModel = broken;
+		else if ( entity.Float( "health" ) != 0 && entity.Get( "model" ) is { } model && model.LastIndexOf( '.' ) is > 0 and var dot )
+			state.BrokenModel = $"{model[..dot]}_broken{model[dot..]}";
 		return go;
 	}
 
 	/// <summary>A light's color as the engine takes it, which the game doubles by default (<c>r_lightScale 2</c>).</summary>
-	static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );
+	internal static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );
 
 	/// <summary>A light's projected and falloff images, kept for as long as the map is.</summary>
-	(Texture Image, Texture Falloff) RecordImages( MaterialDecl material, bool isProjected )
+	(Texture Image, Texture Falloff) RecordImages( MaterialDecl material, bool isProjected ) => RecordImages( mount, material, isProjected, kept );
+
+	/// <summary>
+	/// A light's projected and falloff images, added to <paramref name="kept"/> if that's given: when the map is built, and
+	/// when a light's material changes at run time (<see cref="Doom3Light"/>).
+	/// </summary>
+	internal static (Texture Image, Texture Falloff) RecordImages( IdTech4Mount mount, MaterialDecl material, bool isProjected, List<Resource> kept )
 	{
-		var image = LightImage( material?.Stages.FirstOrDefault( x => x.Image is not null )?.Image );
+		var image = LightImage( mount, material?.Stages.FirstOrDefault( x => x.Image is not null )?.Image, kept );
 		// What has none falls off as the default light of its kind does.
 		var falloffProgram = material?.FalloffImage
-			?? Decls.FindMaterial( isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" )?.FalloffImage;
-		return (image, LightImage( falloffProgram ));
+			?? mount.Decls.FindMaterial( isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" )?.FalloffImage;
+		return (image, LightImage( mount, falloffProgram, kept ));
 	}
 
 	/// <summary>
@@ -1262,13 +1285,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>The texture of a light's image, kept for as long as the map is, or null to light as if it were white.</summary>
-	Texture LightImage( ImageProgram program )
+	static Texture LightImage( IdTech4Mount mount, ImageProgram program, List<Resource> kept )
 	{
 		if ( program is null )
 			return null;
-		var texture = program.IsBuiltIn ? BuiltInLightImage( program.Name ) : mount.FindTexture( program );
+		var texture = program.IsBuiltIn ? BuiltInLightImage( mount, program.Name ) : mount.FindTexture( program );
 		if ( texture is not null )
-			kept.Add( texture );
+			kept?.Add( texture );
 		return texture;
 	}
 
@@ -1276,7 +1299,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// The few images that the game makes for lights, or null for those that are white enough. <c>_noFalloff</c> is
 	/// 64 by 16 and white but for its edges (from <c>Doom3.exe</c>).
 	/// </summary>
-	Texture BuiltInLightImage( string name )
+	static Texture BuiltInLightImage( IdTech4Mount mount, string name )
 	{
 		if ( name.Equals( "_noFalloff", StringComparison.OrdinalIgnoreCase ) )
 		{

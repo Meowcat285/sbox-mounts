@@ -639,6 +639,11 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 					if ( words.Count > 3 && Doom3ScriptSystem.Get( Scene )?.Find( words[1], GameObject ) is { } target )
 						target.Keys[words[2]] = words[3];
 					break;
+				// setshaderparm index value (0x10024e27): the GUI's entity's parm, atoi and atof.
+				case "setshaderparm":
+					if ( words.Count > 2 && Entity is { } owner )
+						Doom3ShaderParms.For( owner )?.SetParm( (int)Doom3EntityEvents.LeadingNumber( words[1], true ), Doom3EntityEvents.LeadingNumber( words[2], false ) );
+					break;
 				case "print":
 					Log.Info( $"Doom 3 gui {Key}: {string.Join( ' ', words.Skip( 1 ) )}" );
 					break;

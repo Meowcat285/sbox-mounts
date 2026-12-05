@@ -1,0 +1,854 @@
+using IdTech4.Formats;
+using IdTech4.Scripting;
+
+namespace IdTech4;
+
+/// <summary>
+/// What the game's idLight does at run time, on a map light's object (beside its engine <see cref="Light"/>): its levels
+/// and being on or off, its colour and its twelve shader parms (the renderLight's), fades, its radius and material, and
+/// what being activated, hidden, shown or broken does. Facts from base gamex86.dll (idLight's event table 0x101e2ce8,
+/// vtable 0x101b5c6c); the address of each is with it.
+/// <para>
+/// What it lights with is its material's first stage that has an image (as the map took for its record): the stage's
+/// colour expressions, worked out with the light's parms and the game time, give the engine light's colour (the game's
+/// light colour is that stage colour, times <c>r_lightScale</c> 2). Most light materials are <c>colored</c>, so it's parms 0
+/// to 2, which are the light's colour times its level; those whose expressions read the time (flicker tables) are worked
+/// out every frame.
+/// </para>
+/// <para>
+/// A light with a model is one entity in the game, so the model's parms 0 to 3 follow the light's colour (SetLightLevel,
+/// 0x1004dec0): they're the model entity's <see cref="Doom3ShaderParms"/>.
+/// </para>
+/// <para>
+/// The state is changed on the host and sent to clients by entity number through <see cref="Doom3EntitySync"/>; a fade goes
+/// as a fade (from, to, start and end in game time).
+/// </para>
+/// </summary>
+[Title( "Doom 3 Light" ), Category( "Doom 3" ), Icon( "light" )]
+public sealed class Doom3Light : Component, IDoom3Animated
+{
+	const int Count = Expression.ParmCount;
+
+	/// <summary>The light's material as the map was built with it.</summary>
+	[Property] public string Shader { get; set; }
+
+	/// <summary>A projected light (one with <c>light_target</c>), whose radius isn't used.</summary>
+	[Property] public bool IsProjected { get; set; }
+
+	/// <summary>Where the engine light is from the entity's origin (a point light's center).</summary>
+	[Property] public Vector3 Center { get; set; }
+
+	/// <summary>The model its model becomes when it breaks, if any.</summary>
+	[Property] public string BrokenModel { get; set; }
+
+	bool initialized;
+	int levels, currentLevel, count, triggerCount;
+	bool breakOnTrigger, broken;
+	Vector3 baseColor;
+	float[] parms;
+	Vector4 fadeFrom, fadeTo;
+	int fadeStart, fadeEnd;
+	bool fading;
+
+	/// <summary>A material set by a script (setShader) or by breaking, if any.</summary>
+	string shaderOverride;
+
+	/// <summary>A radius set by a script (setRadius), if any.</summary>
+	Vector3? radiusOverride;
+
+	/// <summary>Whether the host changed it since the map spawned, so that clients that join are sent it.</summary>
+	internal bool Changed { get; private set; }
+
+	MaterialDecl material;
+	MaterialStage stage;
+	bool readsTime;
+
+	Doom3Entity Entity => Components.GetInAncestorsOrSelf<Doom3Entity>();
+
+	/// <summary>The light an entity is, if it's one: on its own object, or on one under it that's no entity of its own.</summary>
+	public static Doom3Light Of( Doom3Entity entity )
+	{
+		// Only lights are lights (a light with a model is one entity whose spawn class is idLight too); the rest are
+		// answered without looking under them, as every entity event asks.
+		if ( !entity.IsValid() || entity.SpawnClass != "idLight" )
+			return null;
+		if ( entity.Light.IsValid() )
+			return entity.Light;
+		if ( entity.Components.Get<Doom3Light>( FindMode.EverythingInSelf ) is { } own )
+			return entity.Light = own;
+		// A light with a model is under the model's object, as a child of its own.
+		foreach ( var child in entity.GameObject.Children )
+			if ( child.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) is null && child.Components.Get<Doom3Light>( FindMode.EverythingInSelf ) is { } light )
+				return entity.Light = light;
+		return null;
+	}
+
+	static Doom3ScriptSystem System( Scene scene ) => Doom3ScriptSystem.Get( scene );
+
+	/// <summary>The game time what happens now starts at (see <see cref="Doom3ScriptSystem.EventTime"/>).</summary>
+	int Now => System( Scene )?.EventTime ?? 0;
+
+	/// <summary>
+	/// The game time of the last frame run, which what's read now is as of: the game's Think stores a fade's mix each frame,
+	/// so an event between frames (a trigger, a GUI) reads the last frame's (checked against a dhewm3 entity trace of
+	/// Mars City 1's bioscan_fadein starting as bioscan_fadeout ended).
+	/// </summary>
+	int Seen => System( Scene )?.GameTime ?? 0;
+
+	/// <summary>
+	/// What it spawns with (idLight::Spawn 0x1004f75d, ParseSpawnArgsToRenderLight 0x1004dbe0): parms 0 to 2 from
+	/// <c>_color</c> (default "1 1 1"), 3 from <c>shaderParm3</c> (1), 4 from <c>shaderParm4</c> or else minus the game time
+	/// in seconds at spawn, 5 to 7 from theirs (0); its base colour is parms 0 to 2; <c>levels</c> (1) is how many steps activating
+	/// it dims it by, and it starts at the top one; <c>count</c> (1) how many activations it takes; <c>break</c> (0) breaks it
+	/// on the next; <c>start_off</c> turns it off (0x1004f854).
+	/// </summary>
+	void Initialize()
+	{
+		if ( initialized )
+			return;
+		initialized = true;
+		var entity = Entity;
+		string Key( string key ) => entity is null ? null : Doom3EntityEvents.Value( entity, key );
+		int Whole( string key, int fallback ) => Key( key ) is { } text ? (int)Doom3EntityEvents.LeadingNumber( text, true ) : fallback;
+
+		parms = SpawnParms( Key );
+		baseColor = new Vector3( parms[0], parms[1], parms[2] );
+		levels = Whole( "levels", 1 );
+		if ( levels <= 0 )
+			Log.Warning( $"Invalid light level set on entity #{entity?.Number}({entity?.EntityName})" );
+		currentLevel = levels;
+		count = Whole( "count", 1 );
+		breakOnTrigger = Whole( "break", 0 ) != 0;
+		LoadMaterial();
+		if ( Whole( "start_off", 0 ) != 0 )
+		{
+			currentLevel = 0;
+			SetLightLevel( publish: false );
+		}
+	}
+
+	/// <summary>
+	/// A light's parms as it spawns, from its keys (ParseSpawnArgsToRenderLight, 0x1004dbe0): 0 to 2 <c>_color</c> (default
+	/// "1 1 1"), 3 <c>shaderParm3</c> (1), 4 to 7 theirs (0; a map's lights spawn at game time 0, so parm 4's default of
+	/// minus the spawn time is 0: dhewm3 entity trace of Mars City 1, every light without the key had 0 at tic 0).
+	/// </summary>
+	internal static float[] SpawnParms( Func<string, string> key )
+	{
+		var result = new float[Count];
+		var color = key( "_color" ) is { } text ? Doom3EntityEvents.Vector( text ) : Vector3.One;
+		(result[0], result[1], result[2]) = (color.x, color.y, color.z);
+		result[3] = key( "shaderParm3" ) is { } three ? Doom3EntityEvents.LeadingNumber( three, false ) : 1;
+		for ( int i = 4; i <= 7; i++ )
+			result[i] = key( $"shaderParm{i}" ) is { } value ? Doom3EntityEvents.LeadingNumber( value, false ) : 0;
+		return result;
+	}
+
+	void LoadMaterial()
+	{
+		var mount = Entity?.Game;
+		material = mount?.Decls.FindDeclaredMaterial( shaderOverride ?? Shader ?? "" );
+		stage = LightStage( material );
+		readsTime = ReadsTime( stage );
+		readsGlobals = stage is not null && (stage.Color.Take( 3 ).Any( x => x.HasGlobals ) || stage.Condition.HasGlobals);
+		if ( started )
+			System( Scene )?.WatchGlobals( this, readsGlobals );
+	}
+
+	/// <summary>Whether its stage reads a global parm, so it's worked out again whenever one changes.</summary>
+	bool readsGlobals;
+
+	/// <summary>A global parm changed (sys.setShaderParm): its colour is worked out again.</summary>
+	internal void GlobalsChanged() => Show();
+
+	/// <summary>Whether a light's stage colour or condition reads the time (flicker tables), so it's worked out every frame.</summary>
+	static bool ReadsTime( MaterialStage stage ) => stage is not null && (stage.Color.Take( 3 ).Any( x => x.HasTime ) || stage.Condition.HasTime);
+
+	/// <summary>
+	/// Where its colour comes from: "no stage" (parms 0 to 2), "colored" (its stage's colour is parms 0 to 2), "condition
+	/// off", "time" (it reads the time), "global" (a global parm), "constant" (no parm), or "scaled" (the parms otherwise).
+	/// For <c>doom3_lights</c>.
+	/// </summary>
+	internal string ColorSource
+	{
+		get
+		{
+			Initialize();
+			if ( stage is null )
+				return "no stage";
+			if ( stage.Condition.Evaluate( 0, parms ) == 0 && !stage.Condition.HasTime && !stage.Condition.HasGlobals )
+				return "condition off";
+			if ( ReadsTime( stage ) )
+				return "time";
+			if ( readsGlobals )
+				return "global";
+			if ( Enumerable.Range( 0, 3 ).All( i => stage.Color[i] is Expression.Parm parm && parm.Index == i ) )
+				return "colored";
+			return stage.Color.Take( 3 ).Any( x => x.HasParms ) ? "scaled" : "constant";
+		}
+	}
+
+	/// <summary>
+	/// Lists the scene's map lights by where their colour comes from (see <see cref="ColorSource"/>), with how many differ
+	/// from <c>_color</c> as it was used before package 2 (Linear of it), leaving out those that are off.
+	/// </summary>
+	[ConCmd( "doom3_lights", Help = "Count the Doom 3 map lights by where their colour comes from" )]
+	static void PrintLights()
+	{
+		if ( Sandbox.Game.ActiveScene is not { } scene )
+			return;
+		var groups = new Dictionary<string, (int All, int Differ)>();
+		foreach ( var light in scene.Components.GetAll<Doom3Light>( FindMode.EverythingInDescendants ) )
+		{
+			var source = light.ColorSource;
+			groups.TryGetValue( source, out var group );
+			group.All++;
+			if ( light.Entity is { } entity && light.Level > 0 && light.Components.Get<Light>( FindMode.EverythingInSelf ) is { } engine )
+			{
+				var color = Doom3EntityEvents.Value( entity, "_color" ) is { } text ? Doom3EntityEvents.Vector( text ) : Vector3.One;
+				var old = new Vector3( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+				var now = engine.LightColor;
+				if ( MathF.Abs( now.r - old.x ) > 0.01f || MathF.Abs( now.g - old.y ) > 0.01f || MathF.Abs( now.b - old.z ) > 0.01f )
+					group.Differ++;
+			}
+			groups[source] = group;
+		}
+		foreach ( var (source, group) in groups.OrderBy( x => x.Key ) )
+			Log.Info( $"{source,-14} {group.All,6} lights, {group.Differ} lit ones differ from _color" );
+	}
+
+	// ---- What it is now
+
+	/// <summary>Its level now: 0 is off, its <c>levels</c> key is fully on.</summary>
+	public int Level
+	{
+		get
+		{
+			Initialize();
+			return currentLevel;
+		}
+	}
+
+	/// <summary>Its twelve shader parms now (the renderLight's), a fade played to the game time now.</summary>
+	public float[] Parms => ParmsAt( Seen );
+
+	/// <summary>The material it lights with now.</summary>
+	public string CurrentShader => shaderOverride ?? Shader;
+
+	/// <summary>Whether it's fading now (fadeInLight, fadeOutLight, or a target's fade).</summary>
+	internal bool IsFading => fading;
+
+	/// <summary>
+	/// Its parms at a game time, a fade played to then: the game's Think (0x1004e9d0) sets its colour to the mix each frame
+	/// from the one it starts in (SetColor with alpha, 0x1004e030: base colour and parm 3, then SetLightLevel). A target's
+	/// fade puts its start colour on every target in that frame already (dhewm3 trace: Mars City 1's bioscan_fadeout); a
+	/// light's own fade starts from its own colour, so nothing shows until the next.
+	/// </summary>
+	public float[] ParmsAt( int time )
+	{
+		Initialize();
+		Settle( time );
+		var result = parms.ToArray();
+		if ( fading && time >= fadeStart )
+		{
+			var color = Doom3ShaderParms.Mix( fadeFrom, fadeTo, fadeStart, fadeEnd, time );
+			float level = Intensity;
+			(result[0], result[1], result[2], result[3]) = (color.x * level, color.y * level, color.z * level, color.w);
+		}
+		return result;
+	}
+
+	/// <summary>Its model's colour and alpha while it fades, which follow the light's; null when it isn't fading then.</summary>
+	internal Vector4? ModelColorAt( int time )
+	{
+		if ( !fading || time < fadeStart )
+			return null;
+		var p = ParmsAt( time );
+		return new Vector4( p[0], p[1], p[2], p[3] );
+	}
+
+	/// <summary>A fade that's over leaves its colour at its end and stops (0x1004ea32).</summary>
+	void Settle( int time )
+	{
+		if ( !fading || time < fadeEnd )
+			return;
+		fading = false;
+		baseColor = new Vector3( fadeTo.x, fadeTo.y, fadeTo.z );
+		parms[3] = fadeTo.w;
+		SetLightLevel( publish: Doom3EntitySync.IsAuthority, alpha: fadeTo.w );
+	}
+
+	/// <summary>
+	/// Before it's changed: what a fade has made of its colour so far is kept as its own (the game's Think stores the mix
+	/// each frame), so that what changes it, a new fade among them, starts from there.
+	/// </summary>
+	void Bake( int time )
+	{
+		Settle( time );
+		if ( !fading || time < fadeStart )
+			return;
+		var color = Doom3ShaderParms.Mix( fadeFrom, fadeTo, fadeStart, fadeEnd, time );
+		baseColor = new Vector3( color.x, color.y, color.z );
+		parms[3] = color.w;
+		var lit = baseColor * Intensity;
+		(parms[0], parms[1], parms[2]) = (lit.x, lit.y, lit.z);
+	}
+
+	float Intensity => levels == 0 ? 0 : currentLevel / (float)levels;
+
+	/// <summary>
+	/// SetLightLevel (0x1004dec0): parms 0 to 2 of both the light and its model are its base colour times its level over
+	/// its levels.
+	/// </summary>
+	void SetLightLevel( bool publish = true, float? alpha = null )
+	{
+		var color = baseColor * Intensity;
+		(parms[0], parms[1], parms[2]) = (color.x, color.y, color.z);
+		ModelParms( true )?.SetFromLight( color, alpha, publish );
+		if ( publish )
+			Publish();
+		else
+			Show();
+	}
+
+	/// <summary>The parms of its model, if it has one (an entity of its own with renderers).</summary>
+	Doom3ShaderParms ModelParms( bool make )
+	{
+		var entity = Entity;
+		if ( entity is null || entity.GameObject == GameObject && !Doom3ShaderParms.Renderers( GameObject, GameObject ).Any() )
+			return null;
+		var model = make ? Doom3ShaderParms.For( entity ) : entity.Components.Get<Doom3ShaderParms>();
+		if ( model is not null )
+			model.Light = this;
+		return model;
+	}
+
+	/// <summary>On the host: shows the change here and sends it to clients.</summary>
+	void Publish()
+	{
+		Show();
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
+		Changed = true;
+		Doom3EntitySync.Get( Scene )?.LightChanged( this );
+	}
+
+	// ---- What changes it, on the host
+
+	/// <summary>On (0x1004e2d0): its top level, and parm 4 becomes minus the game time in seconds.</summary>
+	public void On()
+	{
+		Initialize();
+		Bake( Seen );
+		currentLevel = levels;
+		parms[4] = -Now * 0.001f;
+		SetLightLevel();
+	}
+
+	/// <summary>Off (0x1004e340): level 0.</summary>
+	public void Off()
+	{
+		Initialize();
+		Bake( Seen );
+		currentLevel = 0;
+		SetLightLevel();
+	}
+
+	/// <summary>
+	/// Fade (0x1004e390): from its colour and alpha now (GetColor, parms 0 to 3) to another, starting at the game time now
+	/// and lasting the seconds given, rounded to whole milliseconds.
+	/// </summary>
+	public void Fade( Vector4 to, float seconds )
+	{
+		Initialize();
+		int now = Now;
+		var p = ParmsAt( Seen );
+		Fade( new Vector4( p[0], p[1], p[2], p[3] ), to, now, now + (int)MathF.Round( seconds * 1000 ) );
+	}
+
+	/// <summary>A fade with its start given, as a target's fade gives it (see <see cref="Doom3ShaderParms.Fade"/>).</summary>
+	internal void Fade( Vector4 from, Vector4 to, int start, int end )
+	{
+		Initialize();
+		Bake( Seen );
+		(fadeFrom, fadeTo, fadeStart, fadeEnd, fading) = (from, to, start, end, true);
+		Publish();
+		// Its model follows the fade on every machine (see Doom3ShaderParms.ParmsAt).
+		ModelParms( true )?.Apply();
+	}
+
+	/// <summary>fadeInLight (0x1004e420): its top level, then a fade to its <c>_color</c> key (default "1 1 1") with alpha 1.</summary>
+	public void FadeIn( float seconds )
+	{
+		Initialize();
+		currentLevel = levels;
+		var color = Entity is { } entity && Doom3EntityEvents.Value( entity, "_color" ) is { } text ? Doom3EntityEvents.Vector( text ) : Vector3.One;
+		Fade( new Vector4( color, 1 ), seconds );
+	}
+
+	/// <summary>fadeOutLight (0x1004eec0): a fade to black with alpha 1 (colorBlack, 0x101e903c). Its level stays.</summary>
+	public void FadeOut( float seconds ) => Fade( new Vector4( 0, 0, 0, 1 ), seconds );
+
+	/// <summary>SetColor (vtable 0x34, 0x1004e000): its base colour, then SetLightLevel.</summary>
+	public void SetColor( Vector3 color )
+	{
+		Initialize();
+		Bake( Seen );
+		baseColor = color;
+		SetLightLevel();
+	}
+
+	/// <summary>SetColor with alpha (vtable 0x2c, 0x1004e030): its base colour, parm 3 of the light and its model, then SetLightLevel.</summary>
+	public void SetColor( Vector4 color )
+	{
+		Initialize();
+		Bake( Seen );
+		baseColor = new Vector3( color.x, color.y, color.z );
+		parms[3] = color.w;
+		SetLightLevel( alpha: color.w );
+	}
+
+	/// <summary>GetColor with alpha (vtable 0x38, 0x1004dfd0): parms 0 to 3.</summary>
+	public Vector4 Color
+	{
+		get
+		{
+			var p = ParmsAt( Seen );
+			return new Vector4( p[0], p[1], p[2], p[3] );
+		}
+	}
+
+	/// <summary>setLightParm (0x1004e0d0): one of the light's parms (not its model's).</summary>
+	public void SetParm( int index, float value )
+	{
+		Initialize();
+		if ( index is < 0 or >= Count )
+		{
+			Log.Warning( $"shader parm index ({index}) out of range" );
+			return;
+		}
+		Bake( Seen );
+		parms[index] = value;
+		Publish();
+	}
+
+	/// <summary>setLightParms (0x1004e140): parms 0 to 3 of the light and of its model. Its base colour stays.</summary>
+	public void SetParms( Vector4 values )
+	{
+		Initialize();
+		Bake( Seen );
+		(parms[0], parms[1], parms[2], parms[3]) = (values.x, values.y, values.z, values.w);
+		ModelParms( true )?.SetColor( values );
+		Publish();
+	}
+
+	/// <summary>getLightParm (0x1004d210).</summary>
+	public float Parm( int index ) => index is >= 0 and < Count ? ParmsAt( Seen )[index] : 0;
+
+	/// <summary>setRadius / setRadiusXYZ (0x1004e270 / 0x1004e210): its box's half sizes.</summary>
+	public void SetRadius( Vector3 radius )
+	{
+		Initialize();
+		radiusOverride = radius;
+		Publish();
+		ApplyRecord();
+	}
+
+	/// <summary>setShader (0x1004e070): another material to light with.</summary>
+	public void SetShader( string name )
+	{
+		Initialize();
+		shaderOverride = name;
+		LoadMaterial();
+		Publish();
+		ApplyRecord();
+	}
+
+	/// <summary>
+	/// Being activated (0x1004eda0): it counts up to its <c>count</c>; then, if it breaks on trigger it breaks (once), else
+	/// an off light comes on, and one that's on goes down a level, off at 0.
+	/// </summary>
+	public void Activate( GameObject activator )
+	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
+		Initialize();
+		if ( ++triggerCount < count )
+			return;
+		triggerCount = 0;
+		if ( breakOnTrigger )
+		{
+			breakOnTrigger = false;
+			Break( activator );
+			return;
+		}
+		if ( currentLevel == 0 )
+			On();
+		else if ( --currentLevel == 0 )
+			Off();
+		else
+			SetLightLevel();
+	}
+
+	/// <summary>
+	/// BecomeBroken (0x1004e490): its model becomes its broken one, if it has one; its targets are activated; parms 4 and 7
+	/// of its model and of the light become minus the game time in seconds and 1; and its material becomes its
+	/// <c>mtr_broken</c> key's, if that's set. Its damage (<c>def_damage</c>) and sound wait for those to be done.
+	/// </summary>
+	void Break( GameObject activator )
+	{
+		var entity = Entity;
+		broken = true;
+		ShowBroken();
+		entity?.ActivateTargets( activator );
+		float now = -Now * 0.001f;
+		if ( ModelParms( true ) is { } model )
+		{
+			model.SetParm( 4, now );
+			model.SetParm( 7, 1 );
+		}
+		parms[4] = now;
+		parms[7] = 1;
+		if ( entity is not null && Doom3EntityEvents.Value( entity, "mtr_broken" ) is { Length: > 0 } brokenShader )
+		{
+			shaderOverride = brokenShader;
+			LoadMaterial();
+			ApplyRecord();
+		}
+		Publish();
+	}
+
+	/// <summary>The broken model in place of its model, here (every machine does this from the light's state).</summary>
+	void ShowBroken()
+	{
+		if ( string.IsNullOrEmpty( BrokenModel ) || Entity is not { } entity || entity.Game is not { } mount )
+			return;
+		var path = GameFiles.Normalize( BrokenModel );
+		if ( !mount.Files.Has( path ) )
+			return;
+		var model = Model.Load( $"mount://{mount.Ident}/{path}.vmdl" );
+		if ( model is null || model.IsError )
+			return;
+		foreach ( var renderer in Doom3ShaderParms.Renderers( entity.GameObject, entity.GameObject ) )
+			if ( renderer is not SkinnedModelRenderer && renderer.GameObject == entity.GameObject )
+				renderer.Model = model;
+	}
+
+	/// <summary>
+	/// Its entity was hidden or shown (idLight's Hide 0x1004eca0: level 0; Show 0x1004ed30: On). On the host, or on any
+	/// machine when it <paramref name="starts"/> hidden (the <c>hide</c> key), which every machine does itself.
+	/// </summary>
+	internal void EntityHidden( bool hidden, bool starts )
+	{
+		if ( !started )
+		{
+			// Done when it starts (see started).
+			if ( starts )
+				startsHidden = hidden;
+			return;
+		}
+		if ( !Doom3EntitySync.IsAuthority && !starts )
+			return;
+		Initialize();
+		if ( hidden )
+		{
+			Bake( Seen );
+			currentLevel = 0;
+			SetLightLevel( publish: !starts );
+		}
+		else
+			On();
+	}
+
+	/// <summary>
+	/// UpdateChangeableSpawnArgs (0x1004d0c0), after a target_setkeyval changed its keys: ParseSpawnArgsToRenderLight reads
+	/// parms 0 to 2 from <c>_color</c> and 3 to 7 from <c>shaderParm3</c> to <c>7</c> again. Its base colour stays.
+	/// </summary>
+	internal void KeysChanged()
+	{
+		Initialize();
+		if ( Entity is not { } entity )
+			return;
+		var color = Doom3EntityEvents.Value( entity, "_color" ) is { } text ? Doom3EntityEvents.Vector( text ) : Vector3.One;
+		(parms[0], parms[1], parms[2]) = (color.x, color.y, color.z);
+		for ( int i = 3; i <= 7; i++ )
+			if ( Doom3EntityEvents.Value( entity, $"shaderParm{i}" ) is { } value )
+				parms[i] = Doom3EntityEvents.LeadingNumber( value, false );
+		Publish();
+	}
+
+	// ---- The engine light
+
+	/// <summary>
+	/// Whether it has started (its first update). The engine builds a map's scene in a scene of its own that never updates,
+	/// saves it and throws it away, enabling what's added there; nothing here may act before it starts, or the runtime
+	/// materials its model gets would be saved in the map's scene as overrides by a path nothing can load ("Couldn't find
+	/// file ...@live1.vmat" on every later load).
+	/// </summary>
+	bool started;
+
+	/// <summary>It was hidden by its <c>hide</c> key before it started.</summary>
+	bool startsHidden;
+
+	protected override void OnStart()
+	{
+		started = true;
+		Initialize();
+		System( Scene )?.WatchGlobals( this, readsGlobals );
+		if ( startsHidden )
+		{
+			currentLevel = 0;
+			SetLightLevel( publish: false );
+		}
+		Show();
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( Scene is not null )
+			System( Scene )?.WatchGlobals( this, false );
+	}
+
+	protected override void OnEnabled()
+	{
+		if ( !started )
+			return;
+		Initialize();
+		Show();
+	}
+
+	/// <summary>Puts what it is now in the engine light, and keeps it up to date while it fades or its material reads the time.</summary>
+	void Show()
+	{
+		if ( !this.IsValid() || Scene is null || !Active )
+			return;
+		Draw( System( Scene )?.GameTime ?? 0 );
+		if ( fading || readsTime )
+			System( Scene )?.Animate( this );
+	}
+
+	bool IDoom3Animated.Animate( int time )
+	{
+		if ( !this.IsValid() || !Active )
+			return false;
+		Draw( time );
+		return fading || readsTime;
+	}
+
+	void Draw( int time )
+	{
+		if ( Components.Get<Light>( FindMode.EverythingInSelf ) is not { } light )
+			return;
+		var p = ParmsAt( time );
+		// The game's time register is the game time in seconds (Doom3.exe 0x485ae0 copies view->floatTime).
+		var color = StageColor( stage, time * 0.001f, p, System( Scene )?.GlobalParms );
+		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+		// A light that's off (or faded to black) is turned off in the engine too. One whose material reads the time stays on
+		// while its own colour isn't black, even when its tables dip to black, so that a flicker doesn't turn the engine
+		// light (and its shadows) on and off every few frames.
+		bool lit = color.x > 0 || color.y > 0 || color.z > 0;
+		light.Enabled = lit || readsTime && (p[0] > 0 || p[1] > 0 || p[2] > 0);
+	}
+
+	/// <summary>
+	/// A light's colour from its stage (its material's first stage with an image): the stage's red, green and blue
+	/// expressions worked out with the light's parms, or black when its condition is 0, or parms 0 to 2 for a material
+	/// without one. That the game lights with the stage's colour rather than <c>_color</c> was checked by picture (a dhewm3
+	/// reference shot of a light whose material has a constant colour, see the package 2 notes); where Doom3.exe reads the
+	/// light stage's colour registers wasn't found (EvaluateRegisters is 0x485ae0).
+	/// </summary>
+	internal static Vector3 StageColor( MaterialStage stage, float seconds, IReadOnlyList<float> p, IReadOnlyList<float> globals = null )
+	{
+		if ( stage is null )
+			return new Vector3( p[0], p[1], p[2] );
+		if ( stage.Condition.Evaluate( seconds, p, globals ) == 0 )
+			return Vector3.Zero;
+		return new Vector3( stage.Color[0].Evaluate( seconds, p, globals ), stage.Color[1].Evaluate( seconds, p, globals ), stage.Color[2].Evaluate( seconds, p, globals ) );
+	}
+
+	/// <summary>
+	/// The stage a light lights with: its material's first with an image, as the map's record takes. Its colour and condition
+	/// are taken with <c>sound</c> at 1: the game's sound-driven lights (<c>_snd</c> materials, <c>red sound * parm0</c>)
+	/// follow the loudness of the sound the light plays, which the mount doesn't play yet (package 3), and 1 keeps them as lit
+	/// as their colour, as they were before (an assumption until sounds are there).
+	/// </summary>
+	internal static MaterialStage LightStage( MaterialDecl material )
+	{
+		var stage = material?.Stages.FirstOrDefault( x => x.Image is not null );
+		if ( stage is null )
+			return null;
+		return new MaterialStage
+		{
+			Image = stage.Image,
+			Color = stage.Color.Select( x => x.WithSound( 1 ) ).ToArray(),
+			Condition = stage.Condition.WithSound( 1 ),
+		};
+	}
+
+	/// <summary>A new radius or material, here: the engine light's size and the record the mount's shader lights by.</summary>
+	void ApplyRecord()
+	{
+		if ( Entity is not { } entity || entity.Game is not { } mount || Components.Get<Light>( FindMode.EverythingInSelf ) is not { } light )
+			return;
+		var spawn = new MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
+		LightPlanes planes;
+		if ( IsProjected )
+		{
+			var target = spawn.Vector( "light_target" ) ?? Vector3.Forward;
+			var end = spawn.Vector( "light_end" ) is { } e && !e.IsNearlyZero() ? e : target;
+			planes = LightPlanes.Projected( target, spawn.Vector( "light_right" ) ?? Vector3.Right, spawn.Vector( "light_up" ) ?? Vector3.Up, spawn.Vector( "light_start" ) ?? Vector3.Zero, end );
+		}
+		else
+		{
+			var size = radiusOverride ?? spawn.Vector( "light_radius" ) ?? new Vector3( 300 );
+			size = new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) );
+			planes = LightPlanes.Point( size );
+			if ( light is PointLight point )
+				point.Radius = size.Length + Center.Length;
+		}
+		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shaderOverride ?? Shader ?? "" ), IsProjected, null );
+		var record = Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf );
+		bool made = record is null;
+		if ( made )
+		{
+			// Lights that stay put had theirs made with the map; this one is made here and follows the light from now on.
+			record = GameObject.AddComponent<Doom3LightRecord>( false );
+			record.Turn = WorldRotation.Inverse * spawn.Rotation;
+			record.Origin = WorldTransform.PointToLocal( spawn.Origin );
+		}
+		(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
+		record.Image = image?.Index ?? -1;
+		record.FalloffImage = falloff?.Index ?? -1;
+		record.Ambient = material?.LightKind == LightKind.Ambient;
+		if ( made )
+			record.Enabled = true;
+		else
+			record.Rewrite();
+	}
+
+	// ---- Sync
+
+	/// <summary>
+	/// Its state for clients: level, base colour, parms, whether it fades (and from, to, start, end), whether it's broken,
+	/// its material if a script or breaking changed it ("" if not), and its radius if a script changed it.
+	/// </summary>
+	internal void Write( ref ByteStream stream )
+	{
+		Initialize();
+		stream.Write( currentLevel );
+		stream.Write( baseColor.x );
+		stream.Write( baseColor.y );
+		stream.Write( baseColor.z );
+		foreach ( var value in parms )
+			stream.Write( value );
+		stream.Write( (byte)(fading ? 1 : 0) );
+		if ( fading )
+		{
+			Doom3ShaderParms.Write( ref stream, fadeFrom );
+			Doom3ShaderParms.Write( ref stream, fadeTo );
+			stream.Write( fadeStart );
+			stream.Write( fadeEnd );
+		}
+		stream.Write( (byte)(broken ? 1 : 0) );
+		stream.Write( shaderOverride ?? "" );
+		stream.Write( (byte)(radiusOverride is null ? 0 : 1) );
+		if ( radiusOverride is { } radius )
+		{
+			stream.Write( radius.x );
+			stream.Write( radius.y );
+			stream.Write( radius.z );
+		}
+	}
+
+	/// <summary>On a client: the host's state (see <see cref="Write(ref ByteStream)"/>).</summary>
+	internal void Read( ref ByteStream stream )
+	{
+		Initialize();
+		// The host's state already has its hide key in it.
+		startsHidden = false;
+		currentLevel = stream.Read<int>();
+		baseColor = new Vector3( stream.Read<float>(), stream.Read<float>(), stream.Read<float>() );
+		for ( int i = 0; i < Count; i++ )
+			parms[i] = stream.Read<float>();
+		fading = stream.Read<byte>() != 0;
+		if ( fading )
+		{
+			fadeFrom = Doom3ShaderParms.ReadVector4( ref stream );
+			fadeTo = Doom3ShaderParms.ReadVector4( ref stream );
+			fadeStart = stream.Read<int>();
+			fadeEnd = stream.Read<int>();
+		}
+		bool wasBroken = broken;
+		broken = stream.Read<byte>() != 0;
+		var shader = stream.Read<string>();
+		var newShader = string.IsNullOrEmpty( shader ) ? null : shader;
+		Vector3? radius = stream.Read<byte>() != 0 ? new Vector3( stream.Read<float>(), stream.Read<float>(), stream.Read<float>() ) : null;
+		if ( broken && !wasBroken )
+			ShowBroken();
+		bool recordChanged = newShader != shaderOverride || radius != radiusOverride;
+		shaderOverride = newShader;
+		radiusOverride = radius;
+		if ( recordChanged )
+		{
+			LoadMaterial();
+			ApplyRecord();
+		}
+		Show();
+		ModelParms( fading )?.Apply();
+	}
+
+	// ---- Script events
+
+	/// <summary>idLight's events, and the idEntity ones whose virtual functions it has its own of (setColor, getColor).</summary>
+	internal bool TryCall( ref ScriptCall c )
+	{
+		switch ( c.Name )
+		{
+			case "On":
+				On();
+				return true;
+			case "Off":
+				Off();
+				return true;
+			case "fadeInLight":
+				FadeIn( c.Float( 0 ) );
+				return true;
+			case "fadeOutLight":
+				FadeOut( c.Float( 0 ) );
+				return true;
+			case "setLightParm":
+				SetParm( (int)c.Float( 0 ), c.Float( 1 ) );
+				return true;
+			case "setLightParms":
+				SetParms( new Vector4( c.Float( 0 ), c.Float( 1 ), c.Float( 2 ), c.Float( 3 ) ) );
+				return true;
+			case "getLightParm":
+			{
+				int index = (int)c.Float( 0 );
+				if ( index is < 0 or >= Count )
+					Log.Warning( $"shader parm index ({index}) out of range" );
+				c.Return( Parm( index ) );
+				return true;
+			}
+			case "setRadius":
+				SetRadius( new Vector3( c.Float( 0 ) ) );
+				return true;
+			case "setRadiusXYZ":
+				SetRadius( new Vector3( c.Float( 0 ), c.Float( 1 ), c.Float( 2 ) ) );
+				return true;
+			case "setShader":
+				SetShader( c.String( 0 ) );
+				return true;
+			// idEntity's handlers call the class's SetColor / GetColor (vtable 0x34 / 0x3c), which idLight has its own of.
+			case "setColor":
+				SetColor( c.Vector( 0 ) );
+				return true;
+			case "getColor":
+			{
+				var color = Color;
+				c.Return( new Vector3( color.x, color.y, color.z ) );
+				return true;
+			}
+		}
+		return false;
+	}
+}
