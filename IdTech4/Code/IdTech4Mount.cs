@@ -27,6 +27,36 @@ public abstract class IdTech4Mount : BaseGameMount
 	Material invisible;
 
 	internal GameFiles Files { get; private set; }
+
+	readonly Dictionary<string, (Proc Proc, CollisionMap Collision)> mapBrushModels = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Keeps a map's brush models (its entities' inline models, not its areas or its world collision) once its scene is built,
+	/// for what scripts make or change while it runs (<see cref="Doom3Spawner"/>): reading and parsing comm1's 27 MB
+	/// <c>.proc</c> and 15 MB <c>.cm</c> again took 600 to 800 ms.
+	/// </summary>
+	internal void KeepBrushModels( string map, Proc proc, CollisionMap collision )
+	{
+		if ( proc is not null )
+			foreach ( var key in proc.Models.Keys.Where( x => x.StartsWith( Proc.AreaPrefix ) ).ToArray() )
+				proc.Models.Remove( key );
+		collision?.Models.Remove( CollisionMap.World );
+		lock ( mapBrushModels )
+			mapBrushModels[map] = (proc, collision);
+	}
+
+	/// <summary>A map's brush models kept by <see cref="KeepBrushModels"/>, if its scene was built in this session and is still loaded.</summary>
+	internal (Proc Proc, CollisionMap Collision)? BrushModelsOf( string map )
+	{
+		lock ( mapBrushModels )
+			return map is not null && mapBrushModels.TryGetValue( map, out var kept ) ? kept : null;
+	}
+
+	internal void ForgetBrushModels( string map )
+	{
+		lock ( mapBrushModels )
+			mapBrushModels.Remove( map );
+	}
 	internal Decls Decls { get; private set; }
 
 	Gui.GuiResources guis;

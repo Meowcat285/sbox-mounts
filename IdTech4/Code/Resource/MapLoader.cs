@@ -27,9 +27,15 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 		var collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
 		var map = new MapFile( files.Read( $"maps/{name}.map" ) );
 		new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept ).Build( Path );
+		// What scripts may make or change at run time needs the brush models, so they're kept rather than read again.
+		Host.KeepBrushModels( name, proc, collision );
 	}
 
-	protected override void OnSceneUnloaded() => kept.Clear();
+	protected override void OnSceneUnloaded()
+	{
+		kept.Clear();
+		Host.ForgetBrushModels( name );
+	}
 }
 
 /// <summary>
@@ -71,6 +77,65 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>The names of the map's entities, so that what's bound to one can be told before it's made.</summary>
 	HashSet<string> entityNames;
 
+	/// <summary>
+	/// It builds entities that the game makes while it runs (<c>sys.spawn</c>, see <see cref="Doom3Spawner"/>) rather than
+	/// a map's: nothing is batched into the world, and an entity without a name is still made, under the name it's given.
+	/// </summary>
+	bool atRunTime;
+
+	/// <summary>The name of the entity being built at run time, which isn't one of its keys (the game names it apart from them).</summary>
+	string runtimeName;
+
+	/// <summary>
+	/// A builder for entities made while the game runs, from a map's compiled files (which may be null, for what's made outside
+	/// any map: then it can't have the map's brush models).
+	/// </summary>
+	internal static MapBuilder AtRunTime( IdTech4Mount mount, string prefix, Proc proc, CollisionMap collision, List<Resource> kept )
+	{
+		var builder = new MapBuilder( mount, prefix, proc, collision, null, kept );
+		builder.atRunTime = true;
+		builder.batches = new MapBatches( mount, prefix, kept );
+		builder.entityNames = new HashSet<string>( StringComparer.Ordinal );
+		builder.referencedNames = new HashSet<string>( StringComparer.Ordinal );
+		return builder;
+	}
+
+	/// <summary>
+	/// Build one entity from its keys (with its entityDef's under them) while the game runs, through the same code as a map's,
+	/// numbered and named as it's given. Gives what was made, or null.
+	/// </summary>
+	internal GameObject BuildAtRunTime( MapEntity entity, int number, string name )
+	{
+		runtimeName = name;
+		try
+		{
+			return AddEntity( entity, number );
+		}
+		finally
+		{
+			runtimeName = null;
+		}
+	}
+
+	/// <summary>
+	/// What <c>setModel</c> draws for one of the map's brush models (from its <c>.proc</c>): its surfaces only, as the game's
+	/// idEntity::SetModel (base gamex86.dll 0x100241d0) only changes what's drawn, not what's collided with. Null if the map
+	/// hasn't got it.
+	/// </summary>
+	internal Model BrushRenderModel( string key )
+	{
+		key = key?.ToLowerInvariant();
+		if ( key is null || proc?.Models.GetValueOrDefault( key ) is not { Count: > 0 } surfaces )
+			return null;
+		var name = $"{key}_render";
+		if ( !brushModels.TryGetValue( name, out var model ) )
+			brushModels[name] = model = BuildModel( $"{prefix}/{name}", surfaces, null );
+		return model;
+	}
+
+	/// <summary>Whether the map has a brush model of a name (its <c>.proc</c>'s inline models, named by their entities' <c>model</c> keys).</summary>
+	internal bool HasBrushModel( string key ) => key is not null && proc?.Models.ContainsKey( key.ToLowerInvariant() ) == true;
+
 	/// <summary>What's made of each entity, by its name, to bind to.</summary>
 	readonly Dictionary<string, GameObject> entityObjects = new( StringComparer.Ordinal );
 
@@ -107,7 +172,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// The world starts the map's script.
 		int worldNumber = map.Entities.FindIndex( x => x.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) );
 		if ( worldNumber >= 0 )
-			AddInfo( map.Entities[worldNumber], world, "world", worldNumber ).IsWorld = true;
+		{
+			var info = AddInfo( map.Entities[worldNumber], world, "world", worldNumber );
+			info.IsWorld = true;
+			// What entities made while it runs need: its compiled files for brush models, and numbers past its own.
+			info.MapName = prefix.StartsWith( $"{mount.Ident}/maps/" ) ? prefix[$"{mount.Ident}/maps/".Length..] : null;
+			info.MapEntityCount = map.Entities.Count;
+		}
 		AddReflections( world );
 		AddSky( world );
 		// The copy of what's drawn that heat haze bends
@@ -381,19 +452,24 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <param name="number">Its place in the map's entities, which every machine numbers it by.</param>
-	void AddEntity( MapEntity entity, int number )
+	/// <returns>What was made of it, or null.</returns>
+	GameObject AddEntity( MapEntity entity, int number )
 	{
 		var className = entity.ClassName;
 		var def = Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() );
 		string Value( string key ) => entity.Get( key ) ?? (def is null ? null : Decls.ValueOf( def, key ));
+		// Made while the game runs, it has the name it was given; otherwise its own.
+		var entityName = runtimeName ?? entity.Name;
 
 		if ( spawnClasses.Contains( className ) )
 		{
+			if ( atRunTime )
+				return null;
 			var spawn = new GameObject( true, entity.ToString() );
 			spawn.WorldPosition = entity.Origin;
 			spawn.WorldRotation = Rotation.FromYaw( entity.Float( "angle" ) );
 			spawn.AddComponent<SpawnPoint>();
-			return;
+			return spawn;
 		}
 
 		GameObject light = null;
@@ -414,14 +490,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			// (Doom3Entity turns its motion off): a network object under the map's objects would reach clients without its
 			// parent. Doom3Weapon makes the host's a network object when it's taken; Doom3Ammo has clients remove theirs.
 			// A hidden one is too, so that it's shown by number (no base map has one).
-			if ( MasterOf( entity ) is not null || hidden )
+			// One made while the game runs is too: clients build their own from the host's spawn record.
+			if ( atRunTime || MasterOf( entity ) is not null || hidden )
 			{
 				item.NetworkMode = NetworkMode.Never;
-				AddInfo( entity, item, entity.Name, number, spawnClass, hidden );
+				AddInfo( entity, item, entityName, number, spawnClass, hidden );
 			}
 			item.Enabled = true;
 			Remember( item );
-			return;
+			return item;
 		}
 
 		var model = Value( "model" );
@@ -430,14 +507,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( !string.IsNullOrWhiteSpace( model ) )
 		{
 			key = model.ToLowerInvariant();
-			if ( proc.Models.ContainsKey( key ) || collision?.Models.ContainsKey( key ) == true )
+			if ( proc?.Models.ContainsKey( key ) == true || collision?.Models.ContainsKey( key ) == true )
 				go = AddBrushEntity( entity, key, spawnClass );
 			else
 			{
 				key = null;
 				go = AddModelEntity( entity, model, Value );
 			}
-			go = AddGuis( entity, go, key is not null ? proc.Models.GetValueOrDefault( key ) : GuiSurfacesOf( model ), Value ) ?? go;
+			go = AddGuis( entity, go, key is not null ? proc?.Models.GetValueOrDefault( key ) : GuiSurfacesOf( model ), Value ) ?? go;
 		}
 		go = AddBehavior( entity, spawnClass, go, key, Value ) ?? go;
 
@@ -445,9 +522,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( light is not null && go is not null )
 			light.SetParent( go, true );
 
-		// Scripts and triggers find entities by name, so every named one is there, even with nothing to show.
+		// Scripts and triggers find entities by name, so every named one is there, even with nothing to show, and so is every
+		// one made while the game runs, which scripts hold.
 		var made = go ?? light;
-		if ( made is null && !string.IsNullOrEmpty( entity.Name ) )
+		if ( made is null && (atRunTime || !string.IsNullOrEmpty( entity.Name )) )
 			made = Place( entity, false );
 		// Every entity with s_shader plays it when it spawns unless it waits for a trigger (idEntity::Spawn, gamex86.dll
 		// 0x10023fbd), whatever its class (speakers, lights, func_statics...), so it's there even when its model was batched.
@@ -458,8 +536,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				made.AddComponent<Doom3SoundEmitter>();
 		}
 		if ( made is not null )
-			AddInfo( entity, made, entity.Name, number, spawnClass, hidden );
+			AddInfo( entity, made, entityName, number, spawnClass, hidden );
 		Remember( made );
+		return made;
 
 		void Remember( GameObject made )
 		{
@@ -476,7 +555,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// moved, not bound to anything (which might move it), not hidden, and not named by scripts or targets (which might
 	/// hide, show or remove it).
 	/// </summary>
-	bool IsStatic( MapEntity entity ) => staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null && !entity.Bool( "hide" )
+	bool IsStatic( MapEntity entity ) => !atRunTime && staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null && !entity.Bool( "hide" )
 		&& (string.IsNullOrEmpty( entity.Name ) || !referencedNames.Contains( entity.Name ));
 
 	/// <summary>Whether an entity's collider follows it when it's moved.</summary>
@@ -859,7 +938,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
 		bool isStatic = IsStatic( entity );
-		IReadOnlyList<Surface3D> surfaces = WithParms( entity, proc.Models.GetValueOrDefault( key ) ).Surfaces;
+		IReadOnlyList<Surface3D> surfaces = WithParms( entity, proc?.Models.GetValueOrDefault( key ) ).Surfaces;
 		// Every copy batches the same surfaces, so the rest is the same model.
 		List<Surface3D> last = null;
 		if ( isStatic )
@@ -904,6 +983,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			return (mesh, true, resolved.Offset);
 		// Particles and what isn't there.
 		return null;
+	}
+
+	/// <summary>A model file (or modelDef) that <c>setModel</c> names, and whether it has a skeleton; null if there's none.</summary>
+	internal (Model Model, bool IsSkinned)? FileModel( string name )
+	{
+		if ( FindModel( name ) is not { } found )
+			return null;
+		var model = Model.Load( $"mount://{mount.Ident}/{found.Path}.vmdl" );
+		return model is null || model.IsError ? null : (model, found.IsSkinned);
 	}
 
 	readonly Dictionary<string, List<Surface3D>> modelSurfaces = [];

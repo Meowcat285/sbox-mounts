@@ -231,6 +231,9 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	public void Touched( GameObject activator )
 	{
 		Init();
+		// The door's trigger is its own (owned by the team master) in the game, so TouchTriggers raises SIG_TOUCH on it
+		// (0x1001f323) before the touch is handled, whether the door then opens or not.
+		Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
 		if ( NoTouch || !UseEnabled || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
 			return;
 		Use( activator );
@@ -305,6 +308,9 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		state = to;
 		if ( changed && IsTeamMaster )
 			Sound( to == State.Opening ? "snd_open" : "snd_close" );
+		// idMover_Binary::SetMoverState (0x1005b220) raises the state's signal on each door of the team: opening is
+		// SIG_MOVER_1TO2, closing SIG_MOVER_2TO1.
+		Doom3Signal.Raise( Components.Get<Doom3Entity>(), to == State.Opening ? Doom3Signal.Mover1To2 : Doom3Signal.Mover2To1 );
 	}
 
 	/// <summary>
@@ -328,6 +334,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 					wait = Toggle ? -1 : Wait;
 					if ( IsTeamMaster )
 						Sound( "snd_opened" );
+					// SetMoverState( MOVER_POS2 ): SIG_MOVER_POS2.
+					Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.MoverPos2 );
 				}
 				break;
 			case State.Open:
@@ -342,7 +350,11 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 					break;
 				}
 				if ( FractionAt( time ) <= 0 )
+				{
 					state = State.Closed;
+					// SetMoverState( MOVER_POS1 ): SIG_MOVER_POS1.
+					Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.MoverPos1 );
+				}
 				break;
 		}
 		var position = closed + move * FractionAt( time );

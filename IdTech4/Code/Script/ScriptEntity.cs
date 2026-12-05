@@ -38,6 +38,59 @@ public class ScriptEntity
 			Fields[i] = ScriptValue.Default( type.FieldTypes[i] );
 	}
 
+	/// <summary>The game's signals (<c>SIG_TOUCH</c> to <c>SIG_MOVER_2TO1</c> in doom_defs.script).</summary>
+	public const int SignalCount = 10;
+
+	/// <summary>How many threads one signal of an entity can have (base gamex86.dll 0x100247c5).</summary>
+	public const int MaxSignalHandlers = 16;
+
+	/// <summary>
+	/// For each signal, the threads that asked to hear of it with <c>sys.onSignal</c>, by number, and the function each is
+	/// to run then (idEntity's signal lists at +0x274, base gamex86.dll).
+	/// </summary>
+	List<(int Thread, ScriptFunction Function)>[] signals;
+
+	/// <summary>
+	/// <c>sys.onSignal</c>: a thread asks to run a function when the signal is raised on this entity (idEntity::SetSignal,
+	/// base gamex86.dll 0x10024720). A thread that asked before has its function replaced; false when the signal already
+	/// has <see cref="MaxSignalHandlers"/> threads, which is a script error in the game.
+	/// </summary>
+	public bool SetSignal( int signal, int thread, ScriptFunction function )
+	{
+		signals ??= new List<(int, ScriptFunction)>[SignalCount];
+		var list = signals[signal] ??= [];
+		for ( int i = 0; i < list.Count; i++ )
+		{
+			if ( list[i].Thread != thread )
+				continue;
+			list[i] = (thread, function);
+			return true;
+		}
+		if ( list.Count >= MaxSignalHandlers )
+			return false;
+		list.Add( (thread, function) );
+		return true;
+	}
+
+	/// <summary><c>sys.clearSignalThread</c>: a thread no longer hears of a signal (idEntity::ClearSignalThread, 0x1001eea0).</summary>
+	public void ClearSignalThread( int signal, int thread ) => signals?[signal]?.RemoveAll( x => x.Thread == thread );
+
+	/// <summary>Whether a thread is waiting for a signal on this entity.</summary>
+	public bool HasSignal( int signal ) => signals?[signal] is { Count: > 0 };
+
+	/// <summary>
+	/// Who was waiting for a signal, emptying its list: a signal is heard once (idEntity::Signal, 0x1001ef40, copies the
+	/// list and clears it before it runs any of them).
+	/// </summary>
+	internal (int Thread, ScriptFunction Function)[] TakeSignal( int signal )
+	{
+		if ( signals?[signal] is not { Count: > 0 } list )
+			return null;
+		var taken = list.ToArray();
+		list.Clear();
+		return taken;
+	}
+
 	public ScriptField FindField( string name ) => ObjectType?.FindField( name );
 
 	public ScriptValue GetField( string name ) => FindField( name ) is { } field ? Fields[field.Index] : default;

@@ -572,4 +572,17 @@ public sealed class Decls
 		}
 		return null;
 	}
+
+	/// <summary>Every setting an entity has, its own and those of what it's based on, each once.</summary>
+	public IEnumerable<string> KeysOf( EntityDecl entity )
+	{
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		for ( int depth = 0; entity is not null && depth < 32; depth++ )
+		{
+			foreach ( var key in entity.Values.Keys )
+				if ( seen.Add( key ) )
+					yield return key;
+			entity = entity.Values.TryGetValue( "inherit", out var parent ) ? entities.GetValueOrDefault( parent.ToLowerInvariant() ) : null;
+		}
+	}
 }

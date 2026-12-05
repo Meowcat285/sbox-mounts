@@ -29,7 +29,9 @@ public sealed partial class ScriptRuntime
 	ScriptValue Execute( ScriptThread thread, bool keepResult = false )
 	{
 		var previous = Current;
+		bool wasExecuting = thread.executing;
 		Current = thread;
+		thread.executing = true;
 		thread.lastRunFrame = Frame;
 		thread.Wait = ScriptWait.None;
 		warnCurrent ??= message => Warn( Current, message );
@@ -260,6 +262,16 @@ public sealed partial class ScriptRuntime
 						throw new ScriptRuntimeError( $"bad instruction {instruction.Op}" );
 				}
 
+				// A signal it was waiting for was raised while it ran (see Redirect): it runs the signal's function instead.
+				if ( thread.redirectFunction is { } redirect && !thread.IsDone )
+				{
+					var self = thread.redirectSelf;
+					thread.redirectFunction = null;
+					thread.redirectSelf = null;
+					Restart( thread, redirect, self );
+					continue;
+				}
+
 				if ( thread.Wait != ScriptWait.None )
 					break;
 			}
@@ -272,6 +284,7 @@ public sealed partial class ScriptRuntime
 		finally
 		{
 			Current = previous;
+			thread.executing = wasExecuting;
 		}
 		return keepResult ? result : default;
 	}

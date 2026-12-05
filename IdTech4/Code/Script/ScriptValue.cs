@@ -69,7 +69,12 @@ public struct ScriptValue
 	public readonly float Float => X;
 	public readonly Vector3 Vector => new( X, Y, Z );
 	public readonly string String => Ref as string ?? "";
-	public readonly ScriptEntity Entity => Ref as ScriptEntity;
+	/// <summary>
+	/// The entity it holds, or null once that's been removed: the game's entity variables hold an entity's number and spawn
+	/// id, so a removed one reads as null (the spawn probe's <c>!d</c> was 1 the frame after removing it). Comparing two
+	/// entities with <c>==</c> compares what they hold instead (see ScriptMath).
+	/// </summary>
+	public readonly ScriptEntity Entity => Ref is ScriptEntity { IsRemoved: false } entity ? entity : null;
 	public readonly bool Bool => X != 0;
 
 	public static ScriptValue FromFloat( float value ) => new() { X = value };
