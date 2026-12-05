@@ -1,7 +1,7 @@
 namespace IdTech4;
 
 /// <summary>
-/// Doom 3, as it was first released. Resurrection of Evil is another game.
+/// Doom 3, as it was first released. Resurrection of Evil is another mount (<see cref="ResurrectionOfEvilMount"/>).
 /// </summary>
 public sealed class Doom3Mount : IdTech4Mount
 {
