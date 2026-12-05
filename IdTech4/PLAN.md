@@ -230,17 +230,17 @@ The VM unblocks map progression, lets the weapons run their real scripts, and gi
    - Mover and door sounds (`snd_accel`, `snd_move`, `snd_decel`, `snd_open`, `snd_close`, `snd_locked`…), the GUI `play` command through the same path.
    - Sync: starts, stops and fades broadcast by entity number; looping sounds reach late joiners.
    - Check: `doom3-entity-trace` sound starts/stops (shader, channel) for a map script sequence.
-4. **Script objects, spawning and the rest.**
-   - `scriptobject` on map entities that aren't AI (constructor threads, `self`), `sys.spawn` + `sys.setSpawnArg` + `setModel` (comm1's pipes), `onSignal`/`clearSignalThread` (signals the mount can raise: trigger, mover done, removed…; SIG_BLOCKED never fires while movers don't block), `sys.trace`/`tracePoint` + `getTrace*`.
-   - `idElevator` (32; floors, its GUI's `changefloor`), `idTarget_EndLevel` stays Phase 3.
-   - Multiplayer maps' own `maps/<map>.script`.
-   - RoE: `setGui`, `precacheGui`, `guiNamedEvent` leftovers, `setGuiStates`.
+4. **Script objects, spawning and the rest.** Split in two runs (2026-12-05), as each themed package needed two or three review rounds.
+   - **4a, entities made or scripted at run time:** `scriptobject` on map entities that aren't AI (constructor threads owned by their map's world, `self`), `sys.spawn` + `sys.setSpawnArg` + `setModel` (comm1's pipes), `onSignal`/`clearSignalThread` (every `SIG_*` listed with which the mount raises; SIG_BLOCKED never fires while movers don't block), `sys.trace`/`tracePoint` + `getTrace*` (alphalabs3's crane). Spawned entities have no map number: the host gives them numbers past the map's, a spawn record carries classname and spawnArgs, every machine builds them, late joiners get them. The same path should serve emitters and anything else on entities that aren't the map's.
+   - **4b, `idElevator`** (32; floors, its GUI's `changefloor`, its inner door's enabled flag) and whether a player rides a mover at all, on the host and on a client. `idTarget_EndLevel` stays Phase 3.
+   - **Then, if small:** multiplayer maps' own `maps/<map>.script`; RoE's `setGui`, `precacheGui`, `setGuiStates` (these need RoE mounted, see "Open questions").
    - Events left for later phases log once and are listed here by phase.
 5. **Verification sweep.**
    - A recorder on `IScriptTracer` that writes the `doom3-script-trace` schema, and a diff against dhewm3 for Mars City 1 and one heavy map.
-   - Every base and RoE campaign map: load, run `main`, fire every `call` key, no script warnings, coverage report recorded here.
+   - Every base and RoE campaign map: load, run `main`, fire every `call` key, no script warnings, coverage by (event, spawn class) recorded here. RoE's maps need a mount for `d3xp` first.
    - Per-frame VM cost on a heavy map; a host + client pass over what packages 1 to 4 sync.
    - RoE's `gamex86.dll` checked for differences in what Phase 1 took from base's.
+   - Carried over from packages 1 to 3: the 1,368 lights that now pulse with their sound were never compared against dhewm3 (one light's colour over a few seconds), and the 27 that went dark rest on the disassembly alone; doors reach open and start closing 1 tic early (check whether a move's start is stamped with the last frame's time while its sound uses the event time); the offline build's warnings went from 68 to 69 after the engine update of 2026-12-05 (an obsolete `AggregateRenderer.CastShadows` in MapBatches among them); delta1's red light on the upper walls that dhewm3 doesn't show; the mover catch-up fix and the `locked` key change were never re-run with a client.
 
 **Moved out of Phase 1:** checkpoint serialisation of the runtime (to Phase 3's checkpoints; the state stays plain data); player effects of `idTarget_SetInfluence`, `idTrigger_Fade`, `idEarthQuake`, `idTrigger_Hurt` (Phases 4/6); cameras, emitters, fx (Phase 6); AI and character events (Phase 5); movers blocking and crushing.
 
