@@ -20,7 +20,8 @@ namespace IdTech4;
 /// <para>
 /// A message (<see cref="Doom3Entity.ReceiveSync"/>) is a byte, 1 for the whole state for a client that joined (then
 /// the host's frame count, a long, and the scene time it reached it at, a double) or 0 for changes (then the host's scene
-/// time, a double, that the message is of), then which of the host's map loads it's of (an int, see below), then records,
+/// time, a double, that the message is of, see <see cref="Stamp"/>, and its game time in seconds, a double, that movers
+/// were placed at and that clients play positions back by), then which of the host's map loads it's of (an int, see below), then records,
 /// each a tag byte and its data, up to a 0 tag: 1, where an
 /// entity is: its number (int), its master's number (int, -1 for none), position (3 floats) and rotation (x, y, z, w
 /// floats), in its master's space or else the world's; 2, hidden: number, then 1 or 0 (byte); 3, removed: number; 4,
@@ -83,45 +84,40 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	const double DelaySlew = 0.05, DelaySnap = 0.25;
 
-	/// <summary>Seconds a second that playback falls back toward a much longer <see cref="PlaybackDelay"/> (see <see cref="Interpolate"/>): it plays at half speed meanwhile.</summary>
-	const double DelayBackSlew = 0.5;
-
 	/// <summary>Seconds between the host's fixed updates, which it sends at: the game's (and so the host's) project settings.</summary>
 	static double HostInterval => 1.0 / Math.Max( ProjectSettings.Physics.FixedUpdateFrequency, 1 );
 
 	/// <summary>
-	/// The least a client plays what it's sent behind the host: two of the host's fixed updates, so that a late message
-	/// still comes in time. It plays further behind when messages come further apart (see <see cref="PlaybackDelay"/>).
+	/// The longest wait for a message that a client's playback allows for, in its own seconds, whatever the gaps between the
+	/// host's messages (see <see cref="PlaybackLead"/>).
 	/// </summary>
-	static double MinPlaybackDelay => HostInterval * 2;
+	const double MaxWait = 1;
 
 	/// <summary>
-	/// The most a client plays behind the host, whatever the gaps between its messages. A host held at 10 frames a second
-	/// in the editor had frames up to 390 ms apart, and at 300 ms the client still ran out.
+	/// How far behind the newest message's game time a client plays back, in the host's game seconds: as much as playback
+	/// uses up while waiting for the next message (<see cref="gameRate"/> times the longest wait between frames that got
+	/// messages that followed straight on, over the last <see cref="DelayWindow"/> seconds, see <see cref="waits"/>), plus a
+	/// message's spacing and a frame here. Taken at once when that grows and let go of slowly (<see cref="LeadRelease"/>):
+	/// a slow host's frames came 95 to 420 ms apart, and a delay that followed each window up and down ran out each time it
+	/// came down. At normal speed it's about 50 to 70 ms.
 	/// </summary>
-	const double MaxPlaybackDelay = 1;
+	double PlaybackLead => heldLead;
+	double heldLead;
+
+	/// <summary>Seconds of playback a second (times <see cref="gameRate"/>) that <see cref="heldLead"/> comes down by.</summary>
+	const double LeadRelease = 0.02;
 
 	/// <summary>
-	/// How far behind the host a client plays what it's sent: far enough that the next message has always come by the time
-	/// it's needed, which is the longest the host's time (<see cref="HostNow"/>) got past the newest message before the next
-	/// one came, over the last <see cref="DelayWindow"/> seconds (<see cref="arrivalGap"/>), and at least
-	/// <see cref="MinPlaybackDelay"/>. A host at normal speed sends every fixed update and that's about 20 ms plus how unevenly
-	/// they arrive; a host at 10 frames a second sends two messages a frame, 100 ms apart, and a client playing back 40 ms behind ran out of them for 60 ms
-	/// of every 100 (its lift stood still, then jumped, and threw its rider).
+	/// On a client: when frames that got messages came, and how long had passed since the last such frame, less what this
+	/// frame took beyond a usual one: a hitch here holds back messages that came in time, which isn't a late message (a
+	/// client's 200 ms hitch counted as one held playback 400 ms behind, falling back at half speed).
 	/// </summary>
-	double PlaybackDelay => Math.Clamp( heldGap + 0.005, MinPlaybackDelay, MaxPlaybackDelay );
+	readonly List<(double At, double Wait)> waits = [];
 
-	/// <summary>
-	/// <see cref="arrivalGap"/> taken at once when it grows and let go of slowly (<see cref="GapRelease"/>) when it shrinks:
-	/// a slow host's frames came 95 to 420 ms apart, and a delay that followed each 2 s window up and down had playback
-	/// falling back and catching up by turns, running out of messages each time it fell back.
-	/// </summary>
-	double heldGap;
+	/// <summary>On a client: this machine's real time at the last frame, and at the last frame that got a message; a usual frame's length.</summary>
+	double lastFrameReal = -1, lastArrivalFrame = -1, usualFrame = 1.0 / 60;
 
-	/// <summary>Seconds a second that <see cref="heldGap"/> comes down by.</summary>
-	const double GapRelease = 0.02;
-
-	/// <summary>Where the host had an entity at a time of its scene, for a client to play back.</summary>
+	/// <summary>Where the host had an entity at a game time of its (seconds), for a client to play back.</summary>
 	readonly struct Snapshot
 	{
 		public readonly double Time;
@@ -269,11 +265,24 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	bool hasDelay;
 
 	/// <summary>
-	/// On a client: the host time being played back. It moves on by the frame time, so that what's played back moves at
-	/// the host's speed frame to frame, and slews to <see cref="PlaybackDelay"/> before <see cref="HostNow"/>.
+	/// On a client: the host's game time being played back. Snapshots are kept by the game time the host sent them at, and
+	/// a mover's place is a function of game time, so what's played back moves as evenly as this clock does, however
+	/// unevenly the messages come. It goes on by this machine's frame time times <see cref="playRate"/>: the host's game rate
+	/// (<see cref="gameRate"/>), a little faster or slower to stay <see cref="PlaybackLead"/> behind the newest message, and
+	/// slowing down toward a stop as that runs out. It never goes back, past the newest message or (while anything is
+	/// played back) jumps, so a lift never goes faster than about its own speed and never jumps under its rider; when the
+	/// host or this machine lags it only goes slower or waits. Stamped by the host's scene time, an irregular slow host
+	/// (frames up to 410 ms, game time 10 to 16% of scene time) had a client's lift play at 7 units a second and then over
+	/// 100 in bursts, and its rider 19 units into the platform.
 	/// </summary>
 	double playback;
-	bool hasPlayback;
+	bool hasPlayback, wasMoving;
+
+	/// <summary>On a client: game seconds that <see cref="playback"/> goes on by a second of this machine's.</summary>
+	double playRate = 1;
+
+	/// <summary>The fastest playback goes, in game seconds a second (a lift at most 10% faster than it moves at normal speed).</summary>
+	const double MaxPlayRate = 1.1;
 
 	/// <summary>On a client: this machine's scene time when <see cref="playback"/> was last moved on.</summary>
 	double playbackAt;
@@ -509,14 +518,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	/// <summary>
-	/// Its <see cref="Placement(Doom3Entity)"/> at a scene time of the host's. A func_mover or a door moves in the scripts' frames,
-	/// 60 a second, which don't fall on fixed updates, so where it is when a message is made is where it was at its last
-	/// frame; played back by the message's time, it would move one frame's way in some messages and two in others. So
-	/// it's worked out at the message's time from its motion.
+	/// Its <see cref="Placement(Doom3Entity)"/> at a game time (milliseconds) of the host's. A func_mover or a door moves in the
+	/// scripts' frames, 60 a second, which don't fall on fixed updates, so where it is when a message is made is where it
+	/// was at its last frame; played back by the message's time, it would move one frame's way in some messages and two in
+	/// others. So it's worked out at the message's game time from its motion.
 	/// </summary>
-	(int Master, Vector3 Position, Rotation Rotation) PlacementAt( Tracked t, double at )
+	(int Master, Vector3 Position, Rotation Rotation) PlacementAt( Tracked t, float? gameTime )
 	{
-		if ( t.Mover is not Component { IsValid: true } || t.Mover is not { } mover || Doom3ScriptSystem.Get( Scene ) is not { } scripts || mover.LocalAt( scripts.GameTimeAt( at ) ) is not { } local )
+		if ( t.Mover is not Component { IsValid: true } || t.Mover is not { } mover || gameTime is not { } time || mover.LocalAt( time ) is not { } local )
 			return Placement( t.Entity );
 		return Placement( t.Entity, new Transform( local.Position, local.Rotation, t.Entity.LocalScale ) );
 	}
@@ -697,18 +706,20 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 		double now = Time.NowDouble;
 		double stamp = Stamp( now );
+		// The game time movers are sent at, which the message is also stamped with for playing them back (see playback).
+		float? gameTime = Doom3ScriptSystem.Get( Scene )?.GameTimeAt( now );
 		var stream = ByteStream.Create( 256 );
 		try
 		{
 			stream.Write( (byte)0 );
 			stream.Write( stamp );
+			stream.Write( gameTime is { } ms ? ms / 1000.0 : now );
 			stream.Write( mapLoad );
-			bool any = false;
 			foreach ( var t in tracked.Values )
 			{
 				if ( t.Entity is not { } entity || !entity.IsValid() || t.Excluded || t.Networked )
 					continue;
-				var (master, position, rotation) = PlacementAt( t, now );
+				var (master, position, rotation) = PlacementAt( t, gameTime );
 				if ( !t.HasSent )
 				{
 					t.HasSent = true;
@@ -718,21 +729,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					continue;
 				(t.SentMaster, t.SentPosition, t.SentRotation) = (master, position, rotation);
 				WriteTransform( ref stream, t.Number, master, position, rotation );
-				any = true;
 			}
 			foreach ( var change in changes )
-			{
 				WriteChange( ref stream, change );
-				any = true;
-			}
 			changes.Clear();
 			if ( Doom3ScriptSystem.Get( Scene ) is { GlobalsChanged: true } withGlobals )
 			{
 				withGlobals.GlobalsChanged = false;
 				WriteGlobals( ref stream, withGlobals );
-				any = true;
 			}
-			// Sent even when nothing else changed, as clients follow it.
 			if ( now - clockSent >= ClockInterval && Doom3ScriptSystem.Get( Scene ) is { } scripts )
 			{
 				clockSent = now;
@@ -743,10 +748,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				// The map too, for a client that missed the message it was first in.
 				if ( mapName is not null )
 					WriteChange( ref stream, new Change( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath } );
-				any = true;
 			}
-			if ( !any )
-				return;
+			// Sent even with nothing in it (22 bytes, every fixed update): clients' playback never passes the newest message's
+			// game time, so on a quiet map a mover's last place was the newest for up to a second (till the next game clock),
+			// playback waited there, and the next move a moment later was played back that much late, closing at 10% a
+			// second (Mars City 1, a door opened 0.5 s after another stopped: up to 923 ms behind, 151 ms on average).
 			stream.Write( EndTag );
 			Doom3Entity.ReceiveSync( stream.ToArray() );
 		}
@@ -757,7 +763,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	/// <summary>
-	/// On the host: the time a fixed update's message is stamped with, which clients play it back by. Movers are sent where
+	/// On the host: the scene time a fixed update's message is stamped with, which clients follow the host's clock by
+	/// (<see cref="HostNow"/>) and take its game rate against (positions are played back by the message's game time since
+	/// package 5e, see <see cref="playback"/>). Movers are sent where
 	/// they are at the step's game time, and game time leaves out scene time the physics never ran while the host is too
 	/// slow (<see cref="Doom3ScriptSystem.DroppedTime"/>): at 10 frames a second its two steps a frame are 20 ms apart in game
 	/// time but 20 then 80 ms apart in scene time, so stamped with scene time a client played a lift back at full speed and
@@ -946,7 +954,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		try
 		{
 			full = stream.Read<byte>() == 1;
-			double hostTime = 0;
+			double hostGame = 0;
 			if ( full )
 			{
 				long frame = stream.Read<long>();
@@ -955,8 +963,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			}
 			else
 			{
-				hostTime = stream.Read<double>();
+				double hostTime = stream.Read<double>();
+				hostGame = stream.Read<double>();
 				NoteDelay( hostTime );
+				NoteGame( hostTime, hostGame );
 			}
 			int load = stream.Read<int>();
 			if ( load != hostLoad )
@@ -1005,7 +1015,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				switch ( tag )
 				{
 					case TransformTag:
-						ReceiveTransform( ref stream, t, full, hostTime );
+						ReceiveTransform( ref stream, t, full, hostGame );
 						break;
 					case HiddenTag:
 						t.Hidden = stream.Read<byte>() != 0 ? 1 : 0;
@@ -1103,36 +1113,68 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( !hasDelay || Math.Abs( delay - appliedDelay ) > DelaySnap )
 			appliedDelay = delay;
 		hasDelay = true;
-
-		// How far the host's time had got past the newest message when this one came. Only between messages stamped about a
-		// step apart, as the host sends every fixed update while anything moves: when nothing does, nothing is sent (but the
-		// clock, once a second), and a pause between two movers isn't a late message.
-		double spacing = hostTime - newestStamp;
-		if ( spacing > 0 && spacing <= stampStep * 2.5 )
-			gaps.Add( (now, now - delay - newestStamp) );
-		if ( spacing > 0 && spacing <= Math.Min( stampStep * 3, DelaySnap ) )
-			stampStep = Math.Max( stampStep + (spacing - stampStep) * 0.2, HostInterval );
-		old = 0;
-		while ( old < gaps.Count && gaps[old].At < now - DelayWindow )
-			old++;
-		if ( old > 0 )
-			gaps.RemoveRange( 0, old );
-		arrivalGap = 0;
-		foreach ( var (_, gap) in gaps )
-			arrivalGap = Math.Max( arrivalGap, gap );
-		if ( hostTime > newestStamp )
-			newestStamp = hostTime;
 	}
 
-	/// <summary>On a client: the newest host time a message was stamped with.</summary>
-	double newestStamp = double.NegativeInfinity;
+	/// <summary>
+	/// On a client: a message's game time (see <see cref="playback"/>). The host's game rate is its game time over its scene
+	/// stamps across the last <see cref="RateWindow"/> seconds: both are the host's clocks, so neither this machine's frames
+	/// nor how the messages travelled change it.
+	/// </summary>
+	void NoteGame( double hostTime, double hostGame )
+	{
+		if ( hasGame && hostGame < newestGame - 1 )
+		{
+			// Far back: a map the host started again (game time is the frame count, which goes on across maps, but be safe).
+			rateWindow.Clear();
+			hasGame = false;
+		}
+		rateWindow.Add( (hostTime, hostGame) );
+		int old = 0;
+		while ( old < rateWindow.Count - 2 && rateWindow[old].Stamp < hostTime - RateWindow )
+			old++;
+		if ( old > 0 )
+			rateWindow.RemoveRange( 0, old );
+		var (firstStamp, firstGame) = rateWindow[0];
+		if ( hostTime - firstStamp > RateWindow * 0.5 )
+		{
+			double rate = (hostGame - firstGame) / (hostTime - firstStamp);
+			// A host at normal speed is followed at exactly its speed, so that nothing is played back unevenly by noise.
+			gameRate = rate >= 0.97 ? 1 : Math.Clamp( rate, MinGameRate, 1 );
+		}
+		if ( !hasGame )
+		{
+			(newestGame, hasGame) = (hostGame, true);
+			return;
+		}
+		double spacing = hostGame - newestGame;
+		if ( spacing <= 0 )
+			return;
+		// The first message this frame came straight after the last one before it: so the time since that frame is how late
+		// it was (see Interpolate). Not after a pause in what the host sends (nothing moved), which isn't a late message.
+		if ( !arrivedThisFrame )
+			contiguousThisFrame = spacing <= gameStep * 2.5;
+		arrivedThisFrame = true;
+		if ( spacing <= gameStep * 3 )
+			gameStep = Math.Max( gameStep + (spacing - gameStep) * 0.2, 0.001 );
+		newestGame = hostGame;
+	}
 
-	/// <summary>On a client: when messages came and how far the host's time was then past the newest before them (see <see cref="PlaybackDelay"/>).</summary>
-	readonly List<(double At, double Gap)> gaps = [];
-	double arrivalGap;
+	/// <summary>Seconds of the host's stamps over which its game rate is taken.</summary>
+	const double RateWindow = 1;
 
-	/// <summary>On a client: how far apart the host's messages are stamped while it sends every fixed update (one fixed update's time at normal speed).</summary>
-	double stampStep = 1.0 / 50;
+	/// <summary>The slowest game rate taken: the host is then taken to have stopped, and playback waits for its messages.</summary>
+	const double MinGameRate = 0.02;
+
+	/// <summary>On a client: the host's game time over its scene time lately, 1 at normal speed (see <see cref="NoteGame"/>).</summary>
+	double gameRate = 1;
+	readonly List<(double Stamp, double Game)> rateWindow = [];
+
+	/// <summary>On a client: the newest game time a message was stamped with, and how far apart they are stamped (a fixed update's time).</summary>
+	double newestGame, gameStep = 1.0 / 50;
+	bool hasGame;
+
+	/// <summary>On a client: whether a message came since the last frame, and whether the first of them followed straight on from the last before.</summary>
+	bool arrivedThisFrame, contiguousThisFrame;
 
 	void ReceiveTransform( ref ByteStream stream, Tracked t, bool full, double hostTime )
 	{
@@ -1312,10 +1354,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		var snapshots = t.Snapshots;
 		if ( snapshots.Count > 0 && hostTime <= snapshots[^1].Time )
 			return;
-		// From where it is, one message's spacing before (a fixed update's at normal speed; more while the host is slow, see
-		// Stamp), so that it sets off at the speed the next messages carry on at.
+		// From where it is, one message's spacing before (a fixed update's game time), so that it sets off at the speed the
+		// next messages carry on at.
 		if ( snapshots.Count == 0 )
-			snapshots.Add( new Snapshot( hostTime - Math.Max( HostInterval, stampStep ), position, rotation ) );
+			snapshots.Add( new Snapshot( hostTime - gameStep, position, rotation ) );
 		snapshots.Add( new Snapshot( hostTime, t.Position, t.Rotation ) );
 		if ( !t.Moving )
 		{
@@ -1348,9 +1390,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	/// <summary>
-	/// Each frame on a client: puts moving entities where the host had them <see cref="PlaybackDelay"/> before
-	/// <see cref="HostNow"/>, between the two snapshots around then. One whose snapshots ran out stays at the last, and
-	/// stops once that's <see cref="PlaybackDelay"/> behind (what comes next then starts as from rest).
+	/// Each frame on a client: moves <see cref="playback"/> on and puts moving entities where the host had them at that game
+	/// time, between the two snapshots around it. One whose snapshots ran out stays at the last, and stops once playback is
+	/// <see cref="PlaybackLead"/> past it (what comes next then starts as from rest).
 	/// </summary>
 	void Interpolate()
 	{
@@ -1358,22 +1400,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			return;
 		double slew = DelaySlew * Time.Delta;
 		appliedDelay += Math.Clamp( delay - appliedDelay, -slew, slew );
-		heldGap = arrivalGap >= heldGap ? arrivalGap : Math.Max( arrivalGap, heldGap - GapRelease * Time.Delta );
-		if ( HostNow is not { } hostNow )
-			return;
-		double target = hostNow - PlaybackDelay;
-		playback += Time.Delta;
-		// Jumped to when far off, but only by more than the longest delay while something is played back: when the host turns
-		// slow the delay grows by up to a few hundred milliseconds at once (and shrinks again when it recovers), and a jump
-		// threw a lift's rider. Playback falls back at half speed instead (see DelayBackSlew), and catches up at DelaySlew.
-		double ahead = playback - target;
-		if ( !hasPlayback || Math.Abs( ahead ) > (moving.Count > 0 ? MaxPlaybackDelay : DelaySnap) )
-			playback = target;
-		else
-			playback += Math.Clamp( target - playback, ahead > 0.01 ? -DelayBackSlew * Time.Delta : -slew, slew );
-		hasPlayback = true;
-		playbackAt = Time.NowDouble;
-		if ( moving.Count == 0 )
+		AdvancePlayback();
+		if ( moving.Count == 0 || !hasPlayback )
 			return;
 		// Drawn as what stands on it is (see DrawPlayback).
 		double drawAt = DrawPlayback() ?? playback;
@@ -1394,10 +1422,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			if ( snapshots.Count == 1 )
 			{
 				Place( t, from.Position, from.Rotation );
-				// Kept moving for as long as a message may still be on its way (PlaybackDelay), not one fixed update: a client
-				// that had a 40 ms step gap mid-ride dropped its lift here, so the physics steps stopped placing it (the body
-				// was left at the drawn place, half a unit back) and the next message started it again as from rest.
-				if ( drawAt - from.Time > PlaybackDelay )
+				// Kept moving for as long as a message may still be on its way (playback never passes the newest message, and
+				// is PlaybackLead behind it), not one fixed update: a client that had a 40 ms step gap mid-ride dropped its
+				// lift here, so the physics steps stopped placing it (the body was left at the drawn place, half a unit
+				// back) and the next message started it again as from rest.
+				if ( drawAt - from.Time > Math.Max( heldLead, gameStep * 2 ) )
 				{
 					t.Moving = false;
 					snapshots.Clear();
@@ -1414,8 +1443,104 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	/// <summary>
-	/// Before each physics step on a client: what's being played back is put where it was at the host time that this step
-	/// falls on (the playback time moved on by this machine's scene time since the last frame), so that its collider (a
+	/// Each frame on a client: <see cref="PlaybackLead"/> from how long frames waited for messages, then
+	/// <see cref="playback"/> moved on (see there). Checked here rather than as messages come: the engine reads the network
+	/// before the frame's fixed updates and updates, so after a hitch here the messages held back by it are all in by now,
+	/// and the lead isn't used up by the hitch.
+	/// </summary>
+	void AdvancePlayback()
+	{
+		// This machine's scene time that its physics never ran since the last frame is left out, after a single hitch (see
+		// SkippedTime); the drop share then takes this frame in.
+		double delta = Math.Max( 0, Time.Delta - SkippedTime );
+		if ( Time.Delta > 0 )
+			dropShare += (Math.Min( droppedSinceFrame / Time.Delta, 1 ) - dropShare) * Math.Min( 1, Time.Delta / 0.5 );
+		droppedSinceFrame = 0;
+		double now = RealTime.NowDouble;
+		double frame = lastFrameReal >= 0 ? now - lastFrameReal : usualFrame;
+		lastFrameReal = now;
+		usualFrame += (Math.Min( frame, usualFrame * 2 ) - usualFrame) * 0.1;
+		if ( arrivedThisFrame )
+		{
+			if ( contiguousThisFrame && lastArrivalFrame >= 0 )
+				waits.Add( (now, now - lastArrivalFrame - Math.Max( 0, frame - usualFrame )) );
+			lastArrivalFrame = now;
+			arrivedThisFrame = false;
+		}
+		int old = 0;
+		while ( old < waits.Count && waits[old].At < now - DelayWindow )
+			old++;
+		if ( old > 0 )
+			waits.RemoveRange( 0, old );
+		double wait = 0;
+		foreach ( var (_, w) in waits )
+			wait = Math.Max( wait, w );
+		double wanted = Math.Min( wait, MaxWait ) * gameRate + gameStep + usualFrame * gameRate;
+		heldLead = wanted >= heldLead ? wanted : Math.Max( wanted, heldLead - LeadRelease * gameRate * Time.Delta );
+		if ( !hasGame )
+			return;
+
+		double lead = newestGame - playback;
+		bool any = moving.Count > 0;
+		// Set where it should be when nothing is played back, when playback starts, and when it's far behind (the host went on
+		// for a long time with nothing reaching here); never while something is played back otherwise.
+		if ( !hasPlayback || !any || !wasMoving || lead > heldLead + MaxWait )
+		{
+			(playback, playRate, hasPlayback) = (newestGame - heldLead, gameRate, true);
+		}
+		else
+		{
+			// A little faster or slower to keep the lead: up to 10% faster, half as fast, a second's difference closed in about
+			// a second; and slowing toward a stop as it runs out, rather than running past the newest message.
+			double off = (lead - heldLead) / Math.Max( gameRate, MinGameRate );
+			double factor = 1 + Math.Clamp( off, -0.5, 0.1 );
+			bool braking = lead < heldLead * 0.5;
+			if ( braking )
+				factor *= Math.Max( lead / (heldLead * 0.5), 0 );
+			double target = Math.Min( gameRate * factor, MaxPlayRate );
+			playRate += (target - playRate) * Math.Min( 1, delta / (braking && target < playRate ? 0.05 : 0.25) );
+			playback = Math.Min( playback + playRate * delta, Math.Max( playback, newestGame ) );
+		}
+		wasMoving = any;
+		playbackAt = Time.NowDouble;
+	}
+
+	/// <summary>On a client: the scene time of the last physics step, below 0 before the first.</summary>
+	double lastStepAt = -1;
+
+	/// <summary>On a client: scene time its physics never ran since the last frame (the engine runs at most <c>MaxFixedUpdates</c> steps a frame).</summary>
+	double droppedSinceFrame;
+
+	/// <summary>On a client: the share of scene time its physics dropped lately (over about half a second).</summary>
+	double dropShare;
+
+	/// <summary>A physics step on a client: scene time since the last step beyond one step's time was dropped (as on the host, see Doom3ScriptSystem).</summary>
+	void CountPhysicsStep()
+	{
+		double at = Time.NowDouble, step = Time.Delta;
+		if ( lastStepAt >= 0 && step > 0 )
+		{
+			double gap = at - lastStepAt - step;
+			if ( gap > step * 0.5 )
+				droppedSinceFrame += gap;
+		}
+		lastStepAt = at;
+	}
+
+	/// <summary>
+	/// What of this machine's scene time since the last frame playback leaves out: what its physics never ran, after a
+	/// single hitch. A player standing on a lift is moved by the physics, which lost that time, so the lift loses it too and
+	/// goes on from where it was; the lead it then has over <see cref="PlaybackLead"/> is taken up at up to 10% faster.
+	/// Played on through it, the lift caught up 160 ms in a few steps after a 200 ms hitch (286 units a second against its
+	/// 190) and threw its rider 19 units up. Not while this machine is slow for long (over a fifth of its time dropped
+	/// lately): playback would fall ever further behind the host.
+	/// </summary>
+	double SkippedTime => dropShare < 0.2 ? droppedSinceFrame : 0;
+
+	/// <summary>
+	/// Before each physics step on a client: what's being played back is put where it was at the host game time that this
+	/// step falls on (the playback time moved on at <see cref="playRate"/> by this machine's scene time since the last frame,
+	/// less what its physics skipped, see <see cref="SkippedTime"/>), so that its collider (a
 	/// keyframed body, moved to wherever the object is at each step) goes at an even speed and carries the player standing
 	/// on it, as <see cref="Doom3Mover.PlaceForPhysics"/> does on the host. The frame then puts it where
 	/// <see cref="Interpolate"/> has it.
@@ -1433,7 +1558,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	double? DrawPlayback()
 	{
-		if ( stepAt < 0 || stepDelta <= 0 || Math.Abs( stepPlayback.Last - stepPlayback.Previous ) > stepDelta * 4 || Math.Abs( stepPlayback.Last - playback ) > 0.25 )
+		if ( stepAt < 0 || stepDelta <= 0 || Math.Abs( stepPlayback.Last - stepPlayback.Previous ) > stepDelta * 4 * Math.Max( playRate, 0.05 ) || Math.Abs( stepPlayback.Last - playback ) > 0.25 )
 			return null;
 		double f = Math.Clamp( (Time.NowDouble - stepAt) / stepDelta, 0, 1 );
 		return stepPlayback.Previous + (stepPlayback.Last - stepPlayback.Previous) * f;
@@ -1444,15 +1569,18 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	void PlaceForPhysics()
 	{
+		if ( !IsAuthority && !Scene.IsEditor )
+			CountPhysicsStep();
 		if ( moving.Count == 0 || !hasPlayback || IsAuthority || Scene.IsEditor )
 		{
 			playbackClock.Reset();
 			return;
 		}
-		double target = playback + (Time.NowDouble - playbackAt);
+		double target = Math.Min( playback + Math.Max( 0, Time.NowDouble - playbackAt - SkippedTime ) * playRate, Math.Max( playback, newestGame ) );
 		// By a time that goes on evenly from step to step, as on the host (see Doom3ScriptSystem.PlaceForPhysics): the
-		// playback time stalls and jumps with this machine's frames and the host's messages.
-		double at = Doom3ScriptSystem.EvenPhysicsSteps ? playbackClock.Step( target, Time.Delta, 0.25 ) : target;
+		// playback time jumps after a hitch here. A step is this machine's step at the playback rate, so the clock's own
+		// rate stays about 1 (it keeps that within 0.25 to 4) however slowly the host's game time goes.
+		double at = Doom3ScriptSystem.EvenPhysicsSteps ? playbackClock.Step( target, Time.Delta * Math.Max( playRate, 0.01 ), 0.25 ) : target;
 		PlaybackTrace?.Invoke( target, at );
 		(stepPlayback, stepAt, stepDelta) = ((stepPlayback.Last, at), Time.NowDouble, Time.Delta);
 		foreach ( var t in moving )
@@ -1468,13 +1596,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			var from = snapshots[i];
 			if ( i == snapshots.Count - 1 && i > 0 && at > from.Time && Doom3ScriptSystem.EvenPhysicsSteps )
 			{
-				// The next message is late (a slow frame here or on the host): carried on at the last speed for up to
-				// MinPlaybackDelay, rather than held. Held, a lift stood still for a step and then made up for it in the next
-				// (191 units a second against 0 and 47 around it, on a hidden-desktop client), which threw its rider off.
-				// No further: carried on for 300 ms behind a slow host, the lift went 30 units too far and came back.
+				// Past the newest snapshot (the stepped clock can run a little ahead of playback): carried on at the last
+				// speed for up to two messages' game time, rather than held. Held, a lift stood still for a step and then made
+				// up for it in the next (191 units a second against 0 and 47 around it, on a hidden-desktop client), which
+				// threw its rider off. No further: carried on for 300 ms behind a slow host, the lift went 30 units too far
+				// and came back.
 				var previous = snapshots[i - 1];
 				double span = from.Time - previous.Time;
-				double ahead = Math.Min( at - from.Time, MinPlaybackDelay );
+				double ahead = Math.Min( at - from.Time, gameStep * 2 );
 				var position = span > 0 ? from.Position + (from.Position - previous.Position) * (float)(ahead / span) : from.Position;
 				Place( t, position, from.Rotation );
 				continue;
