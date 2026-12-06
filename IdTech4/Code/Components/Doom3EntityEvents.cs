@@ -68,12 +68,6 @@ static class Doom3EntityEvents
 		// A light's own events, and colour, which idLight has its own SetColor / GetColor for; then shader parms.
 		if ( Doom3Light.Of( entity ) is { } light && light.TryCall( ref c ) )
 			return true;
-		// Fog and blend lights aren't lights in the engine (MapBuilder.AddLight makes nothing for them), so there's no
-		// Doom3Light to turn on or off; the game turns them on and off as any idLight (RoE's erebus3 and phobos2/3 fogs).
-		// Nothing is drawn for them here, so that's all there is to do.
-		if ( c.Name is "On" or "Off" && entity.SpawnClass == "idLight" && entity.Key( "texture" ) is { Length: > 0 } texture
-			&& entity.Game?.Decls.FindMaterial( texture ) is { LightKind: Formats.LightKind.Fog or Formats.LightKind.Blend } )
-			return true;
 		if ( Doom3ShaderParms.TryCall( entity, ref c ) )
 			return true;
 		if ( Doom3SoundEmitter.TryCall( entity, ref c ) )
