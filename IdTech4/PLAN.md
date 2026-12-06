@@ -9,7 +9,7 @@ Written 2026-12-03 for future sessions. It covers making the campaign maps playa
 - **BFG Edition is out of scope (user, 2026-12-03):** it's less well documented and understood. That includes The Lost Mission, which only ships with BFG.
 - **Upstream:** the mount is meant to go to Facepunch/sbox-mounts eventually. Their GoldSrc mount is the model to follow: Half-Life playable in Sandbox, built on the engine's own gameplay types. See "Precedent" below.
 - **Stays in the mount:** whatever makes Doom 3 content work in any host game: entities, movers, GUIs, weapons, monsters (AI included), map scripts, level changes.
-- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, main menu, difficulty. (In scope since 2026-12-05: the PDA, as a weapon, see Phase 2; and objectives on Doom 3 maps, a notice and the PDA's list, see Phase 4.) The question to ask of each feature is "would the map look broken in Sandbox without it?"
+- **Out of scope for now (possible separate game later):** Doom 3's own player rules (stamina, flashlight rules), HUD, main menu, difficulty. (In scope since 2026-12-05: the PDA, as a weapon, see Phase 2; and, on Doom 3 maps, the parts of the HUD that map content drives: objectives, the radio (comms) window, audio logs, tips, pickup notices, location; see Phase 4. Health, armor, ammo and weapon readouts stay Sandbox's.) The question to ask of each feature is "would the map look broken in Sandbox without it?"
 - **Works outside the maps (user, 2026-12-03):** weapons, NPCs and likely other entities must work on their own too: spawned from Sandbox's spawn menu, placed in any scene, or used in another mount's map. A Doom 3 map is one place they appear, not something they depend on. Concretely:
   - Each spawnable thing is a mount prefab (as weapons and ammo already are), built from its entityDef, with everything it needs on it.
   - Nothing reaches for a map-only object (`MapInstance`, the map's script namespace, `Doom3Entity` names) without working when it's missing.
@@ -470,6 +470,14 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - **HUD notice:** a small overlay per player drawn from `hud.gui`'s objective windows only (the rest of the Doom 3 HUD stays out of scope), shown when an objective is given or completed.
   - **PDA:** the current objectives listed on the PDA's screen (Phase 2), fed the same data.
   - **Multiplayer:** objectives are map state on the host, shared by every player; each machine shows the notice, and a client that joins gets the current list without the notices replayed.
+  - **Other notices in the same overlay (user, 2026-12-05: "a few other HUD elements like the comms UI").** The overlay is `hud.gui` itself run per player with only some of its windows drawn, so each of these is the window, its named events and the state it reads, not new UI. Chosen because map content drives them and a map reads as broken without them; Sandbox's own HUD keeps health, armor, ammo, weapon icons and the crosshair, so `hud.gui`'s readouts, weapon icons, HUD lines and soul cube pulse stay off.
+    - **Radio message, the comms window** (`radioChatterUp`/`radioChatterDown`, section "RADIO MESSAGE"): shown while an `idFuncRadioChatter` (func_radiochatter; 13 on erebus1 alone) plays its sound. That entity is plain today: it needs its class (sound on the player's radio channel, the HUD events, `time` key) from the dll.
+    - **Audio log playing** (`audioLogUp`/`audioLogDown`): with the PDA's audio logs.
+    - **Tips** (`tipWindowUp`/`tipLeftWindowUp`/`tipWindowDown`, section "TOOL TIP"): `idTarget_Tip` (exists and does nothing since package 1) and the tips items give.
+    - **Pickup notices** (`pdaPickup`, `emailPickup`, `securityPickup`, `videoPickup` and their hides; `itemPickup1`–`5`, `invPickup`): with `idPDAItem`, `idTarget_GiveEmail`/`_GiveSecurity`, video disks and items.
+    - **Location** (section "LOCATION") and the **NPC name** under the cursor (`ShowNPC`/`HideNPC`): the first with `idLocationEntity`, the second with Phase 5's characters.
+    - **Air** (`noAir`/`Air`, section "Air Indicator"): only if Phase 4 does the game's air rule outdoors; otherwise off.
+    - For each, take from the dll and dhewm3 when the game raises the event, what state it sets first, and for whom (the one player, or everyone: radio and objectives are map events for all; pickups are the player's own).
   - Verify the notice against `doom3-gui-reference` (hud.gui with the objective windows up) and the timing against `doom3-script-trace` or `doom3-entity-trace` on a map that gives one early (Mars City 1).
 
 ## Phase 5: AI
