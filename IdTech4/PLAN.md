@@ -111,6 +111,17 @@ The game ships about 103 `.script` files in the `.pk4`s, under `script/`:
 
 ## Phase 1: script VM (first)
 
+**Done (user, 2026-12-06), with these known gaps carried forward** (detail in packages 5c to 5e below):
+- Doors run one frame ahead of the game for the whole move (same duration); cause not found.
+- Dormancy: the game seems to freeze far-away movers (Mars City 1's scan_anchor and security_cannon never advance in dhewm3); the mount runs every mover. Undecided; it changes script timing.
+- Two ~20 ms `Doom3Scripts` spikes on alphalabs4, not looked at.
+- Riding, untested: a client slow for long, two clients riding at once, a host stall during a client's ride, sideways or turning movers and doors on clients under the game-clock playback; bandwidth of the per-update message with many clients.
+- A client that joined before the host's first Doom 3 map doesn't follow it; script `setKey` isn't synced.
+- Never run: door `player_only`; erebus3, phobos3, erebus4's elevator `setGui`; a heavy-map trace diff; a sound-driven light against dhewm3; delta1's red light; dedicated server; the user's listening pass.
+- Fog and blend lights aren't drawn (they only answer `On`/`Off`).
+- Engine side, worth reporting upstream: the editor startup hang on 26.12.06 (`+script_warmup_startup 0`), and `MapInstance` network-spawning before properties are set.
+- By decision: the camera trails a lift by ~2.7 u at very high frame rates (Sandbox's eye easing; the base game isn't edited).
+
 The VM unblocks map progression, lets the weapons run their real scripts, and gives AI a home. It also replaces the hand-translated id code in the repo, which matters for upstreaming.
 
 ### Status (2026-12-04)
