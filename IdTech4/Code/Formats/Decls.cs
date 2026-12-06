@@ -337,6 +337,19 @@ public sealed class Decls
 	readonly Dictionary<string, EntityDecl> maps = [];
 	readonly Dictionary<string, SoundShaderDecl> sounds = [];
 	readonly List<string> errors = [];
+	readonly Dictionary<string, string> materialSources = [], modelSources = [], entitySources = [], soundSources = [];
+
+	/// <summary>The file each material's definition that's kept (the first) is in, by the material's name.</summary>
+	public IReadOnlyDictionary<string, string> MaterialSources => materialSources;
+
+	/// <summary>The file each model decl that's kept is in, by its name.</summary>
+	public IReadOnlyDictionary<string, string> ModelSources => modelSources;
+
+	/// <summary>The file each entityDef that's kept is in, by its name.</summary>
+	public IReadOnlyDictionary<string, string> EntitySources => entitySources;
+
+	/// <summary>The file each sound shader that's kept is in, by its name.</summary>
+	public IReadOnlyDictionary<string, string> SoundSources => soundSources;
 
 	/// <summary>Sound shaders by name, in lower case.</summary>
 	public IReadOnlyDictionary<string, SoundShaderDecl> Sounds => sounds;
@@ -370,7 +383,12 @@ public sealed class Decls
 		foreach ( var path in files.In( "materials", ".mtr" ) )
 			ReadFile( path, "material", ( type, name, lexer ) =>
 			{
-				if ( type == "material" && !Has( materials, name ) ) AddMaterial( MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ) );
+				if ( type == "material" && !Has( materials, name ) )
+				{
+					var material = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
+					AddMaterial( material );
+					materialSources[material.Name] = path;
+				}
 				else if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
@@ -383,15 +401,15 @@ public sealed class Decls
 		foreach ( var path in files.In( "def", ".def" ) )
 			ReadFile( path, "entitydef", ( type, name, lexer ) =>
 			{
-				if ( type == "model" && !Has( models, name ) ) models[name] = ModelDecl.Parse( name, lexer );
-				else if ( type == "entitydef" && !Has( entities, name ) ) entities[name] = EntityDecl.Parse( name, lexer );
+				if ( type == "model" && !Has( models, name ) ) { models[name] = ModelDecl.Parse( name, lexer ); modelSources[name] = path; }
+				else if ( type == "entitydef" && !Has( entities, name ) ) { entities[name] = EntityDecl.Parse( name, lexer ); entitySources[name] = path; }
 				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "sound", ".sndshd" ) )
 			ReadFile( path, "sound", ( type, name, lexer ) =>
 			{
-				if ( type == "sound" && !Has( sounds, name ) ) sounds[name] = SoundShaderDecl.Parse( name, lexer );
+				if ( type == "sound" && !Has( sounds, name ) ) { sounds[name] = SoundShaderDecl.Parse( name, lexer ); soundSources[name] = path; }
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "af", ".af" ) )

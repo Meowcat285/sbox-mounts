@@ -210,7 +210,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	{
 		if ( motion is not { } m || !m.IsMoving && !m.IsRotating || LocalPosition != appliedPosition || LocalRotation != appliedRotation )
 			return null;
-		return (m.OriginAt( time ), RotationOf( m.AnglesAt( time ) ));
+		return (m.OriginAt( time, Doom3ScriptSystem.NextFrameTime ), RotationOf( m.AnglesAt( time, Doom3ScriptSystem.NextFrameTime ) ));
 	}
 
 	/// <summary>
