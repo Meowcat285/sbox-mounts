@@ -185,6 +185,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		world.AddComponent<Doom3FrameCopy>();
 		// The engine leaves models that only blend undrawn until their materials change (see the component)
 		world.AddComponent<Doom3TranslucentDraws>();
+		// Fog and blend lights (it draws nothing on a map without them)
+		world.AddComponent<Doom3FogLights>();
 
 		for ( int number = 0; number < map.Entities.Count; number++ )
 		{
@@ -1287,9 +1289,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var material = Decls.FindMaterial( entity.Get( "texture" ) ?? (isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight") );
 		var kind = material?.LightKind ?? LightKind.Normal;
-		// Those that fog or darken what's in them aren't lights in the engine.
+		// Those that fog or blend what's in them aren't lights in the engine: Doom3FogLights draws them. Every one in the
+		// campaign is a point light; a projected one isn't drawn.
 		if ( kind is LightKind.Fog or LightKind.Blend )
-			return null;
+			return isProjected ? null : AddVolumeLight( entity, material );
 
 		// The game lights from the origin (the record holds it for the mount's shader), and casts a point light's shadows
 		// from its center, which is where the engine's light goes so that its shadows are cast from there too.
@@ -1384,6 +1387,27 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			state.BrokenModel = broken;
 		else if ( entity.Float( "health" ) != 0 && entity.Get( "model" ) is { } model && model.LastIndexOf( '.' ) is > 0 and var dot )
 			state.BrokenModel = $"{model[..dot]}_broken{model[dot..]}";
+		return go;
+	}
+
+	/// <summary>
+	/// A fog or blend light: a <see cref="Doom3Light"/> with no engine light, whose box <see cref="Doom3FogLights"/> draws from
+	/// the light's state. Its box is about <c>light_origin</c> (else <c>origin</c>) and turned by <c>light_rotation</c> (else
+	/// <c>rotation</c>), as idLight's ParseSpawnArgsToRenderLight reads them (gamex86.dll 0x1004d276, 0x1004d404); a light
+	/// with a model (cpuboss's pillars) has them apart from the model's.
+	/// </summary>
+	GameObject AddVolumeLight( MapEntity entity, MaterialDecl material )
+	{
+		var go = new GameObject( true, entity.ToString() );
+		go.WorldPosition = entity.Vector( "light_origin" ) ?? entity.Origin;
+		go.WorldRotation = entity.Floats( "light_rotation", 9 ) is { } m
+			? MapEntity.FromAxes( new Vector3( m[0], m[1], m[2] ), new Vector3( m[3], m[4], m[5] ), new Vector3( m[6], m[7], m[8] ) )
+			: entity.Rotation;
+		var size = entity.Vector( "light_radius" ) ?? new Vector3( 300 );
+		var state = go.AddComponent<Doom3Light>();
+		state.Shader = material?.Name ?? "";
+		state.IsVolume = true;
+		state.Radius = new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) );
 		return go;
 	}
 

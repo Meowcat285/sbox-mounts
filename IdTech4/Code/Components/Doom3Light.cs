@@ -41,6 +41,15 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	/// <summary>The model its model becomes when it breaks, if any.</summary>
 	[Property] public string BrokenModel { get; set; }
 
+	/// <summary>
+	/// A fog or blend light, which has no engine light: <see cref="Doom3FogLights"/> draws its box (half sizes
+	/// <see cref="Radius"/> about this object, turned with it) from its state each frame.
+	/// </summary>
+	[Property] public bool IsVolume { get; set; }
+
+	/// <summary>A fog or blend light's box half sizes (its <c>light_radius</c>).</summary>
+	[Property] public Vector3 Radius { get; set; }
+
 	bool initialized;
 	int levels, currentLevel, count, triggerCount;
 	bool breakOnTrigger, broken;
@@ -712,6 +721,11 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	void Draw( int time )
 	{
+		if ( IsVolume )
+		{
+			DrawVolume( time );
+			return;
+		}
 		if ( Components.Get<Light>( FindMode.EverythingInSelf ) is not { } light )
 			return;
 		var p = ParmsAt( time );
@@ -724,6 +738,92 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		// light (and its shadows) on and off every few frames.
 		bool lit = color.x > 0 || color.y > 0 || color.z > 0;
 		light.Enabled = lit || readsTime && (p[0] > 0 || p[1] > 0 || p[2] > 0);
+	}
+
+	// ---- Fog and blend lights
+
+	/// <summary>
+	/// A fog or blend light's stage registers now (red, green, blue, alpha, worked out with its parms, the time and its sound),
+	/// and whether its stage's condition is on. Doom3.exe hands the registers to glColor4fv as they are, without the light
+	/// scale (RB_FogPass 0x4bdf6b, RB_BlendLight 0x4bdce7), and doesn't drop a fog or blend light whose stages are all black
+	/// (R_AddLightSurfaces 0x4c9999): one that's off still draws, black (dhewm3 shot of Mars City 1's hangar fog, start_off).
+	/// </summary>
+	Vector4 volumeColor;
+	bool volumeConditionOn = true;
+
+	void DrawVolume( int time )
+	{
+		var p = ParmsAt( time );
+		if ( stage is null )
+		{
+			volumeColor = new Vector4( p[0], p[1], p[2], p[3] );
+			volumeConditionOn = true;
+			return;
+		}
+		float seconds = time * 0.001f;
+		var globals = System( Scene )?.GlobalParms;
+		float sound = readsSound ? SoundSource()?.Amplitude( time ) ?? 0 : 1;
+		volumeColor = new Vector4( stage.Color[0].Evaluate( seconds, p, globals, sound ), stage.Color[1].Evaluate( seconds, p, globals, sound ),
+			stage.Color[2].Evaluate( seconds, p, globals, sound ), stage.Color[3].Evaluate( seconds, p, globals, sound ) );
+		volumeConditionOn = stage.Condition.Evaluate( seconds, p, globals, sound ) != 0;
+	}
+
+	/// <summary>Its entity's number, for the order fog and blend lights are drawn in.</summary>
+	internal int EntityNumber => Entity?.Number ?? int.MaxValue;
+
+	MaterialDecl volumeMaterial;
+	MaterialStage volumeStage;
+	Texture volumeImage, volumeFalloff;
+
+	/// <summary>Its material's stage, image and falloff image as the fog pass needs them (again after setShader).</summary>
+	void LoadVolume()
+	{
+		var mount = Entity?.Game;
+		volumeMaterial = material;
+		volumeStage = material?.Stages.FirstOrDefault( x => x.Image is not null );
+		(volumeImage, volumeFalloff) = mount is null ? (null, null) : MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shaderOverride ?? Shader ?? "" ), false, null );
+	}
+
+	/// <summary>
+	/// Its record for <see cref="Doom3FogLights"/> (<see cref="Doom3FogLights.Texels"/> texels): its box's S, T and falloff
+	/// planes in the world (0 to 1 inside), its colour clamped to 0..1 (glColor4fv clamps), then for a fog light (0, fog
+	/// distance, 0, 0) and the box's top face as a world plane (outward, unit: Doom3.exe's frustum[5], 0x4cadc0), for a blend
+	/// light (1, source and destination blend factors, image index) and (falloff image index, 0, 0, 0). A blend light whose
+	/// stage's condition is off writes kind 2, which draws nothing (RB_BlendLight skips the stage, 0x4bdcad).
+	/// </summary>
+	internal void WriteVolume( float[] record, int start )
+	{
+		Initialize();
+		if ( volumeMaterial != material )
+			LoadVolume();
+		// Worked out for the frame drawn (cheap, and right before the light has started too)
+		DrawVolume( System( Scene )?.GameTime ?? 0 );
+		var radius = radiusOverride ?? Radius;
+		radius = new Vector3( MathF.Max( MathF.Abs( radius.x ), 1 ), MathF.Max( MathF.Abs( radius.y ), 1 ), MathF.Max( MathF.Abs( radius.z ), 1 ) );
+		var planes = LightPlanes.Point( radius ).ToWorld( WorldRotation, WorldPosition );
+		void Put( int texel, Vector4 v ) => (record[start + texel * 4], record[start + texel * 4 + 1], record[start + texel * 4 + 2], record[start + texel * 4 + 3]) = (v.x, v.y, v.z, v.w);
+		Put( 0, planes.S );
+		Put( 1, planes.T );
+		Put( 2, planes.Falloff );
+		var c = volumeColor;
+		Put( 3, new Vector4( Math.Clamp( c.x, 0, 1 ), Math.Clamp( c.y, 0, 1 ), Math.Clamp( c.z, 0, 1 ), Math.Clamp( c.w, 0, 1 ) ) );
+		var kind = (volumeMaterial ?? material)?.LightKind;
+		if ( kind == LightKind.Fog )
+		{
+			// RB_FogPass 0x4bdfa3: the fog's distance is the stage's alpha when that's over 1, else 500.
+			Put( 4, new Vector4( 0, c.w > 1 ? c.w : 500, 0, 0 ) );
+			// The top face: where the falloff plane reaches 1, as a plane a point's height above it.
+			var f = planes.Falloff;
+			float length = new Vector3( f.x, f.y, f.z ).Length;
+			Put( 5, length > 0 ? new Vector4( f.x / length, f.y / length, f.z / length, (f.w - 1) / length ) : default );
+		}
+		else if ( kind == LightKind.Blend && volumeStage is { } s )
+		{
+			Put( 4, new Vector4( volumeConditionOn ? 1 : 2, (int)s.Source, (int)s.Dest, volumeImage?.Index ?? -1 ) );
+			Put( 5, new Vector4( volumeFalloff?.Index ?? -1, 0, 0, 0 ) );
+		}
+		else
+			Put( 4, new Vector4( 2, 0, 0, 0 ) );
 	}
 
 	/// <summary>
