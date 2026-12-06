@@ -41,6 +41,13 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	[Property] public bool Toggle { get; set; }
 	[Property] public bool Crusher { get; set; }
 	[Property] public bool NoTouch { get; set; }
+
+	/// <summary>
+	/// RoE's <c>player_only</c> key (d3xp gamex86.dll: read in Spawn 0x1006c8b0, checked by 0x1006a200 from the touch
+	/// 0x1006dc19 only): only a player touching the trigger uses the door. Base's dll doesn't read it.
+	/// </summary>
+	[Property] public bool PlayerOnly { get; set; }
+
 	[Property] public bool StartOpen { get; set; }
 
 	/// <summary>Shot open in the game, so no trigger.</summary>
@@ -250,6 +257,9 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		// (0x1001f323) before the touch is handled, whether the door then opens or not.
 		Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
 		if ( NoTouch || !UseEnabled || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
+			return;
+		// Only players touch the mount's door triggers (Doom3DoorTrigger) so far; the check is for when that changes.
+		if ( PlayerOnly && activator?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is null )
 			return;
 		Use( activator );
 	}

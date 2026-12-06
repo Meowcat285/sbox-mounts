@@ -406,6 +406,16 @@ public sealed class Decls
 				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
+		// The maps of the game a mod is over, from the files the mod's replaced: Resurrection of Evil has its own
+		// def/maps.def, so in the game base's maps have no mapDef there. The mount lists them all the same (user,
+		// 2026-12-06), which needs their titles. Nothing else is taken from a replaced file.
+		foreach ( var path in files.In( "def", ".def" ) )
+			foreach ( var text in files.ReplacedTexts( path ) )
+				ReadFile( path, "entitydef", ( type, name, lexer ) =>
+				{
+					if ( type == "mapdef" && !maps.ContainsKey( name ) ) maps[name] = EntityDecl.Parse( name, lexer );
+					else Skip( lexer );
+				}, text );
 		foreach ( var path in files.In( "sound", ".sndshd" ) )
 			ReadFile( path, "sound", ( type, name, lexer ) =>
 			{
@@ -435,9 +445,9 @@ public sealed class Decls
 	}
 
 	/// <summary>Read the declarations of a file. Those that don't say what they are have the file's own type.</summary>
-	void ReadFile( string path, string defaultType, Action<string, string, Lexer> read )
+	void ReadFile( string path, string defaultType, Action<string, string, Lexer> read, string text = null )
 	{
-		var text = files.ReadText( path ).TrimEnd( '\0' );
+		text = (text ?? files.ReadText( path )).TrimEnd( '\0' );
 		foreach ( var (header, body) in SplitDecls( text ) )
 		{
 			var type = header.Length > 1 ? header[0].ToLowerInvariant() : defaultType;

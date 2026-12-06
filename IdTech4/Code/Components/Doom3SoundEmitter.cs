@@ -53,6 +53,10 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	/// <summary>The engine's sound for each slot that's heard here.</summary>
 	readonly Dictionary<SoundSlot, Playback> playing = [];
 
+	/// <summary>For tests: whether sounds may run ahead of a slow game time (see <see cref="UpdatePlayback"/>), and how many seeks were made.</summary>
+	internal static bool LetSoundsRunAhead { get; set; } = true;
+	internal static int Seeks { get; set; }
+
 	sealed class Playback
 	{
 		public SoundHandle Handle;
@@ -61,6 +65,13 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 		public float Volume = -1;
 		public float Length;
 		public bool Unplaced;
+
+		/// <summary>
+		/// How far the engine's sound is let run ahead of the game time's offset (see <see cref="UpdatePlayback"/>), and the
+		/// offset and real time it was last brought up to date at.
+		/// </summary>
+		public float Skew, LastOffset = -1;
+		public double LastReal;
 	}
 
 	bool started, reportedFailure, warnedUnsynced;
@@ -444,8 +455,8 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			}
 			if ( p is not null && p.Handle is { IsValid: false } )
 			{
-				// One that doesn't loop ended a little before the game time says: let it be.
-				if ( !loop && p.Length - offset < 0.25f )
+				// One that doesn't loop ended a little before the game time says (or as far before as it ran ahead, see Skew): let it be.
+				if ( !loop && p.Length - offset - p.Skew < 0.25f )
 					continue;
 				playing.Remove( slot );
 				p = null;
@@ -465,12 +476,36 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 				p.Volume = volume;
 			}
 			// Kept where the game time says: the engine's sound may not have been ready for a seek when it was made, and a
-			// client's game clock steps to the host's.
-			float drift = MathF.Abs( handle.Time - offset );
+			// client's game clock steps to the host's. But game time runs slower than real time while the host is too slow
+			// for its physics (Doom3ScriptSystem's droppedTime: 40% of it at 10 frames a second, on its clients too), and the
+			// engine's sound plays at real speed, so it runs ahead by the difference; pulled back for that, every sound would be
+			// sought back four times a second. What runs ahead smoothly is let be (Skew); a jump is still followed.
+			double real = RealTime.NowDouble;
+			if ( p.LastOffset >= 0 )
+			{
+				float gameStep = offset - p.LastOffset;
+				if ( loop && p.Length > 0 && gameStep < -p.Length * 0.5f )
+					gameStep += p.Length;
+				// Real time less game time since the last seek, while game time goes on (not back) and updates come often enough.
+				float realStep = (float)(real - p.LastReal);
+				if ( gameStep >= 0 && realStep < 0.5f )
+					p.Skew = MathF.Max( 0, p.Skew + realStep - gameStep );
+			}
+			(p.LastOffset, p.LastReal) = (offset, real);
+			float expected = offset + p.Skew;
+			if ( loop && p.Length > 0 )
+				expected %= p.Length;
+			float drift = MathF.Abs( handle.Time - expected );
 			if ( loop && p.Length > 0 )
 				drift = MathF.Min( drift, p.Length - drift );
+			if ( !LetSoundsRunAhead )
+				drift = loop && p.Length > 0 ? MathF.Min( MathF.Abs( handle.Time - offset ), p.Length - MathF.Abs( handle.Time - offset ) ) : MathF.Abs( handle.Time - offset );
 			if ( drift > SeekTolerance )
+			{
 				handle.Time = offset;
+				p.Skew = 0;
+				Seeks++;
+			}
 		}
 	}
 

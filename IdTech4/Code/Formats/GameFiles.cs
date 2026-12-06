@@ -61,10 +61,19 @@ public sealed class GameFiles : IDisposable
 			}
 			else
 			{
+				if ( !replaced.TryGetValue( path, out var earlier ) )
+					replaced[path] = earlier = [];
+				earlier.Add( files[path] );
 				files[path] = new Entry( archive, name );
 			}
 		}
 	}
+
+	readonly Dictionary<string, List<Entry>> replaced = [];
+
+	/// <summary>The text of the files of a path that later archives replaced, the latest first.</summary>
+	public IEnumerable<string> ReplacedTexts( string path ) =>
+		replaced.TryGetValue( path, out var earlier ) ? earlier.AsEnumerable().Reverse().Select( x => Encoding.Latin1.GetString( x.Archive.Read( x.Name ) ) ) : [];
 
 	public bool Has( string path ) => files.ContainsKey( path );
 
