@@ -759,7 +759,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		door.IsToggleKey = door.Toggle;
 		door.Crusher = Flag( value( "crusher" ) );
 		door.NoTouch = Flag( value( "no_touch" ) );
-		door.PlayerOnly = Flag( value( "player_only" ) );
+		// Only d3xp's dll reads it (base's has no "player_only" string), so a map run as base Doom 3 ignores it. Only
+		// erebus5 and erebus6 set it.
+		door.PlayerOnly = mount is ResurrectionOfEvilMount && Flag( value( "player_only" ) );
 		door.StartOpen = Flag( value( "start_open" ) );
 		door.ShootToOpen = Number( value( "health" ), 0 ) != 0;
 		door.Locked = (int)Number( value( "locked" ), 0 );

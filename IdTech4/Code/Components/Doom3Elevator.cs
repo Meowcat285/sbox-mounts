@@ -308,10 +308,20 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 
 	bool IDoom3ScriptEvents.OnScriptEvent( ref ScriptCall call )
 	{
-		if ( call.Name != "gotoFloor" )
-			return false;
-		Init();
-		GotoFloor( (int)call.Float( 0 ) );
-		return true;
+		switch ( call.Name )
+		{
+			case "gotoFloor":
+				Init();
+				GotoFloor( (int)call.Float( 0 ) );
+				return true;
+			// RoE's (d3xp gamex86.dll: event 0x1064B948 in idElevator's table, handler 0x10069430): SetGuiStates (0x10067b00)
+			// with "1" if its current floor (+0x8B4) is 1, else "2", whatever it's doing. erebus4 calls it after setGui.
+			case "setGuiStates":
+				Init();
+				if ( Doom3EntitySync.IsAuthority )
+					SetGuiStates( currentFloor == 1 ? "1" : "2" );
+				return true;
+		}
+		return false;
 	}
 }

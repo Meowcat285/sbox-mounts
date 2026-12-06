@@ -43,8 +43,14 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	[Property] public bool NoTouch { get; set; }
 
 	/// <summary>
-	/// RoE's <c>player_only</c> key (d3xp gamex86.dll: read in Spawn 0x1006c8b0, checked by 0x1006a200 from the touch
-	/// 0x1006dc19 only): only a player touching the trigger uses the door. Base's dll doesn't read it.
+	/// RoE's <c>player_only</c> key (d3xp gamex86.dll, read in Spawn 0x1006c8b0). The touch (0x1006dbc0) checks it after
+	/// no_touch, locked and opening, at 0x1006dc19 → 0x1006a200: with the key set, a toucher that isn't an idPlayer (or a
+	/// subclass; IsType against the type info 0x1064C5E8) doesn't use the door. That's the only caller: activation by
+	/// targets, sys.trigger and script open/close aren't affected. Its other use looks like monsters' navigation, not done
+	/// here: in Spawn (0x1006cc8b, unless start_open), closePortal (0x10069880) and openPortal (0x10069820) it calls 0x1003bea0
+	/// with the door's bounds, 4 and closed/open, which calls the same virtual on each entry of gameLocal's AAS list
+	/// (presumably setting an area flag over the door while it's shut; read as such, not confirmed). Base's dll doesn't read
+	/// it (see <c>MapBuilder.AddDoor</c>).
 	/// </summary>
 	[Property] public bool PlayerOnly { get; set; }
 
@@ -258,7 +264,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
 		if ( NoTouch || !UseEnabled || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
 			return;
-		// Only players touch the mount's door triggers (Doom3DoorTrigger) so far; the check is for when that changes.
+		// Only players touch the mount's door triggers (Doom3DoorTrigger) so far; the check is for when that changes. A
+		// player is anything with a PlayerController (idPlayer and its subclasses in the game).
 		if ( PlayerOnly && activator?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is null )
 			return;
 		Use( activator );
