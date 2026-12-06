@@ -232,6 +232,49 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 		LocalRotation = local.Rotation;
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
+		placedForPhysics = true;
+	}
+
+	bool placedForPhysics;
+
+	/// <summary>
+	/// Each render frame, after the game frames: drawn where its motion has it at a game time between frames, the one its
+	/// riders are drawn at (see <see cref="Doom3ScriptSystem"/>'s DrawTime), so it moves evenly every render frame.
+	/// </summary>
+	internal void PlaceForDrawing( float time )
+	{
+		if ( LocalAt( time ) is not { } local )
+			return;
+		GameObject.Flags |= GameObjectFlags.NoInterpolation;
+		LocalPosition = local.Position;
+		LocalRotation = local.Rotation;
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>
+	/// Right after the physics step it was placed for (<see cref="PlaceForPhysics"/>): back where the last game frame has
+	/// it. The keyframed body has taken the step's place by then (ScenePhysicsSystem.UpdatePhysics reads the transforms
+	/// before world.Step), so the collider still moves evenly, but what's drawn is only ever the frames' places: the
+	/// steps' places are on another clock (<see cref="SteppedClock"/>), up to 27 ms behind the frame's after a 200 ms
+	/// hitch, and near a stage's end on a slower curve, so drawing them stepped a lift back by up to 5 units for a frame
+	/// at 115 frames a second.
+	/// </summary>
+	/// <param name="always">Also when it wasn't placed for physics: at the start of an update, before the game frames run,
+	/// as it's drawn somewhere else between them (<see cref="PlaceForDrawing"/>) and the frames' events and scripts read
+	/// where it is.</param>
+	internal void RestoreFramePlace( bool always = false )
+	{
+		if ( !placedForPhysics && !always )
+			return;
+		placedForPhysics = false;
+		// Something else placed it since (setOrigin, a bind): leave that.
+		if ( motion is null || LocalPosition != appliedPosition || LocalRotation != appliedRotation )
+			return;
+		LocalPosition = motion.Origin;
+		LocalRotation = RotationOf( motion.Angles );
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
 	}
 
 	/// <summary>A point in the world, in what it's bound to (idEntity::GetLocalCoordinates, 0x10021c80).</summary>

@@ -153,7 +153,80 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		Listen( Stage.StartUpdate, 10, Update, "Doom3Scripts" );
 		Listen( Stage.StartFixedUpdate, 10, PlaceForPhysics, "Doom3MoversForPhysics" );
+		Listen( Stage.FinishFixedUpdate, 0, RestoreAfterPhysics, "Doom3MoversAfterPhysics" );
 	}
+
+	/// <summary>Movers go back to the last game frame's place once the physics step has read them (see <see cref="Doom3Mover.RestoreFramePlace"/>).</summary>
+	void RestoreAfterPhysics()
+	{
+		foreach ( var item in physics )
+			if ( item is Doom3Mover { IsValid: true } mover )
+				mover.RestoreFramePlace();
+	}
+
+	/// <summary>
+	/// Scene time the physics never ran, in seconds: the engine runs at most <c>MaxFixedUpdates</c> steps an engine frame
+	/// (Sandbox's Physics.config: 2 at 50 Hz) and drops the rest (FixedUpdate.Run clamps its step count), so below about
+	/// 25 frames a second, and over a hitch, physics time falls behind scene time. Game time leaves it out too
+	/// (user, 2026-12-05): game frames are counted from the scene time less this, so game time never goes faster than
+	/// physics and a lift's motion in physics time is what it is in game time (at 5 to 12 frames a second it was twice as
+	/// fast, with a deceleration four times as strong, and threw its riders off). At normal frame rates nothing is dropped
+	/// and this stays 0.
+	/// </summary>
+	double droppedTime;
+
+	/// <summary>What of <see cref="droppedTime"/> was found since the last update (it's found at the physics steps, which run before it).</summary>
+	double droppedSinceUpdate;
+
+	/// <summary>The scene time of the last physics step, or below 0 before the first.</summary>
+	double lastStepAt = -1;
+
+	/// <summary>A physics step: scene time between it and the last step beyond one step's time was dropped by the engine.</summary>
+	void CountPhysicsStep()
+	{
+		double at = Time.NowDouble, step = Time.Delta;
+		if ( lastStepAt >= 0 && step > 0 )
+		{
+			double gap = at - lastStepAt - step;
+			if ( gap > step * 0.5 )
+			{
+				rawDropped += gap;
+				if ( slowPhysics )
+				{
+					droppedTime += gap;
+					droppedSinceUpdate += gap;
+				}
+			}
+		}
+		lastStepAt = at;
+	}
+
+	/// <summary>Scene time dropped by the engine since the last update, whether game time leaves it out or not.</summary>
+	double rawDropped;
+
+	/// <summary>The share of scene time the engine dropped lately (over about half a second).</summary>
+	double dropShare;
+
+	/// <summary>
+	/// Whether the physics has been dropping time for a while (over a fifth of it lately), so game time leaves it out. A
+	/// single slow frame (any over 40 ms) isn't: the movers' physics clock catches up with it smoothly
+	/// (<see cref="SteppedClock"/>, riders carried through 200 ms hitches), and taking it out of game time stamped the
+	/// host's messages unevenly against its scene time, which clients play movers back by (a lift played back at half
+	/// speed for two steps threw a client's rider).
+	/// </summary>
+	bool slowPhysics;
+
+	void UpdateDropShare( double delta )
+	{
+		if ( delta <= 0 )
+			return;
+		dropShare += (Math.Min( rawDropped / delta, 1 ) - dropShare) * Math.Min( 1, delta / 0.5 );
+		rawDropped = 0;
+		slowPhysics = dropShare > 0.2;
+	}
+
+	/// <summary>A scene time with the time physics never ran taken out, which game frames are counted in.</summary>
+	double GameClock( double at ) => at - droppedTime;
 
 	/// <summary>
 	/// The game time that movers are put at for physics steps (see <see cref="PlaceForPhysics"/>), which goes on by a step's
@@ -179,7 +252,10 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	void PlaceForPhysics()
 	{
-		if ( physics.Count == 0 || Scene.IsEditor )
+		if ( Scene.IsEditor )
+			return;
+		CountPhysicsStep();
+		if ( physics.Count == 0 )
 		{
 			physicsClock.Reset();
 			return;
@@ -188,9 +264,34 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		float target = GameTimeAt( Time.NowDouble );
 		float time = EvenPhysicsSteps ? (float)physicsClock.Step( target, Time.Delta * 1000, 250 ) : target;
 		PhysicsTrace?.Invoke( target, time );
+		(stepTimes, stepDelta) = ((stepTimes.Last, time), Time.Delta);
 		foreach ( var item in physics )
 			if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
 				mover.PlaceForPhysics( time );
+	}
+
+	/// <summary>The game times movers were put at for the last two physics steps, and a step's length in seconds.</summary>
+	(float Previous, float Last) stepTimes;
+	double stepDelta;
+
+	/// <summary>
+	/// The game time movers are drawn at in this render frame: what a player standing on one is drawn at. A rider is a
+	/// physics body, and the engine draws what a fixed update sets between its last two places, the last stamped a step
+	/// after its step's time (GameTransform.UpdateInterpolatedLocal: Time.NowDouble + Time.Delta), which is where the
+	/// physics has it at the frame's time. The mover's collider got to its place for a step by that step's end, so it's
+	/// drawn the same way: between the times of the last two steps, by how far the frame is past the last step. That's
+	/// about a step behind the game frames, but it goes on evenly every render frame (drawn at the game frames alone, it
+	/// stood still in two of three frames at 200 frames a second and jumped in the third), and the rider stays put on it.
+	/// </summary>
+	double DrawTime()
+	{
+		if ( stepDelta <= 0 || lastStepAt < 0 )
+			return -1;
+		double f = Math.Clamp( (Time.NowDouble - lastStepAt) / stepDelta, 0, 1 );
+		// The clock jumped (its first step, or far behind): no in-between.
+		if ( Math.Abs( stepTimes.Last - stepTimes.Previous ) > stepDelta * 1000 * 4 )
+			return stepTimes.Last;
+		return stepTimes.Previous + (stepTimes.Last - stepTimes.Previous) * f;
 	}
 
 	/// <summary>The runtime for a mount's scripts in this scene, made if it isn't there yet, or null if they don't compile.</summary>
@@ -216,21 +317,32 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	internal long Frame => frame;
 
 	/// <summary>The game frames counted so far and the scene time the last of them was reached at, which the host sends clients.</summary>
-	internal (long Frame, double At) Clock => (frame, frameAt);
+	/// The time is scene time (with the dropped physics time added back, see <see cref="droppedTime"/>), which clients compare with the host's scene time.
+	internal (long Frame, double At) Clock => (frame, frameAt + droppedTime);
 
 	/// <summary>
 	/// The game time in milliseconds at a scene time, between frames too, from the last frame reached; from one frame
 	/// before it (a physics step can fall just before the last frame) to <see cref="MaxFramesPerUpdate"/> frames on.
+	/// Scene time the physics never ran doesn't count (see <see cref="droppedTime"/>).
 	/// </summary>
-	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (at - frameAt) / FrameTime, -1, MaxFramesPerUpdate )) * 1000.0 / 60);
+	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (GameClock( at ) - frameAt) / FrameTime, -1, MaxFramesPerUpdate )) * 1000.0 / 60);
 
 	void Update()
 	{
 		LiveMaterial.Collect();
+		// Scene time the physics didn't run since the last update isn't game time either (see droppedTime).
+		double dropped = droppedSinceUpdate;
+		droppedSinceUpdate = 0;
+		if ( !Scene.IsEditor )
+			UpdateDropShare( Time.Delta );
 		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && !globalsDirty || Scene.IsEditor )
 			return;
 		bool runs = Runs;
-		accumulated = Math.Min( accumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
+		// Movers back where the last frame had them (they're drawn behind it, see DrawTime), for the frames' events and scripts.
+		foreach ( var item in physics )
+			if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
+				mover.RestoreFramePlace( always: true );
+		accumulated = Math.Min( accumulated + Math.Max( 0, Time.Delta - dropped ), FrameTime * MaxFramesPerUpdate );
 		if ( !runs )
 			FollowHost();
 		while ( accumulated >= FrameTime )
@@ -256,7 +368,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 					runtime.RunFrame( time );
 			inFrame = false;
 		}
-		frameAt = Time.NowDouble - accumulated;
+		frameAt = GameClock( Time.NowDouble ) - accumulated;
+
+		// Movers drawn as their riders are (see DrawTime).
+		if ( DrawTime() is var drawTime and >= 0 )
+			foreach ( var item in physics )
+				if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
+					mover.PlaceForDrawing( (float)drawTime );
 
 		if ( globalsDirty )
 		{
@@ -381,10 +499,20 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( Runs )
 			return;
+		// How fast the host's game time went against its scene time since the last record: below 1 while it's too slow
+		// for its physics to keep up (see droppedTime). Taken as 1 from 0.97 up, so a normal host is followed as before.
+		if ( hasHostClock && hostAt - hostFrameAt > 0.2 && hostFrame >= this.hostFrame )
+		{
+			double rate = (hostFrame - this.hostFrame) * FrameTime / (hostAt - hostFrameAt);
+			hostRate = rate >= 0.97 ? 1 : Math.Clamp( rate, 0.1, 1 );
+		}
 		this.hostFrame = hostFrame;
 		hostFrameAt = hostAt;
 		hasHostClock = true;
 	}
+
+	/// <summary>On a client: the host's game time per its scene time, from its last two clock records (see <see cref="SetFrame"/>).</summary>
+	double hostRate = 1;
 
 	/// <summary>
 	/// On a client, before running this update's frames: where the host's frame count is now is the last one it sent,
@@ -398,7 +526,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( !hasHostClock )
 			return;
 		double hostNow = Doom3EntitySync.Get( Scene )?.HostNow ?? Time.NowDouble;
-		double target = hostFrame + (hostNow - hostFrameAt) / FrameTime;
+		double target = hostFrame + (hostNow - hostFrameAt) * hostRate / FrameTime;
 		double behind = target - (frame + accumulated / FrameTime);
 		if ( Math.Abs( behind ) > SteerLimit )
 		{
