@@ -22,6 +22,8 @@ public enum Doom3GuiEvent
 	State,
 	/// <summary>It gained (On) or lost focus: what the host decides from <see cref="Focus"/>.</summary>
 	Activate,
+	/// <summary>Another <c>.gui</c> file (Name) took its place, as RoE's <c>setGui</c> does.</summary>
+	File,
 }
 
 /// <summary>
@@ -288,6 +290,25 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		return true;
 	}
 
+	/// <summary>
+	/// Puts another <c>.gui</c> file in its place (RoE's setGui): the running GUI and its panels go, and the new one is made
+	/// from the entity's GUI keys as a map's GUI is, as the game gives a GUI it sets its entity's gui_parm keys and
+	/// gui_noninteractive (d3xp gamex86.dll 0x100205a0).
+	/// </summary>
+	void Replace( string path )
+	{
+		GuiPath = GameFiles.Normalize( path );
+		sounds.Stop();
+		root?.Delete( true );
+		root = null;
+		desktop = null;
+		cursor = null;
+		cursorType = -1;
+		Gui = null;
+		failed = false;
+		changed = true;
+	}
+
 	/// <summary>Makes the GUI and its panels once the mount and the world panel are ready. Gives whether they are.</summary>
 	bool Build()
 	{
@@ -472,6 +493,13 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			case Doom3GuiEvent.Cursor:
 			case Doom3GuiEvent.Focus:
 				return;
+			// A new GUI: nothing of the old one's matters to a client that joins later, which gets the file before the rest.
+			case Doom3GuiEvent.File:
+				stateOrder.Clear();
+				stateValues.Clear();
+				history.Clear();
+				replacedPath = name;
+				return;
 			case Doom3GuiEvent.State:
 				if ( !stateValues.ContainsKey( name ) )
 					stateOrder.Add( name );
@@ -486,16 +514,21 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		history.Add( new Recorded( kind, x, y, on, name ) );
 	}
 
+	/// <summary>The file a script put in its place (setGui), which a client that joins gets before its states; null if none did.</summary>
+	string replacedPath;
+
 	/// <summary>Whether the host has anything of it to give a client that joins.</summary>
-	internal bool HasHistory => stateOrder.Count > 0 || history.Count > 0;
+	internal bool HasHistory => replacedPath is not null || stateOrder.Count > 0 || history.Count > 0;
 
 	/// <summary>
-	/// Writes what the host kept: its key, the number of state values and each name and value, then the number of other
-	/// events and each one's kind (a byte), cursor x and y (floats), on (a byte) and name.
+	/// Writes what the host kept: its key, the file a script put in its place ("" if none), the number of state values and
+	/// each name and value, then the number of other events and each one's kind (a byte), cursor x and y (floats), on (a
+	/// byte) and name.
 	/// </summary>
 	internal void WriteHistory( ref ByteStream stream )
 	{
 		stream.Write( Key );
+		stream.Write( replacedPath ?? "" );
 		stream.Write( stateOrder.Count );
 		foreach ( var name in stateOrder )
 		{
@@ -518,6 +551,9 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	{
 		var key = stream.Read<string>();
 		var gui = focus?.Find( key );
+		var file = stream.Read<string>() ?? "";
+		if ( file.Length > 0 )
+			gui?.Apply( Doom3GuiEvent.File, 0, 0, false, file, "", Guid.Empty );
 		int states = stream.Read<int>();
 		for ( int i = 0; i < states; i++ )
 		{
@@ -562,6 +598,11 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>Runs an event on this machine's GUI. Gives the commands its scripts gave, which only the host carries out.</summary>
 	string Apply( Doom3GuiEvent kind, float x, float y, bool on, string name, string value, Guid by )
 	{
+		if ( kind == Doom3GuiEvent.File )
+		{
+			Replace( name );
+			return "";
+		}
 		if ( !EnsureGui() )
 			return "";
 		changed = true;
@@ -817,6 +858,38 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			case "guiNamedEvent":
 				if ( Numbered( guis, call.Float( 0 ) ) is { } named )
 					named.OnHost( Doom3GuiEvent.Named, 0, 0, false, call.String( 1 ), "", Guid.Empty );
+				return true;
+			// RoE's setGui (d3xp gamex86.dll 0x10022b30): a number from 1 to 3, else only a warning; the GUI is found by file
+			// (uiManager FindGui, shared, not unique), given the entity's GUI keys and put in that slot of its render entity.
+			// Here every surface of the entity that shows that slot gets it, through the host for everyone. A slot with no
+			// surface shows nothing, in the game too (there's no GUI surface to draw it on).
+			case "setGui":
+			{
+				int slot = (int)call.Float( 0 );
+				if ( slot is < 1 or > 3 )
+				{
+					Log.Warning( $"Entity '{entity.EntityName}' doesn't have a GUI {slot}" );
+					return true;
+				}
+				var path = call.String( 1 ) ?? "";
+				foreach ( var gui in guis.ToArray() )
+				{
+					if ( gui.Slot != slot )
+						continue;
+					gui.OnHost( Doom3GuiEvent.File, 0, 0, false, path, "", Guid.Empty );
+					// The entity's gui_parm keys as they are now (setGuiParm keeps gui_ keys as the entity's, which only the
+					// host has), so that clients' new GUI and a joiner's get them too, as the game's does from its spawnArgs.
+					foreach ( var (key, value) in gui.Parms.ToArray() )
+						if ( key.StartsWith( "gui_parm", StringComparison.OrdinalIgnoreCase ) )
+							gui.OnHost( Doom3GuiEvent.State, 0, 0, false, key, value ?? "", Guid.Empty );
+				}
+				return true;
+			}
+			// RoE's precacheGui (0x100202a0): FindGui with the GUI loaded and made unique, so that it's ready when it's set;
+			// nothing on the entity changes. Here the file is read into the mount's cache.
+			case "precacheGui":
+				if ( entity.Game?.Guis is { } resources )
+					resources.Load( GameFiles.Normalize( call.String( 0 ) ?? "" ) );
 				return true;
 		}
 		return false;

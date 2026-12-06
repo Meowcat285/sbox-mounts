@@ -757,6 +757,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		door.IsToggleKey = door.Toggle;
 		door.Crusher = Flag( value( "crusher" ) );
 		door.NoTouch = Flag( value( "no_touch" ) );
+		door.PlayerOnly = Flag( value( "player_only" ) );
 		door.StartOpen = Flag( value( "start_open" ) );
 		door.ShootToOpen = Number( value( "health" ), 0 ) != 0;
 		door.Locked = (int)Number( value( "locked" ), 0 );

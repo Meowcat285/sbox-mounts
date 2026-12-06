@@ -175,6 +175,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	double droppedTime;
 
+	/// <summary>Scene time taken out of game time so far (see <see cref="droppedTime"/>), which the host's messages are stamped by.</summary>
+	internal double DroppedTime => droppedTime;
+
 	/// <summary>What of <see cref="droppedTime"/> was found since the last update (it's found at the physics steps, which run before it).</summary>
 	double droppedSinceUpdate;
 
