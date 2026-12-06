@@ -193,6 +193,7 @@ public sealed class MoverMotion
 	/// </remarks>
 	public void Teleport( Vector3 origin, Vector3 angles )
 	{
+		(priorLinear, priorAngular) = (null, null);
 		// idPhysics_Parametric::SetOrigin (0x1011abf0) makes the new place the curve's base and evaluates it again.
 		var linear = LinearMotion;
 		linear.Base = origin;
@@ -233,11 +234,23 @@ public sealed class MoverMotion
 
 		float end = LinearEndTime;
 		if ( previous < end && time >= end )
+		{
+			priorLinear = LinearMotion;
 			ReachedPosition();
+		}
 		end = AngularMotion.EndTime;
 		if ( previous < end && time >= end )
+		{
+			priorAngular = AngularMotion;
 			ReachedAngles();
+		}
 	}
+
+	/// <summary>
+	/// The stage before the current one of the same move or rotation, for a time between frames that falls before the
+	/// current stage began (see <see cref="OriginAt"/>); null when the current stage is a command's first.
+	/// </summary>
+	Extrapolate? priorLinear, priorAngular;
 
 	float LinearEndTime => Spline is not null ? Spline.EndTime : LinearMotion.EndTime;
 
@@ -248,10 +261,18 @@ public sealed class MoverMotion
 	/// </summary>
 	/// <param name="time">The game time, in milliseconds.</param>
 	/// <param name="nextFrame">The time of the first game frame at or after a time (where the next stage starts).</param>
-	public Vector3 OriginAt( float time, Func<float, float> nextFrame = null ) => Spline is not null ? Spline.PositionAt( (int)time ) : Continue( LinearMotion, time, move.Stage != Stage.Finished, nextFrame );
+	/// A time before the current stage began (things are drawn up to two physics steps behind the game frames, see
+	/// Doom3ScriptSystem's DrawTime) is on the stage before it, carried on to where this one starts; on the current stage
+	/// it was held at the stage's start, and comm1's lift was drawn 6 units ahead for a frame where it went into its
+	/// deceleration, then stood still for one.
+	public Vector3 OriginAt( float time, Func<float, float> nextFrame = null ) => Spline is not null ? Spline.PositionAt( (int)time )
+		: time < LinearMotion.StartTime && priorLinear is { } prior ? Continue( prior, time, true, nextFrame )
+		: Continue( LinearMotion, time, move.Stage != Stage.Finished, nextFrame );
 
 	/// <summary>Its angles at a game time between frames, as <see cref="OriginAt"/>.</summary>
-	public Vector3 AnglesAt( float time, Func<float, float> nextFrame = null ) => Spline is not null && UseSplineAngles ? Spline.AnglesAt( (int)time ) : Continue( AngularMotion, time, rotation.Stage != Stage.Finished, nextFrame );
+	public Vector3 AnglesAt( float time, Func<float, float> nextFrame = null ) => Spline is not null && UseSplineAngles ? Spline.AnglesAt( (int)time )
+		: time < AngularMotion.StartTime && priorAngular is { } prior ? Continue( prior, time, true, nextFrame )
+		: Continue( AngularMotion, time, rotation.Stage != Stage.Finished, nextFrame );
 
 	/// <summary>How long before a stage's end <see cref="Continue"/> starts taking up the wait for the next stage.</summary>
 	const float StageWindow = 100;
@@ -353,6 +374,7 @@ public sealed class MoverMotion
 	void BeginMove()
 	{
 		lastCommand = Command.Move;
+		priorLinear = null;
 		// The game forgets which thread waited on the move here, so it would never wake; the mount wakes it instead.
 		MoveWaiting = false;
 		var delta = DestPosition - Origin;
@@ -505,6 +527,7 @@ public sealed class MoverMotion
 	/// <summary>idMover::BeginRotation (0x1005d090). Rotations ignore <see cref="Speed"/>.</summary>
 	void BeginRotation( bool stop )
 	{
+		priorAngular = null;
 		lastCommand = Command.Rotate;
 		RotateWaiting = false;
 		if ( MoveTime == 0 )

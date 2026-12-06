@@ -1275,6 +1275,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		playbackAt = Time.NowDouble;
 		if ( moving.Count == 0 )
 			return;
+		// Drawn as what stands on it is (see DrawPlayback).
+		double drawAt = DrawPlayback() ?? playback;
 		for ( int i = moving.Count - 1; i >= 0; i-- )
 		{
 			var t = moving[i];
@@ -1286,13 +1288,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				continue;
 			}
 			var snapshots = t.Snapshots;
-			while ( snapshots.Count > 1 && snapshots[1].Time <= playback )
+			while ( snapshots.Count > 1 && snapshots[1].Time <= drawAt )
 				snapshots.RemoveAt( 0 );
 			var from = snapshots[0];
 			if ( snapshots.Count == 1 )
 			{
 				Place( t, from.Position, from.Rotation );
-				if ( playback - from.Time > HostInterval )
+				if ( drawAt - from.Time > HostInterval )
 				{
 					t.Moving = false;
 					snapshots.Clear();
@@ -1300,10 +1302,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				}
 				continue;
 			}
-			if ( playback < from.Time )
+			if ( drawAt < from.Time )
 				continue;
 			var to = snapshots[1];
-			float f = (float)((playback - from.Time) / (to.Time - from.Time));
+			float f = (float)((drawAt - from.Time) / (to.Time - from.Time));
 			Place( t, from.Position.LerpTo( to.Position, f ), Rotation.Slerp( from.Rotation, to.Rotation, f ) );
 		}
 	}
@@ -1316,6 +1318,23 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// <see cref="Interpolate"/> has it.
 	/// </summary>
 	SteppedClock playbackClock;
+
+	/// <summary>The playback times of the last two physics steps, the scene time of the last and a step's length.</summary>
+	(double Previous, double Last) stepPlayback;
+	double stepAt = -1, stepDelta;
+
+	/// <summary>
+	/// The playback time what's played back is drawn at in this render frame: between the last two physics steps' times,
+	/// by how far the frame is past the last step, as the engine draws the physics bodies standing on it (see
+	/// Doom3ScriptSystem's DrawTime); null with no steps to go by, or after a jump.
+	/// </summary>
+	double? DrawPlayback()
+	{
+		if ( stepAt < 0 || stepDelta <= 0 || Math.Abs( stepPlayback.Last - stepPlayback.Previous ) > stepDelta * 4 || Math.Abs( stepPlayback.Last - playback ) > 0.25 )
+			return null;
+		double f = Math.Clamp( (Time.NowDouble - stepAt) / stepDelta, 0, 1 );
+		return stepPlayback.Previous + (stepPlayback.Last - stepPlayback.Previous) * f;
+	}
 
 	/// <summary>Called before each physics step on a client with the playback time and the time movers are put at (for tests).</summary>
 	internal static Action<double, double> PlaybackTrace { get; set; }
@@ -1332,6 +1351,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		// playback time stalls and jumps with this machine's frames and the host's messages.
 		double at = Doom3ScriptSystem.EvenPhysicsSteps ? playbackClock.Step( target, Time.Delta, 0.25 ) : target;
 		PlaybackTrace?.Invoke( target, at );
+		(stepPlayback, stepAt, stepDelta) = ((stepPlayback.Last, at), Time.NowDouble, Time.Delta);
 		foreach ( var t in moving )
 		{
 			var snapshots = t.Snapshots;
