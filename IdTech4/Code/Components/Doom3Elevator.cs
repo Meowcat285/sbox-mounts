@@ -125,7 +125,7 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 						door.BindTo( GameObject );
 					if ( inner.Components.Get<Doom3Entity>() is { } innerEntity )
 						foreach ( var key in new[] { "snd_open", "snd_close", "snd_opened" } )
-							innerEntity.Keys[key] = "";
+							Doom3EntitySync.SetKey( innerEntity, key, "" );
 				}
 				GotoFloor( pendingFloor );
 				DisableAllDoors();

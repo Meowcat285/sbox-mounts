@@ -56,9 +56,21 @@ Texture2D g_tRecords < Attribute( "Doom3FogRecords" ); SrgbRead( false ); >;
 Texture2D g_tFog < Attribute( "Doom3FogImage" ); SrgbRead( false ); >;
 Texture2D g_tFogEnter < Attribute( "Doom3FogEnterImage" ); SrgbRead( false ); >;
 
-#define GAMMA 2.2
-float3 ToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ), 1.0 / GAMMA ); }
-float3 ToLinear( float3 gammaColor ) { return pow( max( gammaColor, 0.0 ), GAMMA ); }
+// The game blended into its framebuffer, which is what was shown. The frame here is linear and is shown sRGB-encoded (no
+// tonemap or exposure on a plain camera), so the blend is done on the frame's sRGB values: then what's shown is the
+// game's blend of the colour over what's shown without it. With a pow-2.2 round trip (as the surface shader has) the
+// result was right in that space, but sRGB's linear toe shows dark values far darker than 2.2 does (0.03 shows as 0.006),
+// so thin fog over dark surfaces added about half what the game adds, or nothing at 8 bits (package 6c).
+float3 ToGamma( float3 linearColor )
+{
+	float3 c = max( linearColor, 0.0 );
+	return lerp( c * 12.92, 1.055 * pow( c, 1.0 / 2.4 ) - 0.055, step( 0.0031308, c ) );
+}
+float3 ToLinear( float3 gammaColor )
+{
+	float3 c = max( gammaColor, 0.0 );
+	return lerp( c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ), step( 0.04045, c ) );
+}
 
 // Formats/MaterialDecl.cs BlendFactor: Zero, One, SourceColor, InverseSourceColor, SourceAlpha, InverseSourceAlpha, DestColor,
 // InverseDestColor, DestAlpha, InverseDestAlpha, SourceAlphaSaturate. The frame's alpha is taken as 1.

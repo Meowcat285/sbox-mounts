@@ -198,7 +198,7 @@ static class Doom3EntityEvents
 				return true;
 			// 0x1001cc30: spawnArgs.Set and nothing else.
 			case "setKey":
-				entity.Keys[c.String( 0 )] = c.String( 1 );
+				Doom3EntitySync.SetKey( entity, c.String( 0 ), c.String( 1 ) );
 				// A door reads its lock from the "locked" spawnArg each time (0x1005f000), so this changes it.
 				if ( c.String( 0 ).Equals( "locked", StringComparison.OrdinalIgnoreCase ) && entity.Components.Get<Doom3Door>() is { } door )
 					door.Locked = (int)LeadingNumber( c.String( 1 ), true );

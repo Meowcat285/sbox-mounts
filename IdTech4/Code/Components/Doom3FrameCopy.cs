@@ -11,7 +11,8 @@ namespace IdTech4;
 /// <remarks>
 /// The game copies the screen for the first surface that reads it, after the decals and glass sorted before it; this copy
 /// is taken before anything translucent. Views of cameras that aren't components (the editor's) get no copy, and heat
-/// haze draws there as any translucent surface does.
+/// haze draws there as any translucent surface does. On a map with fog or blend lights the fog pass draws what reads the
+/// copy itself, after its blit, over a copy of its own taken then (see <see cref="Doom3FogLights.DrawnLastTag"/>).
 /// </remarks>
 [Title( "Doom 3 Frame Copy" ), Category( "Doom 3" ), Icon( "content_copy" )]
 public sealed class Doom3FrameCopy : Component

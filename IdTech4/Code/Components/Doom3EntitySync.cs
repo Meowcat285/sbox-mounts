@@ -38,8 +38,11 @@ namespace IdTech4;
 /// runs (<see cref="Doom3Spawner"/>): its number, then how many keys it was made from (int) and each key and value (strings);
 /// a client builds it if it hasn't already. A client that joins gets these first. Removing one sends 3, after which nothing
 /// is kept of it. 13, the model <c>setModel</c> gave an entity: number, then the model's name (string). 14, the host's map:
-/// its worldspawn's map name and the path its MapInstance loads it by (strings); first in a whole state, in the first
-/// message after the host's map started, and with every game clock.
+/// a number (0, unused), its worldspawn's map name and the path its MapInstance loads it by (strings), then that
+/// MapInstance's object id (a Guid, empty without one); first in a whole state, in the first message after the host's map
+/// started or went, and with every game clock. An empty name says the host holds no Doom 3 map now (it left it), the path
+/// being what its MapInstance loads instead. 15, a key set while the game runs (<see cref="SetKey"/>): number, key and
+/// value (strings); a joiner gets every such key's last value, after the entity's place.
 /// </para>
 /// <para>
 /// The host's map can change while clients are connected (its MapInstance given another map). The engine doesn't tell
@@ -48,8 +51,10 @@ namespace IdTech4;
 /// what's of the load its own map was built for (and it asked the whole state of); anything else is dropped, as numbers
 /// mean other entities in another map. When the host's load changes, the client has its own MapInstance load the host's
 /// map (or load the same one again), and its worldspawn then asks for the whole state as when it joined. A client with no
-/// MapInstance (a mount scene played directly, see <see cref="Doom3MapSource"/>) can't follow; its host can't change maps
-/// without changing scenes either.
+/// Doom 3 map yet (it joined while the host's MapInstance held another map or none) finds the MapInstance by the id in
+/// record 14. When the host's Doom 3 map goes, the clients' MapInstances are given what the host's loads now (nothing, or
+/// another map), so they drop theirs too. A client with no MapInstance (a mount scene played directly, see
+/// <see cref="Doom3MapSource"/>) can't follow; its host can't change maps without changing scenes either.
 /// </para>
 /// </summary>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -61,7 +66,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
 	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11,
-		SpawnTag = 12, ModelTag = 13, MapTag = 14;
+		SpawnTag = 12, ModelTag = 13, MapTag = 14, KeyTag = 15;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -188,6 +193,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 		/// <summary>On a client: for an entity made at run time, the keys the host made it from, until it's built.</summary>
 		public Dictionary<string, string> SpawnKeys;
+
+		/// <summary>
+		/// Keys set at run time (script <c>setKey</c>, <c>target_setkeyval</c>, a GUI's <c>setkeyval</c>, <c>setGuiParm</c>'s
+		/// <c>gui_</c> keys...), the last value of each: on the host for a joiner's whole state, on a client until it's there.
+		/// Null if none was.
+		/// </summary>
+		public Dictionary<string, string> SetKeys;
 	}
 
 	/// <summary>A change on the host that isn't a move, waiting for the next message.</summary>
@@ -201,6 +213,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public byte[] Data;
 		public string Text, Path;
 		public IReadOnlyDictionary<string, string> Keys;
+		public Guid Instance;
 
 		public Change( byte tag, int number, bool flag, float value, long frame = 0, byte[] data = null )
 		{
@@ -213,19 +226,26 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Text = null;
 			Path = null;
 			Keys = null;
+			Instance = Guid.Empty;
 		}
 	}
 
-	/// <summary>On the host: how many maps it has started, which every message says it's of; and the last one's name and path.</summary>
+	/// <summary>
+	/// On the host: how many maps it has started (and left), which every message says it's of; and the last one's name (empty
+	/// once it's gone), the path its MapInstance loads, that MapInstance's object, and its worldspawn while it's there.
+	/// </summary>
 	int mapLoad;
 	string mapName, mapPath;
+	Guid mapInstance;
+	Doom3Entity hostWorld;
 
 	/// <summary>
 	/// On a client: the host's map load as its last message said, and that map's name and path once a record 14 said them
-	/// (null until then).
+	/// (null until then; the name empty when the host holds no Doom 3 map), and the host's MapInstance's object.
 	/// </summary>
 	int hostLoad = -1;
 	string hostMapName, hostMapPath;
+	Guid hostInstance;
 
 	/// <summary>
 	/// On a client: which of the host's map loads this machine's map was built for: -1 not known yet (a map built here that
@@ -378,8 +398,40 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			this.world = null;
 			builtLoad = -1;
+			// Whatever it was told to load has taken the old map away; what comes next is matched when its worldspawn is there.
+			switching = false;
 		}
+		if ( IsAuthority && !Scene.IsEditor && hostWorld == world )
+			HostMapLeft();
 	}
+
+	/// <summary>
+	/// On the host: its map went. If its MapInstance now loads a map that isn't Doom 3's (or nothing), a new load begins
+	/// with no Doom 3 map in it: record 14 with no name and the path the MapInstance loads now, so that clients drop theirs
+	/// (or load what it loads), and a client that joins later doesn't load the old one. A Doom 3 map next (or the same one
+	/// again) starts its own load when its worldspawn starts (<see cref="MapStarted"/>).
+	/// </summary>
+	void HostMapLeft()
+	{
+		hostWorld = null;
+		var path = (mapInstance != Guid.Empty ? Scene.Directory.FindByGuid( mapInstance )?.Components.Get<MapInstance>() : null)?.MapName ?? "";
+		// Another Doom 3 map (or the same again) is coming: its worldspawn starts the next load, and clients follow that as
+		// before, at the same moment as before.
+		if ( IsDoom3Map( path ) )
+			return;
+		mapLoad++;
+		mapName = "";
+		mapPath = path;
+		Queue( MapChange() );
+	}
+
+	/// <summary>Whether a MapInstance path is a Doom 3 map's scene in an idTech 4 mount.</summary>
+	static bool IsDoom3Map( string path ) =>
+		path.EndsWith( ".scene", StringComparison.OrdinalIgnoreCase ) && Sandbox.Mounting.MountUtility.TryParse( path, out var ident )
+			&& Sandbox.Mounting.Directory.Get( ident ) is IdTech4Mount;
+
+	/// <summary>On the host: record 14 for the map it's on (see the class).</summary>
+	Change MapChange() => new( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath, Instance = mapInstance };
 
 	/// <summary>Drops everything known of the map's entities.</summary>
 	void Forget()
@@ -399,12 +451,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( !IsAuthority || Scene.IsEditor )
 			return;
 		mapLoad++;
+		hostWorld = world;
 		mapName = world.MapName ?? "";
 		// The path that this machine's MapInstance loaded it by, which a client's MapInstance can load too; else the scene
-		// that the map was built in.
-		mapPath = world.Components.Get<MapInstance>( FindMode.EverythingInAncestors )?.MapName
-			?? Scene.GetAllComponents<Doom3MapSource>().FirstOrDefault()?.Path ?? "";
-		Queue( new Change( MapTag, world.Number, false, 0 ) { Text = mapName, Path = mapPath } );
+		// that the map was built in. The MapInstance's object is in the scene the host sent, with the same id on clients, so a
+		// client that has no Doom 3 map (none to find its MapInstance by) loads it with that one.
+		var instance = world.Components.Get<MapInstance>( FindMode.EverythingInAncestors );
+		mapInstance = instance?.GameObject.Id ?? Guid.Empty;
+		mapPath = instance?.MapName ?? Scene.GetAllComponents<Doom3MapSource>().FirstOrDefault()?.Path ?? "";
+		Queue( MapChange() );
 	}
 
 	/// <summary>
@@ -436,29 +491,53 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	void Follow()
 	{
-		if ( hostMapName is null || builtLoad == hostLoad || !world.IsValid() )
+		if ( hostMapName is null || builtLoad == hostLoad )
 			return;
+		bool hostHasMap = hostMapName.Length > 0;
 		// The same map name in another mount is another map (Resurrection of Evil's mount has base's maps too).
-		if ( builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) && IsOfMount( hostMapPath, world.Mount ) )
+		if ( hostHasMap && world.IsValid() && builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) && IsOfMount( hostMapPath, world.Mount ) )
 		{
 			builtLoad = hostLoad;
 			return;
 		}
-		if ( switching )
+		// The host has no Doom 3 map and neither has this machine: nothing to follow (other maps are the engine's business).
+		if ( switching || !hostHasMap && !world.IsValid() )
 			return;
-		if ( world.Components.Get<MapInstance>( FindMode.EverythingInAncestors ) is not { } instance || string.IsNullOrEmpty( hostMapPath ) )
+		if ( FindInstance() is not { } instance || hostHasMap && string.IsNullOrEmpty( hostMapPath ) )
 		{
-			if ( !warnedNoInstance )
-				Log.Warning( $"Doom 3: the host is on {hostMapName}, and this machine's map has no MapInstance to load it with" );
-			warnedNoInstance = true;
+			if ( !warnedNoInstance && hostHasMap )
+				Log.Warning( $"Doom 3: the host is on {hostMapName}, and this machine has no MapInstance to load it with" );
+			warnedNoInstance |= hostHasMap;
 			return;
 		}
-		switching = true;
-		Log.Info( $"Doom 3: the host changed its map to {hostMapName}; loading it here" );
-		if ( instance.MapName == hostMapPath )
-			instance.UnloadMap();
-		else
+		if ( instance.MapName != hostMapPath )
+		{
+			Log.Info( hostHasMap ? $"Doom 3: the host changed its map to {hostMapName}; loading it here" : $"Doom 3: the host left its Doom 3 map; loading '{hostMapPath}' here" );
 			instance.MapName = hostMapPath;
+			switching = true;
+		}
+		else if ( world.IsValid() && builtLoad == -2 )
+		{
+			// The same map again: what's here was built for an earlier load.
+			Log.Info( $"Doom 3: the host loaded its map again; loading it here" );
+			instance.UnloadMap();
+			switching = true;
+		}
+		// Otherwise it holds or is loading that path already, and its worldspawn is matched when it's there.
+	}
+
+	/// <summary>
+	/// On a client: the MapInstance to load the host's map with: the one this machine's map is under, else the one whose
+	/// object is the host's (the host's scene is this one, objects keep their ids), else the scene's only one.
+	/// </summary>
+	MapInstance FindInstance()
+	{
+		if ( world.IsValid() && world.Components.Get<MapInstance>( FindMode.EverythingInAncestors ) is { } own )
+			return own;
+		if ( hostInstance != Guid.Empty && Scene.Directory.FindByGuid( hostInstance )?.Components.Get<MapInstance>() is { } same )
+			return same;
+		var all = Scene.GetAllComponents<MapInstance>().Take( 2 ).ToArray();
+		return all.Length == 1 ? all[0] : null;
 	}
 
 	/// <summary>Whether a map's path is in a mount: true for a path that isn't a <c>mount://</c> one, which names none.</summary>
@@ -568,6 +647,29 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			sync.Track( member.Number ).Hidden = hidden ? 1 : 0;
 			sync.Queue( new Change( HiddenTag, member.Number, hidden, 0 ) );
 		}
+	}
+
+	/// <summary>
+	/// Sets one of an entity's keys (its spawnArgs) while the game runs, as script <c>setKey</c> (gamex86.dll 0x1001cc30:
+	/// spawnArgs.Set and nothing else), <c>target_setkeyval</c>, a GUI's <c>setkeyval</c> and <c>setGuiParm</c>'s <c>gui_</c>
+	/// keys do. On the host the key goes to clients (record 15) and is kept for those that join: only keys set this way
+	/// are sent, never the map's own. On a client only the key is set; whatever else the change does (a door's lock, a GUI's
+	/// state, a light's colour) reaches it by its own record.
+	/// </summary>
+	public static void SetKey( Doom3Entity entity, string key, string value )
+	{
+		if ( !entity.IsValid() || string.IsNullOrEmpty( key ) )
+			return;
+		value ??= "";
+		(entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
+		if ( !IsAuthority || entity.Number < 0 || Get( entity.Scene ) is not { } sync )
+			return;
+		var sent = sync.Track( entity.Number ).SetKeys ??= new( StringComparer.OrdinalIgnoreCase );
+		// A script may set the same value over and over: clients have it already.
+		if ( sent.TryGetValue( key, out var last ) && last == value )
+			return;
+		sent[key] = value;
+		sync.Queue( new Change( KeyTag, entity.Number, false, 0 ) { Text = key, Path = value } );
 	}
 
 	/// <summary>The host is about to remove an entity: clients remove theirs.</summary>
@@ -747,7 +849,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				stream.Write( at );
 				// The map too, for a client that missed the message it was first in.
 				if ( mapName is not null )
-					WriteChange( ref stream, new Change( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath } );
+					WriteChange( ref stream, MapChange() );
 			}
 			// Sent even with nothing in it (22 bytes, every fixed update): clients' playback never passes the newest message's
 			// game time, so on a quiet map a mover's last place was the newest for up to a second (till the next game clock),
@@ -810,7 +912,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			stream.Write( mapLoad );
 			// Which map it is first, so that the client can tell whether it has it.
 			if ( mapName is not null )
-				WriteChange( ref stream, new Change( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath } );
+				WriteChange( ref stream, MapChange() );
 			// What was made at run time first, so that it's there before what names it.
 			if ( Doom3Spawner.Get( Scene ) is { } spawner )
 				foreach ( var spawned in spawner.Live )
@@ -830,6 +932,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					if ( master != t.SpawnMaster || position != t.SpawnPosition || rotation != t.SpawnRotation )
 						WriteTransform( ref stream, t.Number, master, position, rotation );
 				}
+				// Keys set while it ran, before what reads them could.
+				if ( t.SetKeys is not null )
+					foreach ( var (key, value) in t.SetKeys )
+						WriteChange( ref stream, new Change( KeyTag, t.Number, false, 0 ) { Text = key, Path = value } );
 				if ( t.Hidden >= 0 )
 					WriteChange( ref stream, new Change( HiddenTag, t.Number, t.Hidden == 1, 0 ) );
 				if ( t.Model is not null )
@@ -919,6 +1025,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			case MapTag:
 				stream.Write( change.Text ?? "" );
 				stream.Write( change.Path ?? "" );
+				stream.Write( change.Instance );
+				break;
+			case KeyTag:
+				stream.Write( change.Text ?? "" );
+				stream.Write( change.Path ?? "" );
 				break;
 			case SpawnTag:
 				var keys = change.Keys ?? new Dictionary<string, string>();
@@ -1005,6 +1116,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					stream.Read<int>();
 					hostMapName = stream.Read<string>() ?? "";
 					hostMapPath = stream.Read<string>() ?? "";
+					hostInstance = stream.Read<Guid>();
+					// No Doom 3 map on the host: nothing of one to wait for.
+					if ( hostMapName.Length == 0 )
+						awaiting = false;
 					Follow();
 					apply = builtLoad == load;
 					continue;
@@ -1078,6 +1193,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						if ( t.Entity.IsValid() )
 							ApplySound( t );
 						break;
+					case KeyTag:
+					{
+						var key = stream.Read<string>() ?? "";
+						var value = stream.Read<string>() ?? "";
+						(t.SetKeys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
+						if ( t.Entity.IsValid() )
+							(t.Entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
+						break;
+					}
 					default:
 						Log.Warning( $"Doom 3 entity sync: unknown record {tag}" );
 						return;
@@ -1196,6 +1320,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Remove( t );
 			return;
 		}
+		if ( t.SetKeys is not null )
+			foreach ( var (key, value) in t.SetKeys )
+				(t.Entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
 		if ( t.HasTarget )
 			MoveTo( t, true );
 		if ( t.Hidden >= 0 )

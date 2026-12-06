@@ -199,6 +199,8 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		kept.Add( model );
 
 		var go = new GameObject( false, "post process" ) { IsStatic = true };
+		// Drawn by the fog pass after its blit, where there is one (see Doom3FogLights.DrawnLastTag)
+		go.Tags.Add( Doom3FogLights.DrawnLastTag );
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = model;
 		renderer.RenderType = shadows ? ModelRenderer.ShadowRenderType.On : ModelRenderer.ShadowRenderType.Off;
