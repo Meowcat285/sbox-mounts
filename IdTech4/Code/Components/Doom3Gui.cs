@@ -707,7 +707,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 				// setkeyval entity key value.
 				case "setkeyval":
 					if ( words.Count > 3 && Doom3ScriptSystem.Get( Scene )?.Find( words[1], GameObject ) is { } target )
-						target.Keys[words[2]] = words[3];
+						Doom3EntitySync.SetKey( target, words[2], words[3] );
 					break;
 				// setshaderparm index value (0x10024e27): the GUI's entity's parm, atoi and atof.
 				case "setshaderparm":
@@ -818,7 +818,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		if ( key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
 		{
 			if ( Entity.IsValid() )
-				Entity.Keys[key] = value;
+				Doom3EntitySync.SetKey( Entity, key, value );
 			Parms[key.ToLowerInvariant()] = value;
 		}
 		OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, Guid.Empty );

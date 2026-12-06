@@ -42,12 +42,26 @@ public sealed class Doom3FogLights : Component
 	/// <summary>The most lights drawn at once (the campaign's most on one map is 37, phobos1).</summary>
 	public const int MaxLights = 128;
 
+	/// <summary>
+	/// What the map draws after everything else (heat haze and other surfaces that read the screen, see
+	/// <c>MapBatches.BuildPostProcess</c>) is tagged so. The game draws those after the fog and blend lights (RB_STD_DrawView
+	/// 0x4be5e4: RB_STD_FogAllLights, then the post-process shader passes), so while the pass is on, cameras leave them out
+	/// and the pass draws them itself after its blit, with the frame copied again for them to bend (fog included, as the
+	/// game's <c>_currentRender</c> is taken for the first of them).
+	/// </summary>
+	public const string DrawnLastTag = "doom3_drawn_last";
+
 	CommandList list;
 	Material material;
 	Texture records;
 	float[] data;
 	readonly HashSet<CameraComponent> cameras = [];
 	readonly List<Doom3Light> lights = [];
+
+	/// <summary>The renderers of what's drawn last that the list draws, looked for now and then (they can be made and removed).</summary>
+	readonly List<Renderer> drawnLast = [];
+	RealTimeSince sinceScan;
+	bool scanned;
 
 	static Texture fogImage, fogEnterImage;
 
@@ -67,6 +81,8 @@ public sealed class Doom3FogLights : Component
 		lights.Sort( ( a, b ) => a.EntityNumber.CompareTo( b.EntityNumber ) );
 		if ( !Make() )
 			return;
+		if ( ScanDrawnLast() )
+			Record();
 
 		int count = Math.Min( lights.Count, MaxLights );
 		Array.Clear( data );
@@ -80,7 +96,10 @@ public sealed class Doom3FogLights : Component
 		foreach ( var camera in Scene.GetAllComponents<CameraComponent>() )
 		{
 			if ( cameras.Add( camera ) )
+			{
 				camera.AddCommandList( list, Stage.AfterTransparent, 0 );
+				camera.RenderExcludeTags.Add( DrawnLastTag );
+			}
 		}
 		cameras.RemoveWhere( x => !x.IsValid() );
 	}
@@ -97,11 +116,44 @@ public sealed class Doom3FogLights : Component
 		fogImage ??= FogImages.Fog();
 		fogEnterImage ??= FogImages.FogEnter();
 		list = new CommandList( "Doom 3 fog and blend lights" );
+		scanned = false;
+		ScanDrawnLast();
+		Record();
+		return true;
+	}
+
+	/// <summary>What the list does: copy the frame, the blit, then what's drawn last over a new copy.</summary>
+	void Record()
+	{
+		list.Reset();
 		list.Attributes.GrabFrameTexture( FrameAttribute );
 		list.Attributes.Set( RecordsAttribute, records );
 		list.Attributes.Set( FogAttribute, fogImage );
 		list.Attributes.Set( EnterAttribute, fogEnterImage );
 		list.Blit( material );
+		if ( drawnLast.Count == 0 )
+			return;
+		list.Attributes.GrabFrameTexture( Doom3FrameCopy.Attribute );
+		foreach ( var renderer in drawnLast )
+			list.DrawRenderer( renderer );
+	}
+
+	/// <summary>Looks for what's drawn last (every half second, or at once if one went). Gives whether that changed.</summary>
+	bool ScanDrawnLast()
+	{
+		bool gone = drawnLast.Any( x => !x.IsValid() || !x.Active );
+		if ( scanned && !gone && sinceScan < 0.5f )
+			return false;
+		scanned = true;
+		sinceScan = 0;
+		var found = Scene.FindAllWithTag( DrawnLastTag )
+			.Select( x => x.Components.Get<Renderer>() )
+			.Where( x => x.IsValid() && x.Active )
+			.ToList();
+		if ( found.SequenceEqual( drawnLast ) )
+			return false;
+		drawnLast.Clear();
+		drawnLast.AddRange( found );
 		return true;
 	}
 
@@ -109,8 +161,11 @@ public sealed class Doom3FogLights : Component
 	{
 		foreach ( var camera in cameras )
 		{
-			if ( camera.IsValid() && list is not null )
+			if ( !camera.IsValid() )
+				continue;
+			if ( list is not null )
 				camera.RemoveCommandList( list );
+			camera.RenderExcludeTags.Remove( DrawnLastTag );
 		}
 		cameras.Clear();
 	}
@@ -119,6 +174,7 @@ public sealed class Doom3FogLights : Component
 	{
 		Detach();
 		list = null;
+		drawnLast.Clear();
 		records?.Dispose();
 		records = null;
 	}

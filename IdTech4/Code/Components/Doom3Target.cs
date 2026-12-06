@@ -138,7 +138,7 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 			foreach ( var target in targets )
 				Doom3ShaderParms.For( target )?.SetParm( i, parm );
 			if ( toggle && parm is 0 or 1 )
-				entity.Keys[$"shaderParm{i}"] = ((int)parm ^ 1).ToString( "F6", System.Globalization.CultureInfo.InvariantCulture );
+				Doom3EntitySync.SetKey( entity, $"shaderParm{i}", ((int)parm ^ 1).ToString( "F6", System.Globalization.CultureInfo.InvariantCulture ) );
 		}
 	}
 
@@ -180,7 +180,7 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 					continue;
 				var key = pair[..split];
 				var value = pair[(split + 1)..];
-				target.Keys[key] = value;
+				Doom3EntitySync.SetKey( target, key, value );
 				// A door's lock is its "locked" spawnArg (IsLocked 0x1005f000 reads it each time), which admin's
 				// target_setkeyval sets.
 				if ( key.Equals( "locked", StringComparison.OrdinalIgnoreCase ) && target.Components.Get<Doom3Door>() is { } door )

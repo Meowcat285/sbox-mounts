@@ -1113,6 +1113,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	GameObject AddLastChild( GameObject parent, Model model, IEnumerable<Surface3D> surfaces, Transform? world )
 	{
 		var child = new GameObject( parent, true, "post process" );
+		child.Tags.Add( Doom3FogLights.DrawnLastTag );
 		if ( world is { } transform )
 			child.WorldTransform = transform;
 		var renderer = child.AddComponent<ModelRenderer>();
