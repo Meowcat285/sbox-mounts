@@ -557,16 +557,19 @@ public abstract class IdTech4Mount : BaseGameMount
 		text?.StartsWith( '#' ) == true && Files is not null ? (strings ??= ReadStrings()).GetValueOrDefault( text, text ) : text;
 
 	/// <summary>
-	/// The game's text in English, by the names that stand in for it: <c>strings/english.lang</c>, then numbered ones
-	/// (Doom3.exe has the name <c>strings/english%.3i.lang</c>; Resurrection of Evil ships <c>english001.lang</c>, which
-	/// shares no name with base's <c>english.lang</c>, so which would win doesn't arise). How the exe walks the numbers wasn't
-	/// looked up.
+	/// The game's text in English, by the names that stand in for it: every <c>strings/*.lang</c> whose name starts with the
+	/// language, in name order. Doom3.exe lists <c>strings</c> for <c>.lang</c> files, sorted (0x422588), and goes by the
+	/// names against <c>sys_lang</c> (0x420c50; read far enough to see the names cut and compared, not every branch);
+	/// <c>strings/english%.3i.lang</c> is only the localizeGuis command's. Resurrection of Evil ships <c>english001.lang</c>
+	/// and <c>englishctf.lang</c> (its CTF maps' titles, <c>#str_11600</c> and on), which share no name with base's
+	/// <c>english.lang</c>, so which would win doesn't arise.
 	/// </summary>
 	Dictionary<string, string> ReadStrings()
 	{
 		var strings = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
-		var files = new[] { "strings/english.lang" }.Concat( Enumerable.Range( 0, 1000 ).Select( x => $"strings/english{x:000}.lang" ) );
-		foreach ( var path in files.Where( Files.Has ) )
+		var files = Files.Paths.Where( x => x.StartsWith( "strings/english", StringComparison.OrdinalIgnoreCase ) && x.EndsWith( ".lang", StringComparison.OrdinalIgnoreCase ) && x.IndexOf( '/', "strings/".Length ) < 0 )
+			.Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase );
+		foreach ( var path in files )
 		{
 			var scanner = new Scanner( Files.Read( path ) );
 			scanner.Expect( '{' );
