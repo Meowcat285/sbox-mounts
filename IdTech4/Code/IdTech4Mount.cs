@@ -27,8 +27,9 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	/// <summary>The number of the first archive of <see cref="OwnFolder"/> in <see cref="Files"/>.</summary>
 	int ownArchives;
-	readonly Dictionary<string, TextureLoader> textures = [];
-	readonly Dictionary<string, MaterialLoader> materials = [];
+	/// <summary>The names of the images the game has, listed or not.</summary>
+	readonly HashSet<string> textures = [];
+	readonly HashSet<string> materials = [];
 	readonly Dictionary<ImageProgram, WeakReference<Texture>> programs = [];
 	readonly Dictionary<string, WeakReference<Texture>> cubes = [];
 	readonly Dictionary<string, WeakReference<Material>> builtMaterials = [];
@@ -104,15 +105,67 @@ public abstract class IdTech4Mount : BaseGameMount
 		foreach ( var error in Decls.Errors )
 			Log.Trace( error );
 
+		hidden = new( StringComparer.OrdinalIgnoreCase );
 		AddTextures( context );
 		AddMaterials( context );
 		AddModels( context );
 		AddSounds( context );
 		AddWeapons( context );
 		AddMaps( context );
+		AddHiddenFolders( context );
 
 		IsMounted = true;
 		return Task.CompletedTask;
+	}
+
+	/// <summary>
+	/// Whether a file is this game's own: from an archive of <see cref="OwnFolder"/>, which is every file for a game that's in
+	/// one folder. Those of an earlier folder (base's, for Resurrection of Evil) are listed by that game's mount.
+	/// </summary>
+	bool IsOwn( string path ) => ownArchives == 0 || path is not null && Files.ArchiveOf( path ) >= ownArchives;
+
+	/// <summary>The resources that aren't listed (see <see cref="HiddenFolderLoader"/>), by their paths in the mount, with extensions.</summary>
+	Dictionary<string, (ResourceType Type, Func<ResourceLoader> Make)> hidden = new( StringComparer.OrdinalIgnoreCase );
+
+	static readonly Dictionary<ResourceType, string> extensions = new()
+	{
+		{ ResourceType.Model, ".vmdl" }, { ResourceType.Scene, ".scene" }, { ResourceType.Texture, ".vtex" }, { ResourceType.Sound, ".vsnd" },
+		{ ResourceType.Material, ".vmat" }, { ResourceType.PrefabFile, ".prefab" },
+	};
+
+	/// <summary>
+	/// A resource of the game's own is listed as before; one that isn't (see <see cref="IsOwn"/>) isn't registered, but still
+	/// loads by its path, through <see cref="HiddenFolderLoader"/>. One at the top of the mount can't be, so it's listed.
+	/// </summary>
+	void Add( MountContext context, ResourceType type, string path, Func<ResourceLoader> make, bool own )
+	{
+		path = path.Replace( '\\', '/' ).Trim( '/' );
+		if ( own || !path.Contains( '/' ) )
+		{
+			context.Add( type, path, make() );
+			return;
+		}
+		if ( extensions.TryGetValue( type, out var extension ) && !path.EndsWith( extension, StringComparison.OrdinalIgnoreCase ) )
+			path += extension;
+		hidden[path] = (type, make);
+	}
+
+	/// <summary>A loader for a resource that isn't listed, by its path in the mount, or null if there's none.</summary>
+	internal ResourceLoader MakeHidden( string path, out ResourceType type )
+	{
+		if ( hidden.TryGetValue( path, out var entry ) )
+		{
+			type = entry.Type;
+			return entry.Make();
+		}
+		type = default;
+		return null;
+	}
+
+	void AddHiddenFolders( MountContext context )
+	{
+		foreach ( var folder in hidden.Keys.Select( x => x[..x.IndexOf( '/' )] ).Distinct( StringComparer.OrdinalIgnoreCase ) )
+			context.Add( ResourceType.None, folder, new HiddenFolderLoader() );
 	}
 
 	void AddTextures( MountContext context )
@@ -123,11 +176,11 @@ public abstract class IdTech4Mount : BaseGameMount
 			.Where( x => !x.StartsWith( "addnormals/" ) && !x.StartsWith( "heightmap/" ) && !x.StartsWith( "makealpha/" ) && !x.StartsWith( "makeintensity/" ) );
 		foreach ( var name in names )
 		{
-			if ( textures.ContainsKey( name ) )
+			if ( !textures.Add( name ) )
 				continue;
-			var loader = new TextureLoader( name );
-			textures[name] = loader;
-			context.Add( ResourceType.Texture, name, loader );
+			// Its own if either of its files is (a replaced image).
+			var path = name;
+			Add( context, ResourceType.Texture, name, () => new TextureLoader( path ), IsOwn( $"{name}.tga" ) || IsOwn( $"dds/{name}.dds" ) );
 		}
 	}
 
@@ -137,38 +190,40 @@ public abstract class IdTech4Mount : BaseGameMount
 		{
 			if ( decl.IsInvisible || decl.IsLight || ExcludedMaterials.Any( x => decl.Name.StartsWith( x ) ) )
 				continue;
+			bool own = IsOwn( Decls.MaterialSources.GetValueOrDefault( decl.Name ) );
 			if ( decl.IsSky )
 			{
+				var sky = decl;
 				if ( SkyCube( decl ) is not null )
-					context.Add( ResourceType.Material, decl.Name, new SkyLoader( decl ) );
+					Add( context, ResourceType.Material, decl.Name, () => new SkyLoader( sky ), own );
 				continue;
 			}
-			AddMaterial( context, decl.Name );
+			if ( !materials.Add( decl.Name ) )
+				continue;
+			var name = decl.Name;
+			Add( context, ResourceType.Material, name, () => new MaterialLoader( name ), own );
 		}
-	}
-
-	void AddMaterial( MountContext context, string name )
-	{
-		if ( materials.ContainsKey( name ) )
-			return;
-		var loader = new MaterialLoader( name );
-		materials[name] = loader;
-		context.Add( ResourceType.Material, name, loader );
 	}
 
 	void AddModels( MountContext context )
 	{
 		var skins = new ModelSkins( Decls );
 		var props = new ModelProps( Decls );
-		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".lwo" ) || x.EndsWith( ".ase" ) ) )
-			context.Add( ResourceType.Model, path, new ModelLoader( path, skins, props.Find( path ) ) { Flags = ResourceFlags.NeverRagdoll } );
+		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".lwo" ) || x.EndsWith( ".ase" ) ).ToArray() )
+		{
+			var prop = props.Find( path );
+			Add( context, ResourceType.Model, path, () => new ModelLoader( path, skins, prop ) { Flags = ResourceFlags.NeverRagdoll }, IsOwn( path ) );
+		}
 
 		var skeletons = Decls.Models.Values.Select( x => (Decl: x, Decls.Resolve( x ).Mesh) ).Where( x => x.Mesh is not null ).ToLookup( x => x.Mesh, x => x.Decl );
 		var actors = ActorModels();
-		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".md5mesh" ) ) )
+		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".md5mesh" ) ).ToArray() )
 		{
 			var decls = skeletons[path].ToArray();
-			context.Add( ResourceType.Model, path, new SkinnedModelLoader( path, skins, decls, decls.Any( x => actors.Contains( x.Name ) ) ) );
+			bool isActor = decls.Any( x => actors.Contains( x.Name ) );
+			// Its own also if a model decl of it is (new animations for a mesh of base's).
+			bool own = IsOwn( path ) || decls.Any( x => IsOwn( Decls.ModelSources.GetValueOrDefault( x.Name ) ) );
+			Add( context, ResourceType.Model, path, () => new SkinnedModelLoader( path, skins, decls, isActor ), own );
 		}
 	}
 
@@ -186,13 +241,14 @@ public abstract class IdTech4Mount : BaseGameMount
 	{
 		// Every file can loop: an entity's s_looping key loops a shader that doesn't. The game's default sound (what a missing
 		// shader plays) is at the root.
-		foreach ( var path in Files.Paths.Where( x => (x.StartsWith( "sound/" ) || x == DefaultSoundFile) && (x.EndsWith( ".wav" ) || x.EndsWith( ".ogg" )) ) )
+		foreach ( var path in Files.Paths.Where( x => (x.StartsWith( "sound/" ) || x == DefaultSoundFile) && (x.EndsWith( ".wav" ) || x.EndsWith( ".ogg" )) ).ToArray() )
 		{
-			context.Add( ResourceType.Sound, path, new SoundFileLoader( path, false ) );
-			context.Add( ResourceType.Sound, $"{path}.loop", new SoundFileLoader( path, true ) { Flags = ResourceFlags.DeveloperOnly } );
+			bool own = IsOwn( path );
+			Add( context, ResourceType.Sound, path, () => new SoundFileLoader( path, false ), own );
+			Add( context, ResourceType.Sound, $"{path}.loop", () => new SoundFileLoader( path, true ) { Flags = ResourceFlags.DeveloperOnly }, own );
 		}
-		foreach ( var shader in Decls.Sounds.Values )
-			context.Add( ResourceType.GameResource, SoundPath( shader.Name ), new SoundShaderLoader( shader ) );
+		foreach ( var (name, shader) in Decls.Sounds )
+			Add( context, ResourceType.GameResource, SoundPath( shader.Name ), () => new SoundShaderLoader( shader ), IsOwn( Decls.SoundSources.GetValueOrDefault( name ) ) );
 	}
 
 	static string SoundPath( string shader ) => $"sounds/{shader.ToLowerInvariant()}.sound";
@@ -442,16 +498,24 @@ public abstract class IdTech4Mount : BaseGameMount
 				projectiles[weapon.Projectile.Name] = weapon.Projectile;
 		}
 
+		bool OwnEntity( string name ) => IsOwn( Decls.EntitySources.GetValueOrDefault( name.ToLowerInvariant() ) );
+
 		ammoLimits = WeaponDecls.ReadAmmoLimits( Decls );
 		var names = Decls.Entities.GetValueOrDefault( "ammo_names" );
+		// The limits are the player's (see WeaponDecls.ReadAmmoLimits), so they're this game's own if its player is.
+		bool ownAmmo = OwnEntity( "player_doommarine" );
 		foreach ( var (type, limit) in ammoLimits )
 		{
 			var title = Localize( names is null ? null : Decls.ValueOf( names, type ) ) ?? type;
-			context.Add( ResourceType.GameResource, AmmoPath( type ), new AmmoLoader( title, limit ) );
+			Add( context, ResourceType.GameResource, AmmoPath( type ), () => new AmmoLoader( title, limit ), ownAmmo );
 		}
 
+		// Those that aren't listed don't have the spawn menu's tags either: it finds prefabs by tag alone.
 		foreach ( var weapon in weapons.Values )
-			context.Add( ResourceType.PrefabFile, WeaponPath( weapon.Name ), new WeaponPrefabLoader( weapon ) { Tags = { "weapon" } } );
+		{
+			bool own = OwnEntity( weapon.Name );
+			Add( context, ResourceType.PrefabFile, WeaponPath( weapon.Name ), () => own ? new WeaponPrefabLoader( weapon ) { Tags = { "weapon" } } : new WeaponPrefabLoader( weapon ), own );
+		}
 
 		// Items that give nothing but ammo.
 		foreach ( var entity in Decls.Entities.Values.Where( x => Decls.ValueOf( x, "spawnclass" ) == "idItem" && Decls.ValueOf( x, "inv_weapon" ) is null ) )
@@ -462,7 +526,15 @@ public abstract class IdTech4Mount : BaseGameMount
 				continue;
 			int amount = (int)(Lexer.TryParse( Decls.ValueOf( entity, ammo.Key ) ?? "", out float value ) ? value : 0);
 			var title = Localize( Decls.ValueOf( entity, "inv_name" ) ) ?? entity.Name;
-			context.Add( ResourceType.PrefabFile, AmmoPrefabPath( entity.Name ), new AmmoPrefabLoader( title, GameFiles.Normalize( model ), ammo.Type, amount, Decls.ValueOf( entity, "snd_acquire" ) ) { Tags = { "ammo" } } );
+			var sound = Decls.ValueOf( entity, "snd_acquire" );
+			bool own = OwnEntity( entity.Name );
+			Add( context, ResourceType.PrefabFile, AmmoPrefabPath( entity.Name ), () =>
+			{
+				var loader = new AmmoPrefabLoader( title, GameFiles.Normalize( model ), ammo.Type, amount, sound );
+				if ( own )
+					loader.Tags.Add( "ammo" );
+				return loader;
+			}, own );
 		}
 	}
 
@@ -527,7 +599,7 @@ public abstract class IdTech4Mount : BaseGameMount
 	{
 		if ( programs.TryGetValue( image, out var weak ) && weak.TryGetTarget( out var found ) && found.IsValid() )
 			return found;
-		if ( image.IsFile && !textures.ContainsKey( image.Name ) )
+		if ( image.IsFile && !textures.Contains( image.Name ) )
 			return null;
 
 		var texture = CreateTexture( image.IsFile ? $"mount://{Ident}/{image.Name}.vtex" : null, image );
@@ -681,6 +753,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		guis = null;
 		textures.Clear();
 		materials.Clear();
+		hidden = new( StringComparer.OrdinalIgnoreCase );
 		programs.Clear();
 		cubes.Clear();
 		builtMaterials.Clear();

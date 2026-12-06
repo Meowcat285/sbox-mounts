@@ -19,6 +19,55 @@ internal interface IDoom3Physics
 }
 
 /// <summary>
+/// A time for physics steps that follows another time which stalls and jumps from step to step (a game time that frames
+/// are dropped from, a client's playback of the host's messages), but goes on by nearly the same amount each step, so that
+/// what's placed by it before each step changes speed by at most a tenth of its speed a step. It goes on by a step's time
+/// at a rate, and the rate is steered (by at most 0.1 a step) toward the rate the followed time goes at plus what closes
+/// the gap in a few steps. The rate isn't 1 when the engine runs fewer physics steps than the time it has: the Sandbox
+/// game's project settings allow 2 a frame (Physics.config MaxFixedUpdates), 40 ms, while the game runs up to 83 ms a
+/// frame, so below 25 frames a second it goes at up to about twice a step's time a step. It jumps to the followed time
+/// when it's further off than a limit.
+/// </summary>
+internal struct SteppedClock
+{
+	double value, rate, lastTarget, targetRate;
+	bool started;
+
+	/// <summary>How many steps it means to take to close a gap.</summary>
+	const double CloseSteps = 3;
+
+	/// <summary>How much the rate may change in a step.</summary>
+	const double MaxRateChange = 0.1;
+
+	/// <param name="target">The time to follow, at this step.</param>
+	/// <param name="step">How long a step is, in the same unit.</param>
+	/// <param name="limit">How far off it may be before it jumps to the target.</param>
+	public double Step( double target, double step, double limit )
+	{
+		if ( !started )
+		{
+			(value, rate, lastTarget, targetRate, started) = (target, 1, target, 1, true);
+			return value;
+		}
+		// The followed time's rate, smoothed over a few steps: it comes in uneven amounts.
+		targetRate += ((target - lastTarget) / step - targetRate) * 0.2;
+		lastTarget = target;
+		value += step * rate;
+		double off = target - value;
+		if ( Math.Abs( off ) > limit )
+		{
+			(value, rate) = (target, Math.Clamp( targetRate, 0.25, 4 ));
+			return value;
+		}
+		double wanted = Math.Clamp( targetRate + off / (step * CloseSteps), 0.25, 4 );
+		rate += Math.Clamp( wanted - rate, -MaxRateChange, MaxRateChange );
+		return value;
+	}
+
+	public void Reset() => started = false;
+}
+
+/// <summary>
 /// Runs Doom 3 scripts in a scene: one <see cref="ScriptRuntime"/> per mount, made when something first needs it (a
 /// map starting its script, later a weapon or a monster), so that scripted things work in any scene, not only in a
 /// Doom 3 map. Scripts run on the host only, at the game's 60 frames a second. Clients count the frames too and run
@@ -81,6 +130,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	public int GameTime => (int)Math.Ceiling( frame * 1000.0 / 60 );
 
+	/// <summary>The game time of the first frame at or after a game time in milliseconds (see <see cref="GameTime"/>).</summary>
+	internal static float NextFrameTime( float time )
+	{
+		long n = (long)Math.Floor( time * 60 / 1000.0 );
+		while ( Math.Ceiling( n * 1000.0 / 60 ) < time )
+			n++;
+		return (float)Math.Ceiling( n * 1000.0 / 60 );
+	}
+
 	/// <summary>Whether a script frame is being run now (posted events, physics, threads).</summary>
 	bool inFrame;
 
@@ -98,15 +156,38 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	}
 
 	/// <summary>
+	/// The game time that movers are put at for physics steps (see <see cref="PlaceForPhysics"/>), which goes on by a step's
+	/// time each step.
+	/// </summary>
+	SteppedClock physicsClock;
+
+	/// <summary>Whether movers are put at <see cref="physicsClock"/>'s time rather than the step's game time itself (for comparing the two).</summary>
+	internal static bool EvenPhysicsSteps { get; set; } = true;
+
+	/// <summary>Called before each physics step with the step's game time and the time movers are put at (for tests).</summary>
+	internal static Action<float, float> PhysicsTrace { get; set; }
+
+	/// <summary>
 	/// Before each physics step: the movers that run here are put where their motion has them at the step's time (see
-	/// <see cref="Doom3Mover.PlaceForPhysics"/>), so that players standing on them are carried along.
+	/// <see cref="Doom3Mover.PlaceForPhysics"/>), so that players standing on them are carried along. Not at the step's game
+	/// time itself: after a slow engine frame the next step's scene time was 120 to 300 ms after the last one's, and
+	/// <see cref="GameTimeAt"/> holds at <see cref="MaxFramesPerUpdate"/> frames past the last frame, so comm1's lift moved
+	/// 89 ms' way in one step (842 units a second) and not at all in the next. Either gives its rider a speed against it
+	/// over the Sandbox player's limit for staying on the ground (140 up, PlayerController.Ground.cs CategorizeGround), and
+	/// the rider flew off. Each step moves them on by its own time, steered back toward the step's game time a little at a
+	/// time (see <see cref="SteppedClock"/>).
 	/// </summary>
 	void PlaceForPhysics()
 	{
 		if ( physics.Count == 0 || Scene.IsEditor )
+		{
+			physicsClock.Reset();
 			return;
+		}
 		bool runs = Runs;
-		float time = GameTimeAt( Time.NowDouble );
+		float target = GameTimeAt( Time.NowDouble );
+		float time = EvenPhysicsSteps ? (float)physicsClock.Step( target, Time.Delta * 1000, 250 ) : target;
+		PhysicsTrace?.Invoke( target, time );
 		foreach ( var item in physics )
 			if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
 				mover.PlaceForPhysics( time );

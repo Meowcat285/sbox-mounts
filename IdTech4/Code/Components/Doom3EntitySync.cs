@@ -1315,11 +1315,23 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// on it, as <see cref="Doom3Mover.PlaceForPhysics"/> does on the host. The frame then puts it where
 	/// <see cref="Interpolate"/> has it.
 	/// </summary>
+	SteppedClock playbackClock;
+
+	/// <summary>Called before each physics step on a client with the playback time and the time movers are put at (for tests).</summary>
+	internal static Action<double, double> PlaybackTrace { get; set; }
+
 	void PlaceForPhysics()
 	{
 		if ( moving.Count == 0 || !hasPlayback || IsAuthority || Scene.IsEditor )
+		{
+			playbackClock.Reset();
 			return;
-		double at = playback + (Time.NowDouble - playbackAt);
+		}
+		double target = playback + (Time.NowDouble - playbackAt);
+		// By a time that goes on evenly from step to step, as on the host (see Doom3ScriptSystem.PlaceForPhysics): the
+		// playback time stalls and jumps with this machine's frames and the host's messages.
+		double at = Doom3ScriptSystem.EvenPhysicsSteps ? playbackClock.Step( target, Time.Delta, 0.25 ) : target;
+		PlaybackTrace?.Invoke( target, at );
 		foreach ( var t in moving )
 		{
 			var snapshots = t.Snapshots;
@@ -1331,6 +1343,18 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			while ( i < snapshots.Count - 1 && snapshots[i + 1].Time <= at )
 				i++;
 			var from = snapshots[i];
+			if ( i == snapshots.Count - 1 && i > 0 && at > from.Time && Doom3ScriptSystem.EvenPhysicsSteps )
+			{
+				// The next message is late (a slow frame here or on the host): carried on at the last speed for up to
+				// PlaybackDelay, rather than held. Held, a lift stood still for a step and then made up for it in the next
+				// (191 units a second against 0 and 47 around it, on a hidden-desktop client), which threw its rider off.
+				var previous = snapshots[i - 1];
+				double span = from.Time - previous.Time;
+				double ahead = Math.Min( at - from.Time, PlaybackDelay );
+				var position = span > 0 ? from.Position + (from.Position - previous.Position) * (float)(ahead / span) : from.Position;
+				Place( t, position, from.Rotation );
+				continue;
+			}
 			if ( i == snapshots.Count - 1 || at <= from.Time )
 			{
 				Place( t, from.Position, from.Rotation );

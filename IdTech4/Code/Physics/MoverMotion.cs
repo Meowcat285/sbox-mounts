@@ -246,16 +246,36 @@ public sealed class MoverMotion
 	/// ends with, which is the speed the next stage (started at the next frame) starts with. Not the game's: for placing
 	/// its collider at the physics' own steps, so that what stands on it is carried at an even speed.
 	/// </summary>
-	public Vector3 OriginAt( float time ) => Spline is not null ? Spline.PositionAt( (int)time ) : Continue( LinearMotion, time, move.Stage != Stage.Finished );
+	/// <param name="time">The game time, in milliseconds.</param>
+	/// <param name="nextFrame">The time of the first game frame at or after a time (where the next stage starts).</param>
+	public Vector3 OriginAt( float time, Func<float, float> nextFrame = null ) => Spline is not null ? Spline.PositionAt( (int)time ) : Continue( LinearMotion, time, move.Stage != Stage.Finished, nextFrame );
 
 	/// <summary>Its angles at a game time between frames, as <see cref="OriginAt"/>.</summary>
-	public Vector3 AnglesAt( float time ) => Spline is not null && UseSplineAngles ? Spline.AnglesAt( (int)time ) : Continue( AngularMotion, time, rotation.Stage != Stage.Finished );
+	public Vector3 AnglesAt( float time, Func<float, float> nextFrame = null ) => Spline is not null && UseSplineAngles ? Spline.AnglesAt( (int)time ) : Continue( AngularMotion, time, rotation.Stage != Stage.Finished, nextFrame );
 
-	/// <summary>The motion at a time, carried on past its end if another stage follows, else held there.</summary>
-	static Vector3 Continue( Extrapolate motion, float time, bool more )
+	/// <summary>How long before a stage's end <see cref="Continue"/> starts taking up the wait for the next stage.</summary>
+	const float StageWindow = 100;
+
+	/// <summary>
+	/// The motion at a time, carried on past its end if another stage follows, else held there. The next stage starts at
+	/// the first frame at or after the end, from where this one ended, so the motion waits there for up to a frame (16 ms);
+	/// carried straight on, it was that far ahead of the next stage, and fell back to it in one physics step (a step at a
+	/// third less speed going into comm1's lift's deceleration, which left a rider in the air for 3 steps). With
+	/// <paramref name="nextFrame"/> the wait is spread over the <see cref="StageWindow"/> before it (at most 14% less speed), so that it meets the next stage where it starts.
+	/// </summary>
+	static Vector3 Continue( Extrapolate motion, float time, bool more, Func<float, float> nextFrame )
 	{
 		float end = motion.EndTime;
-		if ( end == 0 || time <= end || !more )
+		if ( end == 0 || !more )
+			return motion.ValueAt( time );
+		if ( nextFrame is not null )
+		{
+			float start = Math.Max( nextFrame( end ), end );
+			float from = Math.Max( end - StageWindow, motion.StartTime );
+			if ( time > from && start > end && start > from )
+				time -= (start - end) * Math.Clamp( (time - from) / (start - from), 0, 1 );
+		}
+		if ( time <= end )
 			return motion.ValueAt( time );
 		return motion.ValueAt( end ) + motion.SpeedAt( end ) * ((time - end) * 0.001f);
 	}
