@@ -590,9 +590,10 @@ public abstract class IdTech4Mount : BaseGameMount
 			var decl = Decls.Maps.GetValueOrDefault( name );
 			var title = decl is null ? null : Decls.ValueOf( decl, "devname" ) ?? Decls.ValueOf( decl, "name" );
 			title = Localize( title );
-			// Those that aren't played: tests, and what holds the model of the PDA. The maps of the game this one is a mod of
-			// are listed too (Resurrection of Evil's mount lists base's maps; user, 2026-12-06), unlike its other resources.
-			var flags = decl is null ? ResourceFlags.DeveloperOnly : default;
+			// Those that aren't played: tests, and what holds the model of the PDA. Also those of the game this one is a mod of
+			// (Resurrection of Evil's mount has base's maps), which that game's mount lists (user, 2026-12-06); they still
+			// load by path.
+			var flags = decl is null || Files.ArchiveOf( path ) < ownArchives ? ResourceFlags.DeveloperOnly : default;
 			context.Add( ResourceType.Scene, $"maps/{name}", new MapLoader( name, title ) { Flags = flags } );
 		}
 	}
