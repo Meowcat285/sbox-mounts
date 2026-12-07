@@ -905,7 +905,6 @@ The user played Doom 3 content on Sandbox's flatgrass (`scenes/sandbox.scene`) a
   - On the BFG, the additive 4-vertex quads `models/weapons/bfg/bfg_flare1` and `bfgblast2`, which have no parm condition.
   - The user says the BFG's is its muzzle flash, not the GUI, which points at `bfg_flare1` / `bfgblast2` there. The plasma gun's is still open.
   - This also means the agent's "no square on any of the 11 weapons" was wrong for these two.
-- Doom 3 maps look a bit brighter since the ambient change (cdb86260), by the user's eye. The agent measured no change in Mars City 1 (at most 0.2/255 per camera), so something in the user's game differs from its test: to find. Not checked, only where to look: a source of ambient the test scene didn't have (an ambient light, a probe or probe volume that isn't the mount's, DDGI, the sky's indirect light) in the scene the user plays from, or a map other than Mars City 1. `SceneAmbient` adds whatever of those is there.
 - Third person: the weapon's world model floats in the air some metres ahead of the player instead of sitting in the hand (flatgrass). Its lighting is fine. Whether 2a changed this is unknown; the third-person view was already broken before it.
 
 ### Why
