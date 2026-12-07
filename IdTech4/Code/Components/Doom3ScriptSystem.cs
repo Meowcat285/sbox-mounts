@@ -69,8 +69,9 @@ internal struct SteppedClock
 
 /// <summary>
 /// Runs Doom 3 scripts in a scene: one <see cref="ScriptRuntime"/> per mount, made when something first needs it (a
-/// map starting its script, later a weapon or a monster), so that scripted things work in any scene, not only in a
-/// Doom 3 map. Scripts run on the host only, at the game's 60 frames a second. Clients count the frames too and run
+/// map starting its script, later a monster), so that scripted things work in any scene, not only in a Doom 3 map.
+/// Players' weapons have runtimes of their own, which run on whichever machine controls the weapon, on a clock of their
+/// own (see "Weapons" below). Map scripts run on the host only, at the game's 60 frames a second. Clients count the frames too and run
 /// what moves by game time alone (bobbers, pendulums and rotaters), following the host's frame count, which it sends
 /// about once a second.
 /// </summary>
@@ -152,6 +153,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	public Doom3ScriptSystem( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartUpdate, 10, Update, "Doom3Scripts" );
+		Listen( Stage.FinishUpdate, 10, TickWeapons, "Doom3Weapons" );
 		Listen( Stage.StartFixedUpdate, 10, PlaceForPhysics, "Doom3MoversForPhysics" );
 		Listen( Stage.FinishFixedUpdate, 0, RestoreAfterPhysics, "Doom3MoversAfterPhysics" );
 	}
@@ -403,6 +405,210 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				animated.RemoveAt( i );
 		}
 	}
+
+	// ---- Weapons
+
+	/// <summary>
+	/// The runtimes that players' weapons run their scripts in, one per mount: the same compiled program as the maps', with
+	/// globals and threads of their own. Kept apart from the maps' runtimes because weapons run on whichever machine holds
+	/// them (a client too) and every frame there, while map scripts run on the host only. Weapon scripts share only
+	/// <c>sys.</c> events with map scripts and one global: <c>global_flashlight_intensity</c>, which the flashlight reads and
+	/// alphalabs2's scientist script (ai_alphalabs2_scientist1.script) writes to dim it during the plasma discharges. That
+	/// one is copied from the map runtime each weapon frame (<see cref="SharedGlobals"/>) on the host, and sent to clients
+	/// when it changes, whose weapon runtimes take it from there.
+	/// </summary>
+	readonly Dictionary<string, ScriptRuntime> weaponRuntimes = new( StringComparer.OrdinalIgnoreCase );
+	readonly List<Doom3Weapon> weapons = [];
+	readonly List<Doom3Weapon> addedWeapons = [];
+
+	/// <summary>The globals that map scripts write and weapon scripts read, copied from a mount's map runtime to its weapon runtime.</summary>
+	static readonly string[] SharedGlobals = ["global_flashlight_intensity"];
+
+	/// <summary>Per mount, the index of each of <see cref="SharedGlobals"/> in its program (-1 if it hasn't got it), looked up once.</summary>
+	readonly Dictionary<string, int[]> sharedGlobalIndices = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>On the host, what was last sent of each shared global; on a client, what the host sent.</summary>
+	readonly Dictionary<(string Mount, int Index), float> sentGlobals = [], receivedGlobals = [];
+
+	int[] SharedGlobalIndices( string mount, ScriptProgram program )
+	{
+		if ( !sharedGlobalIndices.TryGetValue( mount, out var indices ) )
+		{
+			indices = new int[SharedGlobals.Length];
+			for ( int i = 0; i < SharedGlobals.Length; i++ )
+				indices[i] = program.Globals.FirstOrDefault( x => x.Name == SharedGlobals[i] )?.Index ?? -1;
+			sharedGlobalIndices[mount] = indices;
+		}
+		return indices;
+	}
+
+	/// <summary>The shared globals into a weapon runtime: from the map runtime where one runs (the host), else as the host sent them.</summary>
+	void CopySharedGlobals( string mount, ScriptRuntime weaponRuntime )
+	{
+		runtimes.TryGetValue( mount, out var map );
+		foreach ( int index in SharedGlobalIndices( mount, weaponRuntime.Program ) )
+		{
+			if ( index < 0 || index >= weaponRuntime.Globals.Length )
+				continue;
+			if ( map is not null && index < map.Globals.Length )
+				weaponRuntime.Globals[index] = map.Globals[index];
+			else if ( receivedGlobals.TryGetValue( (mount, index), out float value ) )
+				weaponRuntime.Globals[index] = ScriptValue.FromFloat( value );
+		}
+	}
+
+	/// <summary>On the host, the shared globals that changed in a map runtime, to every client (a client's weapon runs its own script).</summary>
+	void SendSharedGlobals()
+	{
+		if ( !Networking.IsActive || !Networking.IsHost )
+			return;
+		foreach ( var (mount, map) in runtimes )
+		{
+			foreach ( int index in SharedGlobalIndices( mount, map.Program ) )
+			{
+				if ( index < 0 || index >= map.Globals.Length )
+					continue;
+				float value = map.Globals[index].X;
+				if ( sentGlobals.TryGetValue( (mount, index), out float last ) && last == value )
+					continue;
+				sentGlobals[(mount, index)] = value;
+				Doom3Weapon.BroadcastSharedGlobal( mount, index, value );
+			}
+		}
+	}
+
+	/// <summary>A shared global as the host sent it (see <see cref="SendSharedGlobals"/>).</summary>
+	internal void ReceiveSharedGlobal( string mount, int index, float value ) => receivedGlobals[(mount, index)] = value;
+
+	/// <summary>
+	/// The weapon clock: game frames at 60 a second counted from this machine's own scene time alone (a client's map frames
+	/// follow the host's, which jumps; weapons' don't), so a weapon runs the same on every machine and at any frame rate.
+	/// Up to <see cref="MaxFramesPerUpdate"/> frames an update, so below 12 frames a second it falls behind real time, as
+	/// the game does.
+	/// </summary>
+	long weaponFrame;
+	double weaponAccumulated;
+	bool inWeaponFrame;
+
+	/// <summary>The weapon clock's game time in milliseconds (16, 33, 50, ... as dhewm3's).</summary>
+	internal int WeaponTimeMs => (int)Math.Floor( weaponFrame * 1000.0 / 60 );
+
+	/// <summary>The weapon clock's time between its frames, in milliseconds, which view models are drawn at.</summary>
+	internal double WeaponDrawMs => (weaponFrame + weaponAccumulated / FrameTime) * 1000.0 / 60;
+
+	/// <summary>How many weapon frames have run.</summary>
+	internal long WeaponFrame => weaponFrame;
+
+	/// <summary>
+	/// For traces: the next weapon frame is at game time 0, as dhewm3's first frame of a map is, so that float times
+	/// (<c>sys.getTime</c> + a fire rate) round as they do there. Only before any weapon script has started waiting.
+	/// </summary>
+	internal void ResetWeaponClock()
+	{
+		weaponFrame = -1;
+		weaponAccumulated = 0;
+	}
+
+	/// <summary>The runtime for a mount's weapon scripts in this scene, made if it isn't there yet, or null if they don't compile.</summary>
+	internal ScriptRuntime WeaponRuntimeFor( IdTech4Mount mount )
+	{
+		if ( mount is null )
+			return null;
+		if ( weaponRuntimes.TryGetValue( mount.Ident, out var runtime ) )
+			return runtime;
+		if ( mount.Scripts is not { } program )
+			return null;
+		runtime = new ScriptRuntime( program, this ) { FrameTime = FrameTime };
+		Weapons.WeaponScript.AddSystemNatives( runtime );
+		runtime.RunFrame( WeaponTimeMs / 1000.0 );
+		weaponRuntimes[mount.Ident] = runtime;
+		return runtime;
+	}
+
+	/// <summary>Run a weapon's script on the weapon clock, from its next frame (or this one, if one is being run).</summary>
+	internal void AddWeapon( Doom3Weapon weapon )
+	{
+		if ( weapon is null || weapons.Contains( weapon ) )
+			return;
+		weapons.Add( weapon );
+		if ( inWeaponFrame )
+			addedWeapons.Add( weapon );
+	}
+
+	internal void RemoveWeapon( Doom3Weapon weapon )
+	{
+		weapons.Remove( weapon );
+		addedWeapons.Remove( weapon );
+	}
+
+	/// <summary>
+	/// The weapon frames due since the last update, after every component's update (so input that the inventory pumped this
+	/// render frame is in them): each weapon runtime's frame (threads that aren't a weapon's own, as <c>delayRemove</c>'s), then
+	/// each weapon's. A weapon taken out during a frame (the next one, once the last is holstered) runs in that frame too, as
+	/// the game raises the next weapon in the frame it takes it out.
+	/// </summary>
+	void TickWeapons()
+	{
+		if ( Scene.IsEditor )
+			return;
+		weaponAccumulated = Math.Min( weaponAccumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
+		while ( weaponAccumulated >= FrameTime )
+		{
+			weaponAccumulated -= FrameTime;
+			weaponFrame++;
+			SendSharedGlobals();
+			if ( weapons.Count == 0 && weaponRuntimes.Count == 0 && Doom3WeaponTrace.Active is null )
+				continue;
+			int now = WeaponTimeMs;
+			inWeaponFrame = true;
+			try
+			{
+				foreach ( var (mount, runtime) in weaponRuntimes )
+				{
+					CopySharedGlobals( mount, runtime );
+					runtime.RunFrame( now / 1000.0 );
+				}
+				Doom3WeaponTrace.Active?.BeforeFrame( this );
+				addedWeapons.Clear();
+				foreach ( var weapon in weapons.ToArray() )
+					TickWeapon( weapon, now );
+				for ( int guard = 0; addedWeapons.Count > 0 && guard < 8; guard++ )
+				{
+					var added = addedWeapons.ToArray();
+					addedWeapons.Clear();
+					foreach ( var weapon in added )
+						TickWeapon( weapon, now );
+				}
+				Doom3WeaponTrace.Active?.AfterFrame( this );
+			}
+			finally
+			{
+				inWeaponFrame = false;
+			}
+		}
+	}
+
+	void TickWeapon( Doom3Weapon weapon, int now )
+	{
+		if ( !weapon.IsValid() )
+		{
+			weapons.Remove( weapon );
+			return;
+		}
+		try
+		{
+			weapon.Tick( now );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3: {weapon.Definition}'s script frame failed: {ex}" );
+			weapons.Remove( weapon );
+		}
+	}
+
+	/// <summary>Which events weapon scripts have called in this scene, how often, and whether anything answered them.</summary>
+	public IEnumerable<(string Event, int Calls, bool Handled)> WeaponCoverage =>
+		weaponRuntimes.Values.SelectMany( x => x.EventUse ).Select( x => (x.Key, x.Value.Calls, x.Value.Handled) ).OrderByDescending( x => x.Calls );
 
 	// ---- Global shader parms
 
@@ -834,6 +1040,16 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		foreach ( var ((name, kind), calls) in unanswered )
 			Log.Info( $"!! unanswered {calls,7} {name} on {kind}" );
 		Log.Info( $"{unanswered.Length} event and class pairs went unanswered" );
+
+		var weaponEvents = system.WeaponCoverage.ToArray();
+		if ( weaponEvents.Length == 0 )
+			return;
+		Log.Info( "Weapon scripts:" );
+		foreach ( var (name, calls, handled) in weaponEvents )
+			Log.Info( $"{(handled ? "   " : "!! ")}{calls,7} {name}" );
+		Log.Info( $"{weaponEvents.Count( x => x.Handled )}/{weaponEvents.Length} events called by weapon scripts are implemented" );
+		foreach ( var ((name, kind), calls) in system.weaponRuntimes.Values.SelectMany( x => x.Unanswered ) )
+			Log.Info( $"!! unanswered {calls,7} {name} on {kind}" );
 	}
 
 	/// <summary>Calls that nothing answered, by event and by the spawn class of the entity they were called on.</summary>

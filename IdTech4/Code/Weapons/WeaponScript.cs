@@ -1,0 +1,916 @@
+using IdTech4.Scripting;
+
+namespace IdTech4.Weapons;
+
+/// <summary>What a weapon's script is doing, as the game's weapon status (idWeapon +0x674, base gamex86.dll).</summary>
+public enum WeaponStatus
+{
+	/// <summary><c>weaponReady</c> (0x100a2ac0).</summary>
+	Ready = 0,
+	/// <summary><c>weaponOutOfAmmo</c> (0x100a2b00).</summary>
+	OutOfAmmo = 1,
+	/// <summary><c>weaponReloading</c> (0x1009f9b0).</summary>
+	Reloading = 2,
+	/// <summary><c>weaponHolstered</c> (0x100a2b30).</summary>
+	Holstered = 3,
+	/// <summary><c>weaponRising</c> (0x100a2b60).</summary>
+	Rising = 4,
+	/// <summary><c>weaponLowering</c> (0x100a2b90).</summary>
+	Lowering = 5,
+}
+
+/// <summary>An animation of a weapon's view model, as its model declaration has it.</summary>
+public sealed record WeaponAnim( string Name, string Sequence, int Frames, float Rate, IReadOnlyList<WeaponFrameCommand> Commands );
+
+/// <summary>A frame command of an animation: on a frame (from 1), a command and its argument.</summary>
+public readonly record struct WeaponFrameCommand( int Frame, string Command, string Argument );
+
+/// <summary>
+/// What a <see cref="WeaponScript"/> needs from the weapon in the world. Ammo is in the game's terms: what's carried of
+/// the weapon's ammo type counts what's in its clip too.
+/// </summary>
+public interface IWeaponWorld
+{
+	/// <summary>Its entityDef, such as <c>weapon_pistol</c>.</summary>
+	string Definition { get; }
+
+	/// <summary>A key of its entityDef, or null.</summary>
+	string Key( string key );
+
+	int ClipSize { get; }
+	int AmmoRequired { get; }
+	bool PowerAmmo { get; }
+	bool HasAmmoType { get; }
+
+	/// <summary>How much of its ammo type is carried, the clip included.</summary>
+	int AmmoCount { get; }
+
+	/// <summary>What's in its clip (idWeapon's ammoClip).</summary>
+	int Clip { get; }
+
+	/// <summary>Make what's carried and what's in the clip so (in the game's terms).</summary>
+	void SetAmmo( int count, int clip );
+
+	/// <summary>An animation by the name a script plays, chosen as the game chooses one; null if there's none.</summary>
+	WeaponAnim FindAnim( string name );
+
+	/// <summary>An animation started at a game time, blending in over so many milliseconds.</summary>
+	void AnimStarted( WeaponAnim anim, int startMs, int blendMs, bool cycle );
+
+	/// <summary>A sound shader, or a key naming one, on a channel (<c>SND_CHANNEL_*</c>).</summary>
+	void StartSound( string shaderOrKey, int channel );
+	void StopSound( int channel );
+
+	/// <summary>A sound that a key of its projectile names, played by the projectile in the hand (the grenade's throw).</summary>
+	void StartProjectileSound( string key, int channel );
+
+	void LaunchProjectiles( int count, float spread, float fuseOffset, float launchPower, float damagePower );
+
+	/// <summary>A melee attack; whether something was hit.</summary>
+	bool Melee();
+
+	void SetSkin( string skin );
+	void Flashlight( bool on );
+	void SetLightParm( int parm, float value );
+	void SetShaderParm( int parm, float value );
+	void SetGuiParm( string key, string value );
+
+	/// <summary>Turn a joint of the view model (or of the model held in third person) in its own space.</summary>
+	void SetJointAngles( bool worldModel, string joint, Vector3 angles );
+
+	/// <summary>A frame command that isn't a sound, a skin or an object call.</summary>
+	void FrameCommand( string command, string argument );
+
+	Vector3 Origin { get; }
+	Vector3 ViewAngles { get; }
+	bool IsInvisible { get; }
+	bool AutoReload { get; }
+
+	/// <summary>Pick the best weapon to switch to, as the player's NextBestWeapon (base gamex86.dll 0x10070d40).</summary>
+	void NextBestWeapon();
+
+	/// <summary>The entityDef of what's to be held (the player's ideal weapon).</summary>
+	string IdealWeapon { get; }
+	string PreviousWeapon { get; }
+	void SelectWeapon( string definition );
+
+	/// <summary>Radius damage from the weapon by a damage entityDef.</summary>
+	void RadiusDamage( string damage );
+
+	/// <summary>The script went to a state (for traces).</summary>
+	void StateChanged( string state ) { }
+
+	/// <summary>A script warning, once per kind.</summary>
+	void Warn( string message );
+}
+
+/// <summary>The input a weapon is given each game frame.</summary>
+public struct WeaponInput
+{
+	/// <summary>The attack button is down.</summary>
+	public bool Attack;
+
+	/// <summary>Reload was pressed since the last frame (the game's reload impulse).</summary>
+	public bool Reload;
+
+	/// <summary>Another weapon is to be held (the player's ideal weapon isn't this one).</summary>
+	public bool WantsSwitch;
+}
+
+/// <summary>
+/// Runs a weapon's script object (<c>weapon_scriptobject</c>) the way the game's idWeapon does, with the player's side of it
+/// (idPlayer's weapon update and fire), on one game frame at a time. Engine-free: what it needs of the world is an
+/// <see cref="IWeaponWorld"/>. Every behaviour names where in base gamex86.dll it was found.
+/// </summary>
+/// <remarks>
+/// The game keeps one persistent thread per weapon with manual control (made at spawn, run only from UpdateScript), and
+/// the same idWeapon entity takes each weapon's def in turn; here each weapon has its own, which starts out holstered, as
+/// the game's entity is when it takes a new def (nothing in Clear or GetWeaponDef sets the status).
+/// </remarks>
+public sealed class WeaponScript : IScriptEventHandler
+{
+	public ScriptRuntime Runtime { get; }
+	public IWeaponWorld World { get; }
+	public ScriptEntity Entity { get; }
+	public ScriptObjectType Type { get; }
+
+	/// <summary>The owner as scripts see it (<c>getOwner</c>).</summary>
+	public ScriptEntity Owner { get; }
+
+	readonly ScriptThread thread;
+	readonly ScriptField attack, reload, netReload, netEndReload, netFiring, raise, lower;
+
+	/// <summary>Whether its script object is made and runs (idWeapon +0x6C4).</summary>
+	public bool IsLinked { get; private set; }
+
+	public WeaponStatus Status { get; private set; } = WeaponStatus.Holstered;
+
+	/// <summary>The state function it's in (idWeapon +0x67C).</summary>
+	public string State { get; private set; } = "";
+
+	/// <summary>The state that <c>weaponState</c> asked for, to go to on this frame (idWeapon +0x69C), or null.</summary>
+	string idealState;
+
+	/// <summary>Blend frames for the next animation (idWeapon +0x6BC).</summary>
+	int animBlendFrames;
+
+	/// <summary>Game time in milliseconds of the frame being run.</summary>
+	public int Time { get; private set; }
+
+	/// <summary>The animation playing, when it started and when it ends (idWeapon +0x6C0; -1 for one that cycles).</summary>
+	public WeaponAnim Anim { get; private set; }
+	public int AnimStart { get; private set; }
+	public int AnimEnd { get; private set; }
+	public bool AnimCycles { get; private set; }
+	int nextCommand, cycleStart;
+
+	/// <summary>Whether the attack button was down last frame (the player's oldButtons).</summary>
+	bool wasAttacking;
+
+	/// <summary>The projectile <c>createProjectile</c> made, which the next launch is (the grenade in the hand).</summary>
+	ScriptEntity heldProjectile;
+	ScriptEntity worldModel;
+	readonly List<string> joints = [];
+
+	/// <summary>Whether the owner may drop it when killed (<c>allowDrop</c>, idWeapon +0xACA).</summary>
+	public bool AllowDrop { get; private set; } = true;
+
+	public WeaponScript( ScriptRuntime runtime, ScriptObjectType type, IWeaponWorld world, string name )
+	{
+		Runtime = runtime;
+		World = world;
+		Type = type;
+		Entity = new ScriptEntity( name, this );
+		Owner = new ScriptEntity( "player", new OwnerEvents( this ) );
+		thread = runtime.CreateHostThread( name, this );
+		ScriptField Field( string field ) => type?.FindField( field );
+		attack = Field( "WEAPON_ATTACK" );
+		reload = Field( "WEAPON_RELOAD" );
+		netReload = Field( "WEAPON_NETRELOAD" );
+		netEndReload = Field( "WEAPON_NETENDRELOAD" );
+		netFiring = Field( "WEAPON_NETFIRING" );
+		raise = Field( "WEAPON_RAISEWEAPON" );
+		lower = Field( "WEAPON_LOWERWEAPON" );
+	}
+
+	/// <summary>What kind of entity it is, for coverage.</summary>
+	public string Kind => "idWeapon";
+
+	bool Get( ScriptField field ) => IsLinked && field is not null && Entity.Fields[field.Index].X != 0;
+
+	void Set( ScriptField field, bool value )
+	{
+		if ( IsLinked && field is not null )
+			Entity.Fields[field.Index] = ScriptValue.FromBool( value );
+	}
+
+	/// <summary>Whether the trigger is held as the script sees it (<c>WEAPON_ATTACK</c>).</summary>
+	public bool IsAttacking => Get( attack );
+
+	/// <summary>
+	/// Make its script object and run its constructor at once, as idWeapon's ConstructScriptObject (vtable slot 0xB8, base
+	/// gamex86.dll 0x100a2390): every field cleared, then <c>init</c> on the weapon's own thread, run until it waits.
+	/// GetWeaponDef (0x100a3a40) does this, sets it linked, and (0x100a4cc0) has the skin updated.
+	/// </summary>
+	public void Construct( int time )
+	{
+		if ( Type is null || IsLinked )
+			return;
+		Time = time;
+		// GetWeaponDef starts the hum on the body channel before the script object is made (0x100a4c88).
+		if ( HumSound is not null )
+			World.StartSound( HumSound, SoundChannel.Body );
+		Entity.SetObject( Type );
+		IsLinked = true;
+		idealState = null;
+		State = "";
+		if ( Type.FindMethod( "init" ) is { } init )
+		{
+			Runtime.SetFunction( thread, init, Entity );
+			Runtime.RunHostThread( thread );
+		}
+		CallScript( "UpdateSkin" );
+	}
+
+	/// <summary>
+	/// End its script, as idWeapon's DeconstructScriptObject (vtable slot 0xBC, 0x100a2400) when the weapon is put away for
+	/// another or removed: the object's <c>destroy</c> run at once on its thread, then the object freed and the fields gone.
+	/// </summary>
+	public void Destruct()
+	{
+		if ( !IsLinked )
+			return;
+		if ( Type.FindMethod( "destroy" ) is { } destroy )
+		{
+			Runtime.SetFunction( thread, destroy, Entity );
+			Runtime.RunHostThread( thread );
+		}
+		Runtime.Kill( thread );
+		Runtime.KillOwnedBy( this );
+		IsLinked = false;
+		idealState = null;
+		heldProjectile = null;
+		Entity.SetObject( null );
+		Status = WeaponStatus.Holstered;
+	}
+
+	/// <summary>
+	/// Call a function of its script object at once on its thread, as the game calls <c>OwnerDied</c>, <c>EnterCinematic</c>
+	/// and the rest (SetState and Execute, e.g. 0x100a4cf0).
+	/// </summary>
+	public void CallScript( string function )
+	{
+		if ( !IsLinked || Type.FindMethod( function ) is not { } method )
+			return;
+		if ( function == "UpdateSkin" )
+		{
+			// 0x1009f600 runs UpdateSkin on a thread of its own, the weapon's carrying on as it was.
+			Runtime.Call( method, Entity, default, this );
+			return;
+		}
+		SetState( function, 0 );
+		Runtime.RunHostThread( thread );
+	}
+
+	/// <summary>
+	/// One game frame of the weapon and its holder: the player's weapon update (idPlayer, base gamex86.dll 0x10079ce0) and
+	/// fire (0x10079120), then the weapon's script (UpdateScript 0x100a2470) and its animation's frame commands
+	/// (idAnimatedEntity::UpdateAnimation 0x100230c0), in the order PresentWeapon (0x100a62b0) runs them.
+	/// </summary>
+	/// <param name="time">Game time of the frame in milliseconds.</param>
+	/// <param name="input">The holder's input this frame.</param>
+	/// <param name="first">The frame it was taken out: the player made it the current weapon this frame (and it was raised).</param>
+	/// <returns>True when it's holstered for another weapon, which is to be taken out now in its place.</returns>
+	public bool Tick( int time, WeaponInput input, bool first = false )
+	{
+		Time = time;
+		if ( !IsLinked )
+			return input.WantsSwitch;
+
+		// The reload impulse, before the weapon update (PerformImpulse → idPlayer::Reload 0x10070cf0 → idWeapon::Reload
+		// 0x100a1420): WEAPON_RELOAD for one run of the script.
+		if ( input.Reload )
+			Set( reload, true );
+
+		if ( first )
+		{
+			// 0x1007a0a0: the new weapon's def taken, then Raise (0x100a13d0), which sets WEAPON_RAISEWEAPON.
+			Set( raise, true );
+		}
+		else if ( input.WantsSwitch )
+		{
+			// 0x10079f24: lowered while it's ready (IsReady, 0x1009f7d0: ready, out of ammo or reloading), every frame until
+			// it's holstered; then (0x10079f80) the next weapon is taken out in the same frame.
+			if ( IsReady )
+				Set( lower, true );
+			if ( Status == WeaponStatus.Holstered )
+				return true;
+		}
+		else if ( Status == WeaponStatus.Holstered )
+		{
+			// 0x1007a0e3: holstered and still the one to hold: the best other weapon if it has nothing to fire (0x1009f920),
+			// else raised again.
+			if ( AmmoAvailable() == 0 )
+				World.NextBestWeapon();
+			else
+				Set( raise, true );
+		}
+
+		// FireWeapon (0x10079120) while the button is down: only when it's ready, and the best other weapon instead when
+		// there's nothing in the clip or to load (0x100791db..0x10079216); on release (0x1007a1a3), EndAttack.
+		if ( input.Attack )
+		{
+			if ( IsReady )
+			{
+				if ( AmmoInClip() == 0 && AmmoAvailable() == 0 )
+					World.NextBestWeapon();
+				else
+					BeginAttack();
+			}
+		}
+		else if ( wasAttacking )
+		{
+			EndAttack();
+		}
+		wasAttacking = input.Attack;
+
+		UpdateScript();
+		ServiceAnims();
+
+		// The end of PresentWeapon (0x100a685d): the hum is stopped every frame it isn't ready.
+		if ( Status != WeaponStatus.Ready && HumSound is not null )
+			World.StopSound( SoundChannel.Body );
+		return false;
+	}
+
+	/// <summary>IsReady (0x1009f7d0): ready, out of ammo or reloading.</summary>
+	public bool IsReady => Status is WeaponStatus.Ready or WeaponStatus.OutOfAmmo or WeaponStatus.Reloading;
+
+	/// <summary>
+	/// BeginAttack (0x100a1580): unless it's out of ammo the attack time is noted; the hum stops when the attack starts;
+	/// WEAPON_ATTACK set. It stays set while the button is held.
+	/// </summary>
+	void BeginAttack()
+	{
+		if ( IsLinked )
+		{
+			if ( !Get( attack ) && HumSound is not null )
+				World.StopSound( SoundChannel.Body );
+			Set( attack, true );
+		}
+	}
+
+	/// <summary>EndAttack (0x100a15e0): WEAPON_ATTACK cleared and the hum started again.</summary>
+	void EndAttack()
+	{
+		if ( !Get( attack ) )
+			return;
+		Set( attack, false );
+		if ( HumSound is not null )
+			World.StartSound( HumSound, SoundChannel.Body );
+	}
+
+	/// <summary>The weapon's <c>snd_hum</c>, which plays while it's ready and not firing (0x100a4c66).</summary>
+	string HumSound => World.Key( "snd_hum" ) is { Length: > 0 } hum ? hum : null;
+
+	/// <summary>
+	/// UpdateScript (0x100a2470): the state asked for is gone to, the thread run, and as long as it ends or asks for another
+	/// state it's run again, up to 10 more times; then WEAPON_RELOAD is cleared. A state change starts the new state function
+	/// in the same frame.
+	/// </summary>
+	void UpdateScript()
+	{
+		if ( !IsLinked )
+			return;
+		if ( idealState is not null )
+			SetState( idealState, animBlendFrames );
+		int count = 10;
+		while ( (Runtime.RunHostThread( thread ) || idealState is not null) && count-- > 0 )
+		{
+			if ( idealState is not null )
+				SetState( idealState, animBlendFrames );
+		}
+		Set( reload, false );
+	}
+
+	/// <summary>
+	/// SetState (0x100a19c0): the thread starts the state function afresh (CallFunction with the stack cleared), the blend
+	/// frames kept for its first animation, and nothing asked for any more.
+	/// </summary>
+	void SetState( string name, int blendFrames )
+	{
+		var function = Type.FindMethod( name );
+		if ( function is null )
+		{
+			World.Warn( $"Can't find function '{name}' in object '{Type.Name}'" );
+			idealState = null;
+			return;
+		}
+		Runtime.SetFunction( thread, function, Entity );
+		State = name;
+		animBlendFrames = blendFrames;
+		idealState = null;
+		World.StateChanged( name );
+	}
+
+	/// <summary>
+	/// The frame commands its animation has reached. Fitted to the dhewm3 traces (no disassembly of the animator's frame
+	/// command walk): a command on frame F, (F-1)/rate seconds in, runs in the first frame after the animation's start whose
+	/// time is that far in or further; never in the frame it started (the pistol's frame 1 fire sound came a frame after its
+	/// fire state, its frame 7 raise sound 250 ms in exactly).
+	/// </summary>
+	void ServiceAnims()
+	{
+		if ( Anim is not { Commands.Count: > 0 } anim )
+			return;
+		int elapsed = Time - cycleStart;
+		if ( Time - AnimStart <= 0 || elapsed < 0 )
+			return;
+		int length = AnimLength( anim );
+		for ( int guard = 0; guard < 64; guard++ )
+		{
+			while ( nextCommand < anim.Commands.Count && CommandTime( anim, anim.Commands[nextCommand] ) <= elapsed )
+				RunFrameCommand( anim.Commands[nextCommand++] );
+			if ( !AnimCycles || length <= 0 || elapsed < length || Anim != anim )
+				return;
+			// Around again.
+			cycleStart += length;
+			elapsed -= length;
+			nextCommand = 0;
+		}
+	}
+
+	static float CommandTime( WeaponAnim anim, WeaponFrameCommand command ) => anim.Rate > 0 ? (command.Frame - 1) * 1000f / anim.Rate : 0;
+
+	/// <summary>
+	/// How long an animation plays, in whole milliseconds rounded up (idMD5Anim's length, base gamex86.dll 0x100cafc9:
+	/// ((frames - 1) * 1000 + rate - 1) / rate).
+	/// </summary>
+	public static int AnimLength( WeaponAnim anim ) =>
+		anim is null || anim.Rate <= 0 || anim.Frames <= 0 ? 0 : (int)(((anim.Frames - 1) * 1000 + (int)anim.Rate - 1) / (int)anim.Rate);
+
+	void RunFrameCommand( WeaponFrameCommand command )
+	{
+		var name = command.Command;
+		if ( name.StartsWith( "sound", StringComparison.OrdinalIgnoreCase ) )
+		{
+			World.StartSound( command.Argument, SoundChannel.FromCommand( name ) );
+			return;
+		}
+		switch ( name.ToLowerInvariant() )
+		{
+			case "skin":
+				World.SetSkin( command.Argument );
+				return;
+			case "object_call":
+				// idGameLocal's frame command call (base gamex86.dll 0x100372f0): the function of the entity's script object, run at
+				// once on the game's frame command thread (here a thread of its own that runs until it waits).
+				if ( IsLinked && Type.FindMethod( command.Argument ?? "" ) is { } method )
+					Runtime.Call( method, Entity, default, this );
+				else
+					World.Warn( $"Unknown function '{command.Argument}' called for frame command on entity '{Entity.Name}'" );
+				return;
+		}
+		World.FrameCommand( name, command.Argument );
+	}
+
+	void PlayAnim( string name, bool cycle, ref ScriptCall c )
+	{
+		// playAnim / playCycle (0x100a2c30 / 0x100a2df0): blended in over the blend frames at 24 a second (integer ms), which
+		// are then cleared; the done time is the end of the animation, or never for a cycle. An unknown animation warns and
+		// counts as done.
+		var anim = World.FindAnim( name );
+		int blend = animBlendFrames * 1000 / 24;
+		animBlendFrames = 0;
+		if ( anim is null )
+		{
+			World.Warn( $"missing '{name}' animation on '{Entity.Name}' ({World.Definition})" );
+			AnimEnd = 0;
+			c.Return( 0f );
+			return;
+		}
+		Anim = anim;
+		AnimStart = Time;
+		cycleStart = Time;
+		AnimCycles = cycle;
+		AnimEnd = cycle ? -1 : Time + AnimLength( anim );
+		nextCommand = 0;
+		World.AnimStarted( anim, Time, blend, cycle );
+		c.Return( 0f );
+	}
+
+	/// <summary>animDone (0x100a2fb0): the done time less the blend frames (integer ms at 24 a second) has come.</summary>
+	bool AnimDone( int blendFrames ) => AnimEnd - blendFrames * 1000 / 24 <= Time;
+
+	// ---- Ammo, in the game's terms (idInventory::HasAmmo 0x1006d350, UseAmmo 0x1006d380).
+
+	/// <summary>HasAmmo: how many uses of so much are carried; -1 (any) without an ammo type or for nothing.</summary>
+	int HasAmmo( int amount )
+	{
+		if ( !World.HasAmmoType || amount == 0 )
+			return -1;
+		int count = World.AmmoCount;
+		return count < 0 ? -1 : count / amount;
+	}
+
+	/// <summary>ammoAvailable (0x1009fac0): uses of the ammo it needs that are carried.</summary>
+	public int AmmoAvailable() => HasAmmo( World.AmmoRequired );
+
+	/// <summary>ammoInClip (0x1009faa0).</summary>
+	public int AmmoInClip() => World.Clip;
+
+	/// <summary>UseAmmo: takes so much from what's carried, unless there isn't that much.</summary>
+	bool UseInventory( int count, int amount )
+	{
+		if ( !World.HasAmmoType || amount <= 0 )
+			return true;
+		if ( count >= 0 && count / amount == 0 )
+			return false;
+		return true;
+	}
+
+	/// <summary>
+	/// What a shot or <c>useAmmo</c> spends: from what's carried (unless there isn't that much) and from the clip, if it has
+	/// one and needs ammo, by the same amount, at least 0 left (useAmmo 0x1009f9c0; launchProjectiles 0x100a693a).
+	/// </summary>
+	void Spend( int inventoryAmount, int clipAmount )
+	{
+		if ( !World.HasAmmoType )
+			return;
+		int count = World.AmmoCount, clip = World.Clip;
+		if ( UseInventory( count, inventoryAmount ) && count >= 0 )
+			count -= inventoryAmount;
+		if ( World.ClipSize != 0 && World.AmmoRequired != 0 )
+			clip = Math.Max( 0, clip - clipAmount );
+		World.SetAmmo( count, clip );
+	}
+
+	bool IScriptEventHandler.TryCall( ref ScriptCall c )
+	{
+		switch ( c.Name )
+		{
+			// The weapon's event table (base gamex86.dll 0x101e41f8), each handler's address with it.
+			case "getOwner": // 0x1009f9a0
+				c.Return( Owner );
+				return true;
+			case "weaponState": // 0x100a2a40
+			{
+				var name = c.String( 0 );
+				if ( Type.FindMethod( name ) is null )
+					World.Warn( $"Can't find function '{name}' in object '{Type.Name}'" );
+				idealState = name;
+				animBlendFrames = (int)c.Float( 1 );
+				ScriptRuntime.Halt( c.Thread );
+				return true;
+			}
+			case "weaponReady": // 0x100a2ac0: the hum starts too
+				Status = WeaponStatus.Ready;
+				Set( raise, false );
+				if ( HumSound is not null )
+					World.StartSound( HumSound, SoundChannel.Body );
+				return true;
+			case "weaponOutOfAmmo": // 0x100a2b00
+				Status = WeaponStatus.OutOfAmmo;
+				Set( raise, false );
+				return true;
+			case "weaponReloading": // 0x1009f9b0
+				Status = WeaponStatus.Reloading;
+				return true;
+			case "weaponHolstered": // 0x100a2b30
+				Status = WeaponStatus.Holstered;
+				Set( lower, false );
+				return true;
+			case "weaponRising": // 0x100a2b60 (and the owner's body animation, not done here)
+				Status = WeaponStatus.Rising;
+				Set( lower, false );
+				return true;
+			case "weaponLowering": // 0x100a2b90
+				Status = WeaponStatus.Lowering;
+				Set( raise, false );
+				return true;
+			case "useAmmo": // 0x1009f9c0: powerAmmo spends the amount itself, else the amount times what a shot needs
+			{
+				int amount = (int)c.Float( 0 );
+				int spent = World.PowerAmmo ? amount : World.AmmoRequired * amount;
+				Spend( spent, spent );
+				return true;
+			}
+			case "addToClip": // 0x1009fa40: up to the clip's size and to what's carried
+			{
+				if ( !World.HasAmmoType && World.ClipSize == 0 )
+					return true;
+				int clip = Math.Min( World.Clip + (int)c.Float( 0 ), World.ClipSize );
+				int available = HasAmmo( World.AmmoRequired );
+				if ( clip > available )
+					clip = available;
+				World.SetAmmo( World.AmmoCount, clip );
+				return true;
+			}
+			case "ammoInClip":
+				c.Return( (float)AmmoInClip() );
+				return true;
+			case "ammoAvailable":
+				c.Return( (float)AmmoAvailable() );
+				return true;
+			case "totalAmmoCount": // 0x1009fb00
+				c.Return( (float)HasAmmo( 1 ) );
+				return true;
+			case "clipSize": // 0x1009fb30
+				c.Return( (float)World.ClipSize );
+				return true;
+			case "playAnim":
+				PlayAnim( c.String( 1 ), false, ref c );
+				return true;
+			case "playCycle":
+				PlayAnim( c.String( 1 ), true, ref c );
+				return true;
+			case "animDone":
+				c.Return( AnimDone( (int)c.Float( 1 ) ) );
+				return true;
+			case "setBlendFrames": // 0x1009fb90
+				animBlendFrames = (int)c.Float( 1 );
+				return true;
+			case "getBlendFrames": // 0x1009fba0
+				c.Return( (float)animBlendFrames );
+				return true;
+			case "nextWeapon": // 0x1009fbb0: the owner's NextBestWeapon
+				World.NextBestWeapon();
+				return true;
+			case "setSkin":
+				World.SetSkin( c.String( 0 ) );
+				return true;
+			case "flashlight":
+				World.Flashlight( c.Float( 0 ) != 0 );
+				return true;
+			case "getLightParm": // 0x1009fbc0
+			{
+				int parm = (int)c.Float( 0 );
+				c.Return( parm is >= 0 and < 12 ? lightParms[parm] : 0f );
+				return true;
+			}
+			case "setLightParm": // 0x1009fc00: the muzzle flash's parm (and the world's)
+			{
+				int parm = (int)c.Float( 0 );
+				if ( parm is >= 0 and < 12 )
+				{
+					lightParms[parm] = c.Float( 1 );
+					World.SetLightParm( parm, c.Float( 1 ) );
+				}
+				return true;
+			}
+			case "setLightParms": // 0x1009fc50
+				for ( int i = 0; i < 4; i++ )
+				{
+					lightParms[i] = c.Float( i );
+					World.SetLightParm( i, c.Float( i ) );
+				}
+				return true;
+			case "setShaderParm":
+				World.SetShaderParm( (int)c.Float( 0 ), c.Float( 1 ) );
+				return true;
+			case "setColor":
+				World.SetShaderParm( 0, c.Float( 0 ) );
+				World.SetShaderParm( 1, c.Float( 1 ) );
+				World.SetShaderParm( 2, c.Float( 2 ) );
+				return true;
+			case "setGuiParm":
+				World.SetGuiParm( c.String( 0 ), c.String( 1 ) );
+				return true;
+			case "launchProjectiles":
+				LaunchProjectiles( (int)c.Float( 0 ), c.Float( 1 ), c.Float( 2 ), c.Float( 3 ), c.Float( 4 ) );
+				return true;
+			case "createProjectile": // 0x1009fcb0: the projectile made now, hidden and held, which the next launch throws
+				heldProjectile = new ScriptEntity( $"{Entity.Name}_projectile", new ProjectileEvents( this ) );
+				c.Return( heldProjectile );
+				return true;
+			case "melee":
+				c.Return( World.Melee() );
+				return true;
+			case "getWorldModel": // 0x100a3100
+				worldModel ??= new ScriptEntity( $"{Entity.Name}_worldmodel", new WorldModelEvents( this ) );
+				c.Return( worldModel );
+				return true;
+			case "getJointHandle":
+				c.Return( (float)JointHandle( c.String( 0 ) ) );
+				return true;
+			case "setJointAngle":
+				World.SetJointAngles( false, JointName( (int)c.Float( 0 ) ), c.Vector( 2 ) );
+				return true;
+			case "allowDrop": // 0x1009fd30
+				AllowDrop = c.Float( 0 ) != 0;
+				return true;
+			case "autoReload": // 0x100a2bc0: the owner's ui_autoReload
+				c.Return( World.AutoReload );
+				return true;
+			case "netReload": // 0x1009fb50 / 0x1009fb70: an event to clients, sent by a server only. Not needed here (the
+			case "netEndReload": // owner runs the script; nobody runs the clients' path).
+				return true;
+			case "isInvisible": // 0x1009fd50: the owner's invisibility powerup
+				c.Return( World.IsInvisible );
+				return true;
+			case "ejectBrass": // 0x100a3140: brass isn't made yet
+				return true;
+			case "startSound":
+				World.StartSound( c.String( 0 ), (int)c.Float( 1 ) );
+				c.Return( 0f );
+				return true;
+			case "stopSound":
+				World.StopSound( (int)c.Float( 0 ) );
+				return true;
+			case "getKey":
+				c.Return( World.Key( c.String( 0 ) ) ?? "" );
+				return true;
+			case "getFloatKey":
+				c.Return( LeadingNumber( World.Key( c.String( 0 ) ) ) );
+				return true;
+			case "getIntKey":
+				c.Return( (float)(int)LeadingNumber( World.Key( c.String( 0 ) ) ) );
+				return true;
+			case "getOrigin":
+			case "getWorldOrigin":
+				c.Return( World.Origin );
+				return true;
+		}
+		return false;
+	}
+
+	readonly float[] lightParms = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+
+	/// <summary>
+	/// launchProjectiles (0x100a68c0): nothing without ammo to use or with an empty clip; powerAmmo spends the damage power
+	/// rounded down plus one, at most what's in the clip, else what a shot needs; then the projectiles.
+	/// </summary>
+	void LaunchProjectiles( int count, float spread, float fuseOffset, float launchPower, float damagePower )
+	{
+		if ( World.HasAmmoType )
+		{
+			if ( HasAmmo( World.AmmoRequired ) == 0 )
+				return;
+			if ( World.ClipSize != 0 && World.Clip <= 0 )
+				return;
+			int amount = World.AmmoRequired;
+			if ( World.PowerAmmo )
+			{
+				damagePower = (int)damagePower + 1;
+				if ( damagePower > World.Clip )
+					damagePower = World.Clip;
+				amount = (int)damagePower;
+			}
+			Spend( amount, World.PowerAmmo ? amount : 1 );
+		}
+		heldProjectile = null;
+		World.LaunchProjectiles( count, spread, fuseOffset, launchPower, damagePower );
+	}
+
+	int JointHandle( string name )
+	{
+		if ( string.IsNullOrEmpty( name ) )
+			return -1;
+		int index = joints.IndexOf( name );
+		if ( index < 0 )
+		{
+			joints.Add( name );
+			index = joints.Count - 1;
+		}
+		return index;
+	}
+
+	string JointName( int handle ) => handle >= 0 && handle < joints.Count ? joints[handle] : null;
+
+	static float LeadingNumber( string text )
+	{
+		text = text?.Trim() ?? "";
+		int end = 0;
+		while ( end < text.Length && (char.IsAsciiDigit( text[end] ) || text[end] is '.' or '-' or '+' or 'e' or 'E') )
+			end++;
+		while ( end > 0 && !float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _ ) )
+			end--;
+		return end > 0 && float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : 0;
+	}
+
+	/// <summary>
+	/// The <c>sys.</c> events weapon scripts call that need the world: <c>radiusDamage</c> from the weapon (the grenade in
+	/// the hand, the BFG's overcharge). <c>sys.spawn</c> is left out of the weapons' runtime (it would make a map entity on
+	/// whichever machine runs the script), so their explosion entities are nothing.
+	/// </summary>
+	public static void AddSystemNatives( ScriptRuntime runtime )
+	{
+		runtime.SetSystemNative( "radiusDamage", static ( ref ScriptCall c ) =>
+		{
+			if ( c.Entity( 1 )?.Handler is WeaponScript weapon )
+				weapon.World.RadiusDamage( c.String( 4 ) );
+		} );
+	}
+
+	/// <summary>The player's events that weapon scripts call on their owner.</summary>
+	sealed class OwnerEvents : IScriptEventHandler
+	{
+		readonly WeaponScript weapon;
+
+		public OwnerEvents( WeaponScript weapon ) => this.weapon = weapon;
+
+		public string Kind => "idPlayer";
+
+		public bool TryCall( ref ScriptCall c )
+		{
+			switch ( c.Name )
+			{
+				case "getViewAngles":
+					c.Return( weapon.World.ViewAngles );
+					return true;
+				case "getIdealWeapon":
+					c.Return( weapon.World.IdealWeapon ?? "" );
+					return true;
+				case "getCurrentWeapon":
+					c.Return( weapon.World.Definition ?? "" );
+					return true;
+				case "getPreviousWeapon":
+					c.Return( weapon.World.PreviousWeapon ?? "" );
+					return true;
+				case "selectWeapon":
+					weapon.World.SelectWeapon( c.String( 0 ) );
+					return true;
+				case "getWeaponEntity":
+					c.Return( weapon.Entity );
+					return true;
+				case "getButtons":
+					c.Return( weapon.wasAttacking ? 1f : 0f );
+					return true;
+			}
+			return false;
+		}
+	}
+
+	/// <summary>The projectile held in the hand (the grenade): its sounds; showing, unbinding and removing it change nothing here.</summary>
+	sealed class ProjectileEvents : IScriptEventHandler
+	{
+		readonly WeaponScript weapon;
+
+		public ProjectileEvents( WeaponScript weapon ) => this.weapon = weapon;
+
+		public string Kind => "idProjectile";
+
+		public bool TryCall( ref ScriptCall c )
+		{
+			switch ( c.Name )
+			{
+				case "startSound":
+					weapon.World.StartProjectileSound( c.String( 0 ), (int)c.Float( 1 ) );
+					c.Return( 0f );
+					return true;
+				case "show":
+				case "hide":
+				case "unbind":
+					return true;
+				case "remove":
+					c.Target.IsRemoved = true;
+					if ( weapon.heldProjectile == c.Target )
+						weapon.heldProjectile = null;
+					return true;
+			}
+			return false;
+		}
+	}
+
+	/// <summary>The model held in third person: its joints (the chaingun's barrels).</summary>
+	sealed class WorldModelEvents : IScriptEventHandler
+	{
+		readonly WeaponScript weapon;
+
+		public WorldModelEvents( WeaponScript weapon ) => this.weapon = weapon;
+
+		public string Kind => "idAnimatedEntity";
+
+		public bool TryCall( ref ScriptCall c )
+		{
+			switch ( c.Name )
+			{
+				case "getJointHandle":
+					c.Return( (float)weapon.JointHandle( c.String( 0 ) ) );
+					return true;
+				case "setJointAngle":
+					weapon.World.SetJointAngles( true, weapon.JointName( (int)c.Float( 0 ) ), c.Vector( 2 ) );
+					return true;
+			}
+			return false;
+		}
+	}
+}
+
+/// <summary>The game's sound channels (doom_defs.script's <c>SND_CHANNEL_*</c>).</summary>
+public static class SoundChannel
+{
+	public const int Any = 0, Voice = 1, Voice2 = 2, Body = 3, Body2 = 4, Body3 = 5, Weapon = 6, Item = 7, Heart = 8, Pda = 9, Demonic = 10;
+
+	static readonly string[] names = ["any", "voice", "voice2", "body", "body2", "body3", "weapon", "item", "heart", "pda", "demonic"];
+
+	public static string Name( int channel ) => channel >= 0 && channel < names.Length ? names[channel] : channel.ToString();
+
+	/// <summary>The channel of a sound frame command: <c>sound</c> is any, <c>sound_weapon</c> the weapon's, and so on.</summary>
+	public static int FromCommand( string command )
+	{
+		var name = command.Length > "sound".Length ? command["sound".Length..].TrimStart( '_' ).ToLowerInvariant() : "any";
+		int index = Array.IndexOf( names, name );
+		return index < 0 ? Any : index;
+	}
+}

@@ -1,0 +1,275 @@
+using IdTech4.Weapons;
+
+namespace IdTech4;
+
+/// <summary>
+/// A debugging tool: plays a <c>doom3-weapon-capture</c> trace file's input (<c>give</c>, <c>weapon</c>, <c>hold attack</c>,
+/// <c>press reload</c>) on the local player's Doom 3 weapons, one tic per weapon frame, and writes what they do in the
+/// capture's schema to a <c>timeline.jsonl</c>, so the mount can be compared with dhewm3 on the same input. Only active
+/// while a trace runs (<c>doom3_weapon_trace</c>). On the host, like dhewm3's player it starts with the fists, the pistol
+/// and the flashlight and 48 bullets, the fists taken out at tic -1; on a client it plays the input on what's carried.
+/// For multiplayer tests it can also count, once asked to (<see cref="StartCounting"/>), what crosses the network.
+/// </summary>
+/// <remarks>
+/// Its console commands are declared on <see cref="Doom3Weapon"/>: a mount's assembly only lists exposed types (components
+/// and the like), and commands on a plain class aren't found.
+/// </remarks>
+public sealed class Doom3WeaponTrace
+{
+	internal static Doom3WeaponTrace Active { get; private set; }
+
+	/// <summary>Whether a trace is running.</summary>
+	public static bool IsRunning => Active is not null;
+
+	/// <summary>What multiplayer tests count on a machine: projectiles it launched as the host, and sounds and flashes of another machine's weapon script.</summary>
+	public sealed class Counts
+	{
+		public int HostProjectiles, RemoteSounds, RemoteFlashes;
+
+		public override string ToString() => $"projectiles={HostProjectiles} remoteSounds={RemoteSounds} remoteFlashes={RemoteFlashes}";
+	}
+
+	/// <summary>The counts, or null (nothing's counted) until <see cref="StartCounting"/>.</summary>
+	public static Counts Counting { get; private set; }
+
+	/// <summary>Start counting on this machine, from zero (for tests through <c>run_csharp</c>).</summary>
+	public static void StartCounting() => Counting = new Counts();
+
+	/// <summary>The counts so far, as text.</summary>
+	public static string CountsText => Counting?.ToString() ?? "not counting";
+
+	/// <summary>For tests: each Doom 3 weapon in an inventory, its script's state and its ammo as this machine sees them.</summary>
+	public static string[] Describe( BaseInventoryComponent inventory ) =>
+		inventory is null ? [] : inventory.Items.OfType<Doom3Weapon>().Select( x => x.DebugState ).ToArray();
+
+	readonly WeaponTrace trace;
+	readonly WeaponTimeline timeline;
+	readonly TextWriter writer;
+	readonly BaseInventoryComponent inventory;
+	readonly IdTech4Mount mount;
+	readonly string path;
+	int tic = -2;
+	Action finished;
+
+	/// <summary>Played on a client: nothing is given, the carried weapons are used.</summary>
+	bool onClient;
+
+	Doom3WeaponTrace( WeaponTrace trace, TextWriter writer, BaseInventoryComponent inventory, IdTech4Mount mount, string path )
+	{
+		this.trace = trace;
+		this.writer = writer;
+		this.inventory = inventory;
+		this.mount = mount;
+		this.path = path;
+		timeline = new WeaponTimeline( writer );
+	}
+
+	/// <summary>The <c>doom3_weapon_trace</c> command (declared on <see cref="Doom3Weapon"/>): paths in the data folder.</summary>
+	internal static void Start( string traceFile, string outputFolder )
+	{
+		if ( !FileSystem.Data.FileExists( traceFile ) )
+		{
+			Log.Warning( $"doom3_weapon_trace: no {traceFile} in the data folder" );
+			return;
+		}
+		FileSystem.Data.CreateDirectory( outputFolder );
+		var file = $"{outputFolder.TrimEnd( '/' )}/timeline.jsonl";
+		var text = new StringWriter();
+		Begin( FileSystem.Data.ReadAllText( traceFile ), text, file, () => FileSystem.Data.WriteAllText( file, text.ToString() ) );
+	}
+
+	/// <summary>Start playing a trace's text, writing its timeline to a writer (closed when it's done, then <paramref name="finished"/> called).</summary>
+	public static void Begin( string traceText, TextWriter output, string label, Action finished = null )
+	{
+		Active?.Finish( "replaced" );
+		var player = Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( x => !x.IsProxy );
+		var inventory = player?.GetComponentInChildren<BaseInventoryComponent>( true ) ?? player?.GetComponentInParent<BaseInventoryComponent>( true );
+		if ( inventory is null || Sandbox.Mounting.Directory.Get( "doom3" ) is not IdTech4Mount mount )
+		{
+			Log.Warning( "doom3_weapon_trace: no local player with an inventory, or no doom3 mount" );
+			output.Dispose();
+			return;
+		}
+		var trace = WeaponTrace.Parse( traceText );
+		foreach ( var error in trace.Errors )
+			Log.Warning( $"doom3_weapon_trace: {error}" );
+		var run = new Doom3WeaponTrace( trace, output, inventory, mount, label ) { finished = finished, onClient = !Networking.IsHost };
+		if ( run.onClient )
+		{
+			// A client plays the input on what it carries (the host gives): switches go through the host as usual. Its weapon
+			// clock goes on as it was: a carried weapon's script may be waiting on it (the shotgun's next_attack).
+			Active = run;
+			Log.Info( $"doom3_weapon_trace (client): {trace.DurationTics} tics, writing {label}" );
+			return;
+		}
+
+		// dhewm3's player_doommarine: the fists, the pistol and the flashlight, 48 bullets; the fists taken out. Doom 3 weapons
+		// carried from before (an earlier trace) go first.
+		inventory.ForceHolster();
+		foreach ( var old in inventory.Items.OfType<Doom3Weapon>().ToArray() )
+			inventory.Remove( old );
+		foreach ( var type in mount.AmmoTypes() )
+			inventory.SetAmmo( type, 0 );
+		foreach ( var weapon in new[] { "weapon_fists", "weapon_pistol", "weapon_flashlight" } )
+			run.Give( weapon, false );
+		if ( mount.FindAmmo( "ammo_bullets" ) is { } bullets )
+			run.SetCount( bullets, 48 );
+		inventory.ForceHolster();
+		// Every Doom 3 weapon is new by now, so no script waits on the clock.
+		Doom3ScriptSystem.Get( inventory.Scene )?.ResetWeaponClock();
+		if ( run.Find( "weapon_fists" ) is { } fists )
+			inventory.Switch( fists );
+		Active = run;
+		Log.Info( $"doom3_weapon_trace: {trace.DurationTics} tics, writing {label}" );
+	}
+
+	/// <summary>The <c>doom3_weapon_trace_stop</c> command (declared on <see cref="Doom3Weapon"/>).</summary>
+	internal static void Stop() => Active?.Finish( "stopped" );
+
+	Doom3Weapon Find( string definition ) =>
+		inventory.Items.OfType<Doom3Weapon>().FirstOrDefault( x => x.Definition?.Equals( definition, StringComparison.OrdinalIgnoreCase ) == true );
+
+	/// <summary>The <c>give</c> command: a weapon not carried yet is picked up (and, as the game does, switched to); one carried gives its ammo.</summary>
+	bool Give( string definition, bool switchTo )
+	{
+		if ( definition == "ammo" )
+		{
+			// Every kind of ammo to its most, counting what's in the clips as the game does. dhewm3's clips are full by then (a
+			// weapon given has a full clip in the game's inventory, which the trace's raise shows: the machine gun's 60 with 10
+			// bullets given), where the mount's load from what's carried: they're filled first.
+			foreach ( var weapon in inventory.Items.OfType<Doom3Weapon>() )
+				if ( weapon.UsesPrimaryClip )
+					weapon.Clip1 = weapon.ClipMaxSize;
+			foreach ( var weapon in inventory.Items.OfType<Doom3Weapon>() )
+				if ( weapon.PrimaryAmmoType is { } type )
+					SetCount( type, type.MaxReserve );
+			return true;
+		}
+		// dhewm3's give calls the item's pickup twice (see AgentTraces.md), so its ammo comes twice: 10 grenades, not 5.
+		if ( Find( definition ) is { } carried )
+		{
+			if ( carried.PrimaryAmmoType is { } type && carried.Weapon is { } description )
+				inventory.GiveAmmo( type, description.StartingAmmo * 2 );
+			return true;
+		}
+		if ( mount.FindWeapon( definition ) is null )
+			return false;
+		var item = inventory.Pickup( $"mount://{mount.Ident}/{IdTech4Mount.WeaponPath( definition )}" );
+		if ( item is null )
+			return false;
+		if ( item is Doom3Weapon given && given.PrimaryAmmoType is { } ammo && given.Weapon is { } def && switchTo )
+			inventory.GiveAmmo( ammo, def.StartingAmmo );
+		if ( switchTo )
+			inventory.Switch( item );
+		return true;
+	}
+
+	/// <summary>Make what's carried of a kind of ammo so much in the game's terms: the reserve less what the clips of weapons using it hold.</summary>
+	void SetCount( BaseAmmoResource type, int count )
+	{
+		int clips = inventory.Items.OfType<Doom3Weapon>().Where( x => x.PrimaryAmmoType == type && x.UsesPrimaryClip ).Sum( x => Math.Max( x.Clip1, 0 ) );
+		inventory.SetAmmo( type, Math.Max( 0, count - clips ) );
+	}
+
+	/// <summary>Before a weapon frame: this tic's actions and held buttons.</summary>
+	internal void BeforeFrame( Doom3ScriptSystem system )
+	{
+		tic++;
+		timeline.Tic = tic;
+		timeline.Ms = (int)Math.Floor( tic * 1000.0 / 60 );
+		if ( !inventory.IsValid() )
+		{
+			Finish( "the player's gone" );
+			return;
+		}
+		if ( tic < 0 )
+			return;
+		bool reload = false;
+		foreach ( var action in trace.ActionsAt( tic ) )
+		{
+			bool ok = true;
+			string error = null;
+			var argument = action.Args.Length > 0 ? action.Args[0] : "";
+			switch ( action.Name )
+			{
+				case "give" when onClient:
+					(ok, error) = (false, "the host gives");
+					break;
+				case "give":
+					ok = Give( argument, true );
+					break;
+				case "weapon":
+					// The active weapon chosen again (while it's lowered for another) is raised again, as the game's ideal weapon
+					// going back; Sandbox's inventory doesn't ask the weapon about that, so it's told directly.
+					if ( Find( argument ) is { } weapon )
+					{
+						if ( weapon == inventory.ActiveItem )
+							weapon.Reselect();
+						else
+							inventory.Switch( weapon );
+					}
+					else
+						(ok, error) = (false, $"{argument} isn't carried");
+					break;
+				case "press":
+					reload |= argument.Equals( "reload", StringComparison.OrdinalIgnoreCase );
+					break;
+				default:
+					(ok, error) = (false, $"'{action.Name}' isn't played");
+					break;
+			}
+			timeline.Input( action.Name, ok, error );
+		}
+		bool attack = trace.IsHeld( "attack", tic );
+		foreach ( var weapon in inventory.Items.OfType<Doom3Weapon>() )
+			weapon.DebugInput = (attack, reload && weapon.IsActive);
+	}
+
+	/// <summary>After a weapon frame: the active weapon's sample.</summary>
+	internal void AfterFrame( Doom3ScriptSystem system )
+	{
+		if ( tic >= 0 && inventory.IsValid() && inventory.ActiveItem is Doom3Weapon active )
+			timeline.Weapon( active.Sample( system.WeaponTimeMs ) );
+		if ( tic + 1 >= trace.DurationTics )
+			Finish( "duration" );
+	}
+
+	bool Records( Doom3Weapon weapon ) => weapon.IsValid() && weapon.Inventory == inventory;
+
+	internal void WeaponState( Doom3Weapon weapon, string state )
+	{
+		if ( Records( weapon ) )
+			timeline.WeaponState( weapon.Definition, state );
+	}
+
+	internal void SoundStart( Doom3Weapon weapon, string shader, int channel, string entity = "player1_weapon" )
+	{
+		if ( Records( weapon ) )
+			timeline.SoundStart( shader, channel, entity );
+	}
+
+	internal void SoundStop( Doom3Weapon weapon, int channel )
+	{
+		if ( Records( weapon ) )
+			timeline.SoundStop( channel );
+	}
+
+	internal void Projectile( Doom3Weapon weapon, string def, Vector3 fromEye, Vector3 direction, float speed )
+	{
+		if ( Records( weapon ) )
+			timeline.Projectile( def, fromEye, direction, speed );
+	}
+
+	void Finish( string why )
+	{
+		if ( Active == this )
+			Active = null;
+		if ( inventory.IsValid() )
+			foreach ( var weapon in inventory.Items.OfType<Doom3Weapon>() )
+				weapon.DebugInput = null;
+		writer.Flush();
+		finished?.Invoke();
+		writer.Dispose();
+		Log.Info( $"doom3_weapon_trace: done ({why}) at tic {tic}, {path}" );
+	}
+}

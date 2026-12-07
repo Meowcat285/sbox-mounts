@@ -57,6 +57,9 @@ public sealed class ScriptThread
 
 	public bool IsDone { get; internal set; }
 
+	/// <summary>Whether the host runs it itself (see <see cref="ScriptRuntime.CreateHostThread"/>) rather than the frame loop.</summary>
+	public bool HostDriven { get; internal set; }
+
 	/// <summary>What started it, for traces.</summary>
 	public string Cause { get; set; }
 

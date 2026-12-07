@@ -479,6 +479,9 @@ public abstract class IdTech4Mount : BaseGameMount
 		return projectile;
 	}
 
+	/// <summary>Every kind of ammo players carry (the <c>max_ammo_</c> keys of the player's entityDef).</summary>
+	internal IEnumerable<BaseAmmoResource> AmmoTypes() => (ammoLimits?.Keys ?? Enumerable.Empty<string>()).Select( FindAmmo ).Where( x => x is not null );
+
 	/// <summary>A kind of ammo, made for it, or null if it isn't one.</summary>
 	internal BaseAmmoResource FindAmmo( string type ) =>
 		string.IsNullOrWhiteSpace( type ) || ammoLimits?.ContainsKey( type ) != true ? null : GameResource.Load<BaseAmmoResource>( $"mount://{Ident}/{AmmoPath( type )}" );

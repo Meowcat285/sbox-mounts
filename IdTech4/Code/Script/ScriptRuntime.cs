@@ -163,6 +163,56 @@ public sealed partial class ScriptRuntime
 		return killed;
 	}
 
+	/// <summary>
+	/// A thread that the host runs itself rather than the frame loop, as a weapon's (idWeapon's thread is made with manual
+	/// control: it's only run by the weapon, base gamex86.dll 0x100a2470). It starts with nothing to run; give it a function
+	/// with <see cref="SetFunction"/> and run it with <see cref="RunHostThread"/>.
+	/// </summary>
+	public ScriptThread CreateHostThread( string name, object owner = null ) =>
+		new() { Number = nextThread++, Name = name, Runtime = this, Owner = owner, IsDone = true, HostDriven = true };
+
+	/// <summary>
+	/// Have a host thread run a function from its start next time it's run, whatever it was doing (idThread::CallFunction
+	/// with its stack cleared, base gamex86.dll 0x10141800): its calls and waits are dropped.
+	/// </summary>
+	public void SetFunction( ScriptThread thread, ScriptFunction function, ScriptEntity self )
+	{
+		if ( thread is null || function is null )
+			return;
+		thread.IsDone = false;
+		thread.redirectFunction = null;
+		thread.redirectSelf = null;
+		threadsByNumber[thread.Number] = thread;
+		Restart( thread, function, self );
+	}
+
+	/// <summary>
+	/// Run a host thread until it waits or ends, as idThread::Execute (base gamex86.dll 0x10141730) runs a thread with manual
+	/// control: one waiting on a time that hasn't come is left alone; a frame wait (which sets no time for such a thread,
+	/// 0x10141040) and <c>sys.wait( 0 )</c> just end the run. True if it has ended (or had nothing to run), as Execute's result.
+	/// </summary>
+	public bool RunHostThread( ScriptThread thread )
+	{
+		if ( thread is null || thread.IsDone )
+			return true;
+		if ( thread.Wait == ScriptWait.Time && thread.dueMs > TimeMs )
+			return false;
+		if ( thread.Wait is ScriptWait.Entity or ScriptWait.Thread && !IsReady( thread, TimeMs ) )
+			return false;
+		Execute( thread );
+		return thread.IsDone;
+	}
+
+	/// <summary>
+	/// Stop a running thread once the event it's in returns, to carry on from the next instruction the next time it's run
+	/// (idThread::DoneProcessing, the flag at +0x1B3C that idWeapon's weaponState sets, base gamex86.dll 0x100a2ab4).
+	/// </summary>
+	public static void Halt( ScriptThread thread )
+	{
+		if ( thread is not null && thread.Wait == ScriptWait.None )
+			thread.Wait = ScriptWait.Frame;
+	}
+
 	/// <summary>Start a thread on an entity's method, such as its constructor <c>init</c>, if its object has one.</summary>
 	public ScriptThread StartMethod( ScriptEntity entity, string method, string name = null, object owner = null )
 	{
