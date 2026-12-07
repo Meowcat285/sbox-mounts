@@ -284,6 +284,8 @@ public abstract class IdTech4Mount : BaseGameMount
 						compiler.Compile( preprocessor.TakeTokens() );
 					}
 					scripts = compiler.Program;
+					foreach ( var (name, path) in preprocessor.Paths )
+						scripts.SourcePaths[name] = path;
 					Log.Info( $"{Title}: compiled {scripts.Functions.Count} script functions in {watch.ElapsedMilliseconds} ms" );
 				}
 				catch ( Scripting.ScriptCompileException ex )

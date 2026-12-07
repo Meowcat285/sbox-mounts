@@ -520,6 +520,7 @@ public sealed partial class ScriptCompiler
 		destroyReturns = null;
 		loops.Clear();
 		function.Locals.Clear();
+		function.LocalNames.Clear();
 
 		for ( int i = 0; i < parameterNames.Length; i++ )
 		{
@@ -581,6 +582,7 @@ public sealed partial class ScriptCompiler
 	{
 		var variable = new VariableSymbol { Name = name, Type = type, Storage = Storage.Local, Index = function.Locals.Count };
 		function.Locals.Add( type );
+		function.LocalNames.Add( name );
 		functionScope.Symbols[name] = variable;
 		if ( type == ScriptType.Vector )
 			for ( int c = 0; c < 3; c++ )
@@ -602,12 +604,14 @@ public sealed partial class ScriptCompiler
 		if ( value.Ref is not null and not string )
 		{
 			program.Constants.Add( value );
+			program.ConstantTypes.Add( type );
 			return program.Constants.Count - 1;
 		}
 		if ( !constants.TryGetValue( key, out int index ) )
 		{
 			index = program.Constants.Count;
 			program.Constants.Add( value );
+			program.ConstantTypes.Add( type.Kind is ScriptTypeKind.Boolean ? ScriptType.Float : type );
 			constants[key] = index;
 		}
 		return index;
