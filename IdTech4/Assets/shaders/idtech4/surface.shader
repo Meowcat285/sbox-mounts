@@ -550,8 +550,20 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 	diffuseLight = 0;
 	specularLight = 0;
 
-	// Taken in uniform control flow, for the shadows and the light images' gradients
-	float3 vReceiverNormalWs = ComputeShadowReceiverNormal( vPositionWs );
+	// Taken in uniform control flow, for the shadows and the light images' gradients. Shadow maps are read from a little
+	// off the surface, along the interpolated vertex normal as the engine's own shading does (lighting.slangh's
+	// ShadowReceiverNormal): the triangle's own normal moved each triangle a different way, which cut the edge of a shadow
+	// into triangles on low-poly models (the view weapons' hands in the player's shadow). Turned to the triangle's side,
+	// for the backs of two-sided surfaces.
+	float3 vFaceNormalWs = ComputeShadowReceiverNormal( vPositionWs );
+	float3 vReceiverNormalWs = vFaceNormalWs;
+	float flVertexNormalSq = dot( vNormalWs, vNormalWs );
+	if ( flVertexNormalSq > 1.0e-8 )
+	{
+		vReceiverNormalWs = vNormalWs * rsqrt( flVertexNormalSq );
+		if ( dot( vReceiverNormalWs, vFaceNormalWs ) < 0.0 )
+			vReceiverNormalWs = -vReceiverNormalWs;
+	}
 	float3 vPositionDdx = ddx( vPositionWs );
 	float3 vPositionDdy = ddy( vPositionWs );
 	float3 vToEyeWs = normalize( g_vCameraPositionWs - vPositionWs );
@@ -647,6 +659,56 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 
 	// The framebuffer couldn't go past one
 	return saturate( total );
+}
+
+/// The priority the mount gives the cube map probes it puts in Doom 3's areas (MapLoader.AddReflections), as the engine
+/// packs it into the probe's Attributes.z (LightBinnerFeature.EnvMaps.cs: 10000 + 10000 - priority)
+#define DOOM3_PROBE_PRIORITY_KEY 30000
+
+/// The light a scene gives besides its lights (linear, as irradiance), the way the engine's own shading takes it for a
+/// surface without lightmaps (lighting.slangh's CalculateIndirectLighting): the light probe volume when the object is in
+/// one, else the cube map probes' diffuse blended with the scene's ambient colour by its alpha; DDGI over either.
+/// Doom 3's own maps have none of these (no probe volume, no DDGI, no ambient light, the sky's indirect light off), so
+/// there it is zero and they stay as dark as the game. Their only cube maps are the realtime ones the mount puts in each
+/// area for the engine's own shading, which the game never had: those are known by
+/// their priority and left out.
+float3 SceneAmbient( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs )
+{
+	float3 ambient;
+	if ( ProbeLight::UsesProbes() )
+	{
+		ambient = SampleLightProbeVolume( vPositionWs, vNormalWs );
+	}
+	else
+	{
+		// AmbientLight::FromEnvMapProbe's walk: each cube over what the ones before it left uncovered
+		float3 cubes = 0;
+		float covered = 0;
+		ClusterRange range = Cluster::Query( ClusterItemType_EnvMap, vPositionSs );
+		ClusterForEach( range )
+		{
+			const uint index = range.Item;
+			if ( BinnedEnvMapBuffer[index].Attributes.z == DOOM3_PROBE_PRIORITY_KEY )
+				continue;
+			const float3 vLocalPosition = mul( float4( vPositionWs, 1.0 ), EnvMapWorldToLocal( index ) ).xyz;
+			const EnvMapBlend blend = EnvMapBlend::At( index, vLocalPosition );
+			if ( !blend.Reaches() )
+				continue;
+			const float3 vLocalNormal = normalize( mul( float4( vNormalWs, 0.0 ), EnvMapWorldToLocal( index ) ).xyz );
+			cubes = lerp( cubes, SampleEnvironmentMapLevel( vLocalNormal, 1.0, index, ClusterEnvMapTexture( index ) ), 1.0 - covered );
+			if ( blend.Cover( covered ) )
+				break;
+		}
+		ambient = lerp( cubes, lerp( 1.0, AmbientLightColor.rgb, AmbientLightColor.a ), AmbientLightColor.a );
+	}
+
+	[branch]
+	if ( DDGI::IsEnabled() )
+	{
+		float4 ddgi = DDGI::EvaluateVolumes( vPositionWs, vNormalWs, CalculatePositionToCameraDirWs( vPositionWs ) );
+		ambient = ddgi.rgb + ( 1.0 - ddgi.a ) * ambient;
+	}
+	return max( ambient, 0.0 );
 }
 
 /// A blend factor as a + b D, where D is what was behind the surface before it was drawn (unknown for translucent
@@ -846,6 +908,19 @@ struct Doom3Output
 	if ( lit )
 	{
 		A.rgb = LightLayers( vPositionWs, i.vPositionSs, i.vNormalWs.xyz, i.vTangentUWs.xyz, i.vTangentVWs.xyz, layer0, layer1, twoLayers, diffuseLight, specularLight );
+
+		// The scene's ambient light on the diffuse colour, added in linear space as the engine adds it, by the bumped normal.
+		// Zero in Doom 3's maps, which keeps them exactly as they were.
+		float3 vBumpedNormalWs = normalize( layer0.Normal.x * i.vTangentUWs.xyz + layer0.Normal.y * i.vTangentVWs.xyz + layer0.Normal.z * i.vNormalWs.xyz );
+		float3 ambient = SceneAmbient( vPositionWs, i.vPositionSs, vBumpedNormalWs );
+		[branch]
+		if ( any( ambient > 0.0 ) )
+		{
+			float3 albedo = ToLinear( saturate( layer0.Diffuse ) );
+			if ( twoLayers )
+				albedo += ToLinear( saturate( layer1.Diffuse ) );
+			A.rgb = saturate( ToGamma( ToLinear( A.rgb ) + ambient * albedo ) );
+		}
 	}
 #endif
 
