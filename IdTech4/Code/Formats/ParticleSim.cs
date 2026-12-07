@@ -483,65 +483,87 @@ public sealed class ParticleSmoke
 
 	public readonly List<Single> Singles = [];
 
-	/// <summary>The highest index already let go of each stage, for the current start time.</summary>
-	readonly Dictionary<(int Stage, int Start), int> emitted = [];
-
 	public ParticleDecl Decl { get; }
 
 	public ParticleSmoke( ParticleDecl decl ) => Decl = decl;
 
 	/// <summary>
-	/// Lets go the particles due by <paramref name="nowMs"/> for a system started at <paramref name="startMs"/>
-	/// (EmitSmoke). Gives whether any stage has more to let go, which is false once the system is done (the game then
-	/// clears the start time, or starts it again for continuous smoke). The game seeds the system with
-	/// <c>diversity * 65535</c> (0x1009575b) and steps it once per particle.
+	/// The game's tic (USERCMD_MSEC): EmitSmoke takes the previous call to have been this long before the current one
+	/// (0x10095835). A caller starting a system sets its <c>previousMs</c> to the start minus this, as if called a tic
+	/// before.
 	/// </summary>
-	public bool Emit( int startMs, float diversity, Vector3 origin, Vector3 axisX, Vector3 axisY, Vector3 axisZ, int nowMs )
+	public const int TicMs = 16;
+
+	/// <summary>
+	/// Lets go the particles due by <paramref name="nowMs"/> for a system started at <paramref name="startMs"/>
+	/// (EmitSmoke 0x10095720). Gives whether any stage has more to let go, which is false once the system is done (the
+	/// caller then clears the start time, or starts it again at the current time). The game keeps nothing per system: per
+	/// stage it lets go the particles from <c>floor((delta - 16) / final * count) + 1</c> (at least 0) to
+	/// <c>floor(delta / final * count)</c> (at most count - 1), delta being the time since the start and final
+	/// <c>cycleMsec * bunching</c>: every tic those that came due since the last tic. Frames here aren't tics, so the
+	/// time of this system's last call is passed in <paramref name="previousMs"/> instead of now - 16 and updated; a new
+	/// system starts with it at <c>startMs - </c><see cref="TicMs"/>. As in the game, a system started again where the
+	/// last ended (the caller's restart at the current time) doesn't let go its particle 0, which only a call at the
+	/// start itself does, and a stage whose <c>final</c> is 0 lets go all its particles at the start and none after
+	/// (0x100957df: only when the time is the start time). The system is seeded with <c>diversity * 65535</c>
+	/// (0x1009575b) and stepped once per particle let go, across stages.
+	/// </summary>
+	public bool Emit( int startMs, ref int previousMs, float diversity, Vector3 origin, Vector3 axisX, Vector3 axisY, Vector3 axisZ, int nowMs )
 	{
 		if ( startMs > nowMs )
 			return false;
 		bool more = false;
 		int seed = (int)(diversity * 65535);
 		int delta = nowMs - startMs;
+		int previousDelta = previousMs - startMs;
+		previousMs = nowMs;
 		for ( int s = 0; s < Decl.Stages.Count; s++ )
 		{
 			var stage = Decl.Stages[s];
+			// Skipped without counting toward "more" (0x10095798..0x100957b7)
 			if ( stage.CycleMsec == 0 || stage.Time <= 0 )
 				continue;
 			int final = (int)(stage.CycleMsec * stage.Bunching);
-			int nowCount;
+			int nowCount, prevCount;
 			if ( final == 0 )
-				nowCount = stage.Count - 1;
+			{
+				// All at the start, none after (0x100957e1)
+				if ( previousDelta < 0 )
+				{
+					prevCount = -1;
+					nowCount = stage.Count - 1;
+				}
+				else
+				{
+					prevCount = stage.Count;
+					nowCount = stage.Count - 1;
+				}
+			}
 			else
+			{
 				nowCount = Math.Min( (int)MathF.Floor( delta / (float)final * stage.Count ), stage.Count - 1 );
-			var key = (s, startMs);
-			int done = emitted.GetValueOrDefault( key, -1 );
-			if ( done >= stage.Count )
+				prevCount = Math.Max( (int)MathF.Floor( previousDelta / (float)final * stage.Count ), -1 );
+			}
+			if ( prevCount >= stage.Count )
 				continue;
 			if ( nowCount < stage.Count - 1 )
 				more = true;
-			for ( int i = done + 1; i <= nowCount; i++ )
+			for ( int i = prevCount + 1; i <= nowCount; i++ )
 			{
 				int start = startMs + (final == 0 ? 0 : i * final / stage.Count);
 				Singles.Add( new Single( s, i, start, seed, origin, axisX, axisY, axisZ ) );
 				ParticleSim.Next( ref seed );
 			}
-			emitted[key] = Math.Max( done, nowCount );
-		}
-		// Forget the bookkeeping of systems that are long over
-		if ( emitted.Count > 64 )
-		{
-			foreach ( var key in emitted.Keys.Where( k => k.Start < nowMs - 60000 ).ToList() )
-				emitted.Remove( key );
 		}
 		return more;
 	}
 
 	/// <summary>
-	/// Hands every particle that's still alive at <paramref name="nowMs"/> to <paramref name="visit"/> (0x10095c70), and
+	/// Hands every particle that's still alive at <paramref name="nowMs"/> to <paramref name="visit"/> with its stage's
+	/// index (0x10095c70), and
 	/// forgets those whose life is over.
 	/// </summary>
-	public void ForEach( int nowMs, Action<ParticleStage, ParticleGen> visit )
+	public void ForEach( int nowMs, Action<int, ParticleGen> visit )
 	{
 		for ( int i = Singles.Count - 1; i >= 0; i-- )
 		{
@@ -560,7 +582,7 @@ public sealed class ParticleSmoke
 				Origin = single.Origin, AxisX = single.AxisX, AxisY = single.AxisY, AxisZ = single.AxisZ,
 				Frac = frac, Age = frac * stage.Time, Random = single.Random, OriginalRandom = single.Random, Index = single.Index,
 			};
-			visit( stage, g );
+			visit( single.Stage, g );
 		}
 	}
 

@@ -36,28 +36,23 @@ public sealed class Doom3ParticleDraw : IDisposable
 	Doom3ParticleMesh mesh;
 
 	/// <summary>
-	/// For checking one way against the other (tests only, set from <c>run_csharp</c>): 0 as chosen, 1 every stage drawn by
-	/// the mount's quads; draws made before a change keep their way.
+	/// Tests only (set by reflection from <c>run_csharp</c>): 0 as chosen, 1 every stage drawn by the mount's quads; draws
+	/// made before a change keep their way.
 	/// </summary>
-	public static int DebugWay { get; set; }
+	internal static int DebugWay { get; set; }
 
 	/// <summary>Tests only: 1 hides the stages drawn by the engine's particles, 2 those drawn by the mount's quads.</summary>
-	public static int DebugHide { get; set; }
+	internal static int DebugHide { get; set; }
 
 	/// <summary>
-	/// Whether added stages' colours go into the engine's linear blending as they are, rather than turned linear as the
-	/// mount's shader turns its stages (<c>ToLinear</c>). See the remarks on <see cref="Linear"/>.
+	/// The power the game's colours of added stages are raised to for the engine's linear blending, by both ways of drawing
+	/// (the sprites' texture and colours, the quads' shader through its <c>Doom3AddExponent</c>). The game adds in its 8-bit
+	/// framebuffer (gamma space): what's there plus the particle, clamped. Linear blending can't do that for every case:
+	/// the power that gives the game's result depends on what's underneath (other particles included), 2.2 for a particle
+	/// alone on black, less the more there is below it. See the package's notes for what each setting gives against
+	/// dhewm3. Settable for tests (by reflection); draws made before a change keep theirs.
 	/// </summary>
-	public static bool GammaAdd { get => AddExponent < 2.2f; set => AddExponent = value ? 1 : 2.2f; }
-
-	/// <summary>
-	/// The power the game's colours of added stages are raised to for the engine's linear blending. The game adds in its
-	/// 8-bit framebuffer (gamma space), so many faint overlapping particles add up to a bright puff; turned linear one by
-	/// one as the mount's shader turns its stages (2.2), Mars City 1's exhaust vents all but vanished, and taken as they
-	/// are (1) they came out twice as bright as dhewm3's. 1.5 matched dhewm3's at the same camera (P1's sheet_exp): an
-	/// empirical setting, not the game's maths, which linear blending can't reproduce.
-	/// </summary>
-	public static float AddExponent { get; set; } = 1.5f;
+	internal static float AddExponent { get; set; } = 1.5f;
 
 	internal Doom3ParticleDraw( IdTech4Mount mount, GameObject owner, ParticleStage stage )
 	{
@@ -70,7 +65,19 @@ public sealed class Doom3ParticleDraw : IDisposable
 		if ( DebugWay != 1 && NativeStage( stage, decl ) is { } drawn && mount.FindParticleTexture( drawn.Image, drawn.Source == BlendFactor.One, drawn.Source == BlendFactor.One ? AddExponent : 2.2f ) is { } texture )
 			MakeNative( drawn, texture );
 		else if ( mount.FindMaterial( decl.Name ) is { } material )
+		{
 			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0 );
+			// Added the same way as the sprites add (see AddExponent); anything else as the shader turns it
+			if ( OnlyAdds( decl ) )
+				mesh.AddExponent = AddExponent;
+		}
+	}
+
+	/// <summary>Whether every stage of the material that's drawn is added (<c>gl_one, gl_one</c>).</summary>
+	static bool OnlyAdds( MaterialDecl decl )
+	{
+		var drawn = decl.Stages.Where( x => !x.IsOff ).ToList();
+		return drawn.Count > 0 && drawn.All( x => x.Source == BlendFactor.One && x.Dest == BlendFactor.One );
 	}
 
 	/// <summary>
@@ -120,7 +127,11 @@ public sealed class Doom3ParticleDraw : IDisposable
 		var cell = owner.WorldPosition / 1024;
 		holder.Tags.Add( "particles", $"doom3prt_{(uint)HashCode.Combine( Stage.Material, mount.Decls.Particles.Count, (int)MathF.Floor( cell.x ), (int)MathF.Floor( cell.y ), (int)MathF.Floor( cell.z ), Stage.GetHashCode() ):x}" );
 		effect = holder.AddComponent<ParticleEffect>();
-		effect.MaxParticles = Math.Max( Stage.Count * 2, 16 );
+		// Only the engine's emitter components read MaxParticles; Emit itself always adds one (ParticleEffect.Emit). A smoke
+		// decl's draw is shared by every emitter of the decl, so no count of the stage's bounds it: left at no limit.
+		effect.MaxParticles = int.MaxValue;
+		// Emit puts a particle with a start delay aside instead of into Particles; none here
+		effect.StartDelay = 0;
 		effect.Lifetime = 1e9f;
 		effect.ApplyColor = false;
 		effect.ApplyAlpha = false;
@@ -150,15 +161,6 @@ public sealed class Doom3ParticleDraw : IDisposable
 
 	readonly List<ParticleBillboard> billboards = [];
 
-	/// <summary>
-	/// The decl's <c>depthHack</c> as Doom3.exe uses it (0x4c8bc6): a model with one gets
-	/// <c>modelDepthHack = depthHack * (1 - z)</c>, z being its origin's depth on screen, which the back end subtracts from
-	/// the projection's depth term. With the game's infinite far plane that draws the model as deep as if it were nearer by
-	/// a factor of <c>d / (d + depthHack)</c>, d being its origin's distance along the view: about <c>depthHack</c> units
-	/// nearer, so particles that poke into walls and grates aren't cut by them. Done here by moving every particle toward
-	/// the camera by that factor and shrinking it by the same, which looks the same from the camera but sorts nearer.
-	/// Gives the factor, 1 for none.
-	/// </summary>
 	static readonly Dictionary<ParticleStage, BBox> bounds = [];
 
 	/// <summary>A stage's box around its emitter (<see cref="ParticleSim.Bounds"/>), worked out once per stage.</summary>
@@ -172,6 +174,15 @@ public sealed class Doom3ParticleDraw : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// The decl's <c>depthHack</c> as Doom3.exe uses it (0x4c8bc6): a model with one gets
+	/// <c>modelDepthHack = depthHack * (1 - z)</c>, z being its origin's depth on screen, which the back end subtracts from
+	/// the projection's depth term. With the game's infinite far plane that draws the model as deep as if it were nearer by
+	/// a factor of <c>d / (d + depthHack)</c>, d being its origin's distance along the view: about <c>depthHack</c> units
+	/// nearer, so particles that poke into walls and grates aren't cut by them. Done here by moving every particle toward
+	/// the camera by that factor and shrinking it by the same, which looks the same from the camera but sorts nearer.
+	/// Gives the factor, 1 for none.
+	/// </summary>
 	internal static float DepthHackScale( float depthHack, Vector3 origin, Vector3 eye, Vector3 forward )
 	{
 		if ( depthHack <= 0 )
@@ -210,8 +221,10 @@ public sealed class Doom3ParticleDraw : IDisposable
 		var list = effect.Particles;
 		while ( list.Count > billboards.Count )
 			effect.Terminate( list[^1] );
-		while ( list.Count < billboards.Count )
+		// Bounded rather than until the list is full, in case a particle ever doesn't land in it
+		for ( int missing = billboards.Count - list.Count; missing > 0; missing-- )
 			effect.Emit( entity.Position, 0 );
+		int drawn = Math.Min( list.Count, billboards.Count );
 
 		float hack = 1;
 		var eye = Vector3.Zero;
@@ -220,7 +233,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 			eye = camera.WorldPosition;
 			hack = DepthHackScale( depthHack, entity.Position, eye, camera.WorldRotation.Forward );
 		}
-		for ( int i = 0; i < billboards.Count; i++ )
+		for ( int i = 0; i < drawn; i++ )
 		{
 			var b = billboards[i];
 			var p = list[i];
@@ -298,6 +311,9 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 
 	float depthHack;
 
+	/// <summary>The power its colour is raised to on the way out (the shader's <c>Doom3AddExponent</c>); 2.2 is the shader's own.</summary>
+	public float AddExponent { get; set; } = 2.2f;
+
 	public void Set( List<ParticleGen> list, Transform transform, in ParticleContext ctx, float hack )
 	{
 		depthHack = hack;
@@ -373,7 +389,10 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 			vertices.Add( v0 ); vertices.Add( v1 ); vertices.Add( v2 );
 			vertices.Add( v1 ); vertices.Add( v3 ); vertices.Add( v2 );
 		}
+		Graphics.Attributes.Set( "Doom3AddExponent", AddExponent );
 		Graphics.Draw( vertices, vertices.Count, material );
+		// Back to the shader's own for anything else drawn with these attributes
+		Graphics.Attributes.Set( "Doom3AddExponent", 2.2f );
 	}
 
 	Vertex ToVertex( in ParticleVertex v, Vector3 normal, Vector4 tangent, Vector3 eye, float hack ) => new( eye + (entity.PointToWorld( v.Position ) - eye) * hack )
