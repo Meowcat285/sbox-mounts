@@ -36,6 +36,13 @@ public sealed class Doom3Projectile : Component
 
 	public Vector3 Velocity { get; set; }
 
+	/// <summary>
+	/// Where it was launched and how fast, for its trail's first particle on every machine (see <see cref="UpdateTrail"/>):
+	/// a proxy first sees it wherever it has got to by then, and doesn't know its velocity.
+	/// </summary>
+	[Sync( SyncFlags.FromHost )] public Vector3 LaunchOrigin { get; set; }
+	[Sync( SyncFlags.FromHost )] public Vector3 LaunchVelocity { get; set; }
+
 	/// <summary>What its damage is multiplied by, such as by how long the BFG was charged.</summary>
 	public float DamagePower { get; set; } = 1;
 
@@ -73,6 +80,8 @@ public sealed class Doom3Projectile : Component
 		projectile.Attacker = attacker;
 		projectile.Weapon = weapon;
 		projectile.Velocity = rotation * description.Velocity * launchPower + pushVelocity;
+		projectile.LaunchOrigin = origin;
+		projectile.LaunchVelocity = projectile.Velocity;
 		projectile.DamagePower = damagePower;
 		projectile.fuse = MathF.Max( description.Fuse - fuseOffset, 0 );
 		if ( seen )
@@ -84,8 +93,10 @@ public sealed class Doom3Projectile : Component
 	int trailStartMs;
 	/// <summary>When the smoke system was last asked to let go of its trail (see <see cref="Formats.ParticleSmoke.Emit"/>).</summary>
 	int trailPreviousMs;
-	/// <summary>Where it was when it started (see <see cref="UpdateTrail"/>).</summary>
-	Vector3 launchPosition;
+	/// <summary>Whether its trail hasn't let go of anything yet.</summary>
+	bool firstTrail;
+	/// <summary>When it arrived on this machine, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds.</summary>
+	int launchMs;
 
 	/// <summary>
 	/// Its trail, as idProjectile::Think lets it go (gamex86.dll 0x1008a5ab): <c>smoke_fly</c> is started at launch
@@ -98,13 +109,24 @@ public sealed class Doom3Projectile : Component
 	{
 		if ( trailStartMs == 0 || exploded || Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { } smoke || Doom3ParticleSystem.Get( Scene ) is not { } system )
 			return;
-		var back = Velocity.Length > 0.01f ? -Velocity.Normal : WorldRotation.Backward;
+		var velocity = Velocity.Length > 0.01f ? Velocity : LaunchVelocity;
+		var back = velocity.Length > 0.01f ? -velocity.Normal : WorldRotation.Backward;
 		// The game's Think moves the projectile before it lets go (physics, then 0x1008a5ab), already on the tic it's
-		// launched: dhewm3's trace has it 11.0 units on from its launch record on that tic (plasma bolt, 700 u/s), so the
-		// trail's particle 0 starts one tic of flight out. Here the first frame can come before the first move.
+		// launched: dhewm3's trace has it 11.2 units on from its launch record on that tic (plasma bolt, 700 u/s), so the
+		// trail's particle 0 starts one tic of flight out. Here the first frame's move is however long that frame was
+		// (1.1 units in one logged run), so particle 0 is put a tic out from the launch point the host synced.
+		float tic = Formats.ParticleSmoke.TicMs / 1000f;
 		var origin = WorldPosition;
-		if ( origin == launchPosition )
-			origin += Velocity * (Formats.ParticleSmoke.TicMs / 1000f);
+		if ( firstTrail && LaunchVelocity.Length > 0.01f )
+			origin = LaunchOrigin + LaunchVelocity * tic;
+		// A proxy's position trails the host's by the network's interpolation: on a client that fired, the plasma bolt sat
+		// at its launch point for about 0.1 s, so the trail's next particle went 26 units from the eye. One that flies
+		// straight (no gravity or friction, and it detonates on what it hits rather than bouncing) is let go along the synced
+		// launch path instead, from when it arrived.
+		else if ( IsProxy && LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
+			&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) )
+			origin = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + tic);
+		firstTrail = false;
 		// A new random diversity each frame (random 0..1, 0x1008a69a)
 		if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), origin, Rotation.LookAt( back ) ) )
 			trailStartMs = Doom3ParticleSystem.SmokeNow;
@@ -172,7 +194,8 @@ public sealed class Doom3Projectile : Component
 			return;
 		trailStartMs = Doom3ParticleSystem.SmokeNow;
 		trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
-		launchPosition = WorldPosition;
+		firstTrail = true;
+		launchMs = trailStartMs;
 		if ( Game.FindSound( description.Sounds.GetValueOrDefault( "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
 		if ( description.LightRadius > 0 )
