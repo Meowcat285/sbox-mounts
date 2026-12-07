@@ -525,10 +525,11 @@ The script compiler and interpreter are in `gamex86.dll`. Use string xrefs from 
 - **2b, feel:** the view weapon's bob, lag and sway, landing dip, idle drift, muzzle kick, camera recoil, `hide_distance`; what of Sandbox's own camera bob and punch stays on while a Doom 3 weapon is held. Measured against `doom3-weapon-capture`'s `parts` and `view_kick`.
 - **2c, the PDA** as a weapon, with its screen.
 - **Order (user, 2026-12-06/07):** the particle package comes next, before 2b. The third-person hold package (2e) comes after particles.
+- **P1, particles** (started 2026-12-07; plan under "Package P1 (planned)" below): the `particle` decls drawn as the game draws them; weapon muzzle smoke, projectile trails and detonations; the maps' emitters. **P2, `fx` decls** (`func_fx`, `idEntityFx`) follows: the 56 `.fx` files are mostly lights, models, shake and decals, with particles as one action among them. Monster effects wait for Phase 5.
 - **2e, third-person holds from Doom 3's own animations (planned 2026-12-07, user's idea; not started):** the s&box body holds, fires and reloads each weapon with the marine's weapon animations, retargeted bone to bone, instead of one of the engine's generic `holdtype` stances with a guessed turn of the gun (`HandTurn`). Detail under "Package 2e (planned)" below.
 - **2d, the rest:**
   - **Weapon GUIs (user, 2026-12-06):** every weapon whose def has a `gui` key gets its screen drawn on the view model and fed by its script's `setGuiParm`, not only the BFG's. Take the list from the defs.
-  - The soul cube (needs `idSoulCubeMissile` and FireWeapon's soul cube branch), RoE's weapons, `sys.spawn` for weapon scripts (the BFG overcharge's and the grenade-in-hand's explosion entities), brass, muzzle-flash sprites, the BFG's beams and glow (`setColor`/`setShaderParm` on the view model), the world model's joints and animation on proxies, the third-person model, `EnterCinematic`/`OwnerDied` hooks, the spawn-menu check of every prefab, the user's feel sign-off.
+  - The soul cube (needs `idSoulCubeMissile` and FireWeapon's soul cube branch), RoE's weapons, `sys.spawn` for weapon scripts (the BFG overcharge's and the grenade-in-hand's explosion entities), brass, the BFG's beams (its muzzle-flash surfaces and `setColor`/`setShaderParm` glow landed 2026-12-07, see "After 2a: see-through squares"), the world model's joints and animation on proxies, the third-person model, `EnterCinematic`/`OwnerDied` hooks, the spawn-menu check of every prefab, the user's feel sign-off.
 
 **Package 2a: weapons on the VM (2026-12-06, done; reviewed, see "How it was reviewed" at its end):**
 
@@ -999,6 +1000,24 @@ Shots: scratch `weaponfix2\shots\`. Scripts: `weaponfix2\cs\` (`fire2.cs` any ma
 - `HandTurn` and `IdleSequence` both look up the decl's `idle`; a world model whose idle file is missing gets no turn (identity), not retried.
 
 **How it was reviewed (main session):** read the diff (`HandTurn`, the `SceneModel.Update( 0 )` call), built offline (0 errors, 66 warnings), and looked at the pistol sheet (host and client each see the other's pistol in the hand, flash on firing, none at rest) and the late joiner's shot. Everything else here is the agent's word. Still open from the first round: mount models other than weapons on s&box maps keep opaque-sorted blended draws (the `F_TRANSLUCENT` idea, deferred by the user); a possible double draw of translucent view-model surfaces. Idea from the user for third-person holds (not planned yet, a feasibility study is running): Doom 3's own player weapon animations retargeted bone to bone onto the s&box body, played through the player graph's `hold_pose` external graph slot.
+
+**Package P1 (planned): particles (2026-12-07; an Opus agent started on it):**
+
+No Doom 3 particle is drawn anywhere today; an earlier attempt (2026-12-03) was never committed and is gone. The user noticed nothing shows when firing.
+
+- **Order of work, each a clean stopping point:**
+  1. The system: `particle` decls from `particles/*.prt` parsed (all 31 files, every stage key; unknown keys reported, not skipped silently), and a component that draws one as the game does, proven on two or three static emitters against dhewm3 shots.
+  2. Weapon effects: muzzle smoke, projectile trails that follow the projectile and end with it, and what a projectile shows where it detonates or hits (the game's choice by surface, not one fixed effect).
+  3. The maps' emitters: `func_emitter` (72 in Mars City 1, 49 in Alpha Labs 1 by a rough count) and other entities whose model is a `.prt`, with how the game switches them on and off.
+- **Rough survey of the game's files (a grep, not a spec; the agent's harness replaces it):** stages use `distribution` rect/sphere/cylinder, `direction` cone/outward, `orientation` view/aimed/x/y/z, `customPath` flies/helix, `animationFrames` in a few; defs name effects by keys such as `smoke_muzzle`, `smoke_fly`, `smoke_trail`, `model_detonate`, `model_smokespark`, `model_ricochet`, `smoke_wound_*`, `smoke_bounce`, `smoke_strike`.
+- **Facts found earlier in Doom3.exe (disassembly; the code that used them was lost, so re-check cheaply):** the stage parser is `FUN_0043bc90`, the motion `FUN_0043a330`: origin and axes taken at spawn, t = age/life, displacement = dir × ((min + (max − min) × 0.5 × t) × t) × life, gravity subtracts gravity × age² in world z; the random sequence is seed × 0x10dcd + 1 with r = (seed & 0x7fff) / 32768; orientation tokens view = 0, aimed = 1, x = 2, y = 3, z = 4.
+- **To settle from the exe or dhewm3, not to guess:** the cone angle's unit, how particles in a cycle are spread in time, the fade, size and spin curves, `bunching`, `deadTime`, `timeOffset`, `entityColor`, the animation frames, and whether live particles finish or vanish when an emitter is switched off.
+- **Traps the package must show it avoided:**
+  - Every particle draw blends, and the engine sorts the mount's code-made materials as opaque (today's root cause of the see-through squares). The draws must be shown sorted translucent on flatgrass (no worldspawn) and on a Doom 3 map.
+  - Muzzle smoke against the view model, which is drawn in the overlay pass: where the smoke is drawn has to be decided and shown in game-view shots against ground and sky (the engine's `screenshot`; `camera_screenshot` missed this kind of defect twice).
+  - Cost: frame time in Mars City 1 before and after, and emitters that aren't visible not being built.
+- **Multiplayer (landing condition):** every machine builds emitters itself; their on/off state follows the host by entity number, and a late joiner sees an emitter a script already switched; weapon effects go by broadcast.
+- **Left for later:** `fx` decls (P2), monster effects (Phase 5), brass.
 
 **Package 2e (planned): third-person holds from Doom 3's own animations (2026-12-07; not started):**
 
