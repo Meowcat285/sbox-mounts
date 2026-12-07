@@ -795,6 +795,12 @@ Unanswered:
 - Run by the main session: the offline build (0 errors, 66 warnings) after each round; the offline harness rebuilt on round one's tree, 10 weapons exact against dhewm3; the editor on round one's tree, shotgun and handgrenade traces on flatgrass, exact, no unanswered weapon events.
 - The agent's word only: everything in multiplayer, alphalabs1, Mars City 1, the frame-rate run, the `getTime` probe, and all of round two's runs.
 
+**After 2a: muzzle-flash quads hidden on view models (2026-12-06; user's report of a see-through square at every weapon's muzzle):**
+- Cause: the view models' muzzle-flash surfaces (`*_mflash*`, the rocket launcher's `rocketlauncher_fx*`; `deform sprite`/`tube`, sort `nearest`) were drawn always. The game shows them only while `( time + parm4 ) * N < 1`, just after a shot sets parm4; the mount doesn't set the view model's parms. `ApplySkin` counted on a `GroupWithoutLast` group to leave them out, which models only have for screen-reading surfaces drawn last, so view models have none. Older than 2a by the code (same `ApplySkin` at e834dea7); not run there.
+- Fix: `Doom3Weapon.HideFlashes` (after `UseGroup` in `ApplySkin`, and on the world model) overrides, per index, every surface whose material as declared (`Decls.FindDeclaredMaterial`; the bound copy has the parm folded away) has all its stages behind a condition that reads a shader parm, with the mount's invisible material. No material group is chosen by name.
+- Verified (agent, flatgrass, the engine's `screenshot` command; MCP `camera_screenshot` doesn't show the square): the square on the chaingun before; none on any of the 11 weapons after; pistol trace still exact. Main session: read the diff, built, looked at the before and after shots.
+- Not verified: the world model's flashes; a Doom 3 map. The flashes still never show when firing (parm4 isn't driven): with 2d's muzzle-flash sprites.
+
 ### Why
 
 - `Doom3Weapon.Scripts.cs` (644 lines) is a hand translation of id's `weapon_*.script`. That's id's code reproduced in the repo, which is a provenance problem for upstreaming.
