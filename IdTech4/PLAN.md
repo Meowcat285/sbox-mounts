@@ -516,6 +516,285 @@ The script compiler and interpreter are in `gamex86.dll`. Use string xrefs from 
 
 ## Phase 2: weapons rework, on the VM
 
+### Status (2026-12-06)
+
+**How it's run:** as Phase 1's packages: the main session plans and reviews, an Opus subagent writes and tests each package, and review findings go back to the same agent to fix (user, 2026-12-06: cheaper than the main session fixing them).
+
+**Packages:**
+- **2a, weapons on the VM** (done, below): the 11 base weapons on their own scripts at 60 Hz, lowering and switching, the hand translation deleted.
+- **2b, feel:** the view weapon's bob, lag and sway, landing dip, idle drift, muzzle kick, camera recoil, `hide_distance`; what of Sandbox's own camera bob and punch stays on while a Doom 3 weapon is held. Measured against `doom3-weapon-capture`'s `parts` and `view_kick`.
+- **2c, the PDA** as a weapon, with its screen.
+- **2d, the rest:**
+  - **Weapon GUIs (user, 2026-12-06):** every weapon whose def has a `gui` key gets its screen drawn on the view model and fed by its script's `setGuiParm`, not only the BFG's. Take the list from the defs.
+  - The soul cube (needs `idSoulCubeMissile` and FireWeapon's soul cube branch), RoE's weapons, `sys.spawn` for weapon scripts (the BFG overcharge's and the grenade-in-hand's explosion entities), brass, muzzle-flash sprites, the BFG's beams and glow (`setColor`/`setShaderParm` on the view model), the world model's joints and animation on proxies, the third-person model, `EnterCinematic`/`OwnerDied` hooks, the spawn-menu check of every prefab, the user's feel sign-off.
+
+**Package 2a: weapons on the VM (2026-12-06, done; reviewed, see "How it was reviewed" at its end):**
+
+The 11 base weapons (fists, flashlight, chainsaw, pistol, shotgun, machinegun, chaingun, handgrenade, plasmagun, rocketlauncher, bfg) run their own `weapon_scriptobject` on the script VM at a fixed 60 Hz, raise, lower and switching included. `Doom3Weapon.Scripts.cs` (the hand translation) is deleted; no per-weapon state code is left. Per-weapon data comes from the def and the script.
+
+**What was built and where**
+
+- `Code/Weapons/WeaponScript.cs` (engine-free, namespace `IdTech4.Weapons`): one weapon's script object and the player's side of it. It owns a `ScriptEntity` (itself the `IScriptEventHandler`), a host-driven thread, the `WEAPON_*` fields, status, state, ideal state, blend frames, the animation clock (start, end, frame commands) and the ammo rules. It implements the weapon event table's natives and calls an `IWeaponWorld` for anything in the world. `Tick( time, input, first )` is one game frame in the game's order: reload impulse, the player's weapon update (lower, holstered → switch, re-raise), fire/end-attack, UpdateScript, frame commands, hum stop.
+  - Also `WeaponAnim`, `WeaponFrameCommand`, `WeaponStatus`, `SoundChannel`, `WeaponInput`.
+- `Code/Weapons/WeaponTrace.cs` (engine-free): `WeaponTrace` parses a `doom3-weapon-capture` trace file (`at`/`hold`/`press`/`set duration`), and `WeaponTimeline` writes the capture schema (`weapon`, `weapon_state`, `projectile`, `sound_start`, `sound_stop`, `input`).
+- `Code/Script/ScriptRuntime.cs`: host-driven threads (`CreateHostThread`, `SetFunction` = CallFunction with the stack cleared, `RunHostThread` = Execute with manual control, `Halt` = DoneProcessing). These are added methods; nothing existing changed. `ScriptThread.HostDriven`.
+- `Code/Components/Doom3Weapon.cs` (rewritten): models, skins (`UseGroup` kept), ammo mapping, sounds by channel number, projectiles, melee, flash, flashlight, NPC `PrimaryAttack`.
+- `Code/Components/Doom3Weapon.Script.cs` (new): hosting `WeaponScript`, `IWeaponWorld` explicitly implemented, input latching, switching through Sandbox's inventory, NextBestWeapon, the trace hooks.
+- `Code/Components/Doom3ScriptSystem.cs`: weapon runtimes, the weapon clock (`TickWeapons` at `Stage.FinishUpdate`), weapon coverage in `doom3_script_coverage`.
+- `Code/Components/Doom3WeaponTrace.cs` (new, debugging only): the trace player and recorder.
+  - Console command `doom3_weapon_trace <trace> <outdir>`, with paths in `FileSystem.Data`.
+  - `Doom3WeaponTrace.Begin( text, TextWriter, label )` for `run_csharp`.
+  - Only active while a trace runs.
+- `Formats/WeaponDecls.cs`: `WeaponDescription.PowerAmmo`. `IdTech4Mount.AmmoTypes()`.
+
+**Structural choices**
+
+- **The weapon owns its script entity.** `Doom3Weapon` makes a `WeaponScript` for its own `ScriptEntity`. It needs no `Doom3Entity` and no map: the runtime comes from the scene's `Doom3ScriptSystem.WeaponRuntimeFor( mount )`, made on demand. All traces ran on Sandbox's flatgrass, a non-Doom map, with prefabs picked up through the inventory.
+- **Separate weapon runtime per mount**: the same compiled `ScriptProgram`, with its own globals and threads, kept out of `runtimes` (so `RunScript`, `MapGone`, the host-only frame loop and `Coverage` don't see it).
+  - Checked before choosing: weapon scripts share only `sys.` events and one global with map-side scripts. That global is `global_flashlight_intensity`, which `ai_alphalabs2_scientist1.script` writes to dim the flashlight during alphalabs2's plasma discharges. No `maps/*.script` writes it.
+  - So `Doom3ScriptSystem.CopySharedGlobals` copies it from the mount's map runtime to its weapon runtime at each weapon frame on the host (indices looked up once per mount). The host also sends it to clients when it changes (`SendSharedGlobals` → static `Doom3Weapon.BroadcastSharedGlobal`, host-only RPC), and a client's weapon runtime takes the received value. A client that joins after the last change doesn't get it until it changes again. Not run on alphalabs2 itself.
+  - Its `sys.` natives are the builtins (with the corrected shared `getTime`, below) plus `radiusDamage` (to a host RPC). `sys.spawn`, `trigger` and the global `setShaderParm` are left out, so a client's weapon script can't spawn or trigger map things. Weapon-script `$name` lookups would still go through the scene's names; no weapon script uses one but `$null_entity`.
+- **Who runs it**: the owner (`!IsProxy`, held by a `PlayerController`). Host-authoritative through RPCs:
+  - Ammo: the clip goes through `TakePrimaryAmmo`/`HostLoadClip`, the reserve through the inventory's `TakeAmmo` mirror.
+  - Projectiles: `HostLaunch`.
+  - Radius damage: `HostRadiusDamage`.
+  - Sounds, the muzzle flash and the flashlight are broadcast.
+  - Proxies don't run the script.
+- **Net fields**: not emulated. `isMultiplayer`/`isClient` answer 0, so the owner's script takes the single-player path. `WEAPON_NET*` stay 0, and `netReload`/`netEndReload` do nothing (in the dll they only send an event from a server: 0x1009fb50/0x1009fb70). `WEAPON_NETFIRING` is only used to drive a client's copy, which nothing runs here.
+- **Clock**: `Doom3ScriptSystem` keeps a weapon clock of its own. It counts 60 Hz frames from this machine's scene time (`Time.Delta`), at most 5 frames an update, and isn't steered by the host's frame count. `WeaponTimeMs` = floor(frame·1000/60) (16, 33, 50, …, as dhewm3). The weapon frames run at `FinishUpdate`, after the inventory has pumped `OnControl`. Each weapon runtime's `RunFrame` comes first (normal threads, such as `delayRemove`'s), then each weapon's `Tick`. A weapon taken out during a frame runs in that frame. View models are drawn from `WeaponDrawMs` (the clock between frames), so the drawn animation doesn't step at 60 Hz.
+- **Input**: `OnControl` latches `attack1` down/pressed and `reload` pressed every render frame. The next weapon frame takes them: attack = down or pressed since the last frame, so a tap under 16 ms isn't lost; reload is an impulse for one frame.
+- **Switching**:
+  - `OnHolstering( next )` refuses a voluntary switch while the script runs here, and remembers the target (the game's ideal weapon). The weapon frame then sets `WEAPON_LOWERWEAPON` while the weapon is ready, as PutAway does every frame.
+  - Once the script reports `weaponHolstered`, the next frame calls `CompleteSwitch`: the owner sends `HostCompleteSwitch` (allow + switch on the host), then switches locally with `allowHolster`.
+  - On the host, a client's weapon (a proxy there) refuses too and asks its owner to lower it (`OwnerRequestSwitch`), so the host's `ActiveItem` doesn't flip mid-lower.
+  - A new target while lowering replaces the old.
+  - Forced switches (death, drop, removal) skip `OnHolstering`. `OnHolstered`/`OnDisabled`/`OnDestroy` end the script, which runs its `destroy` (the chainsaw's putaway sound, the chaingun's body3 stop).
+  - The next weapon makes its script object and is raised on its first frame.
+  - The empty grenade's `nextWeapon` goes onto Sandbox's inventory through NextBestWeapon (below).
+  - After a completed switch the weapon does nothing for up to 60 frames until the inventory takes it out of the hands. On a client the `ActiveItem` change lands a frame or two later, and the holstered weapon was raised again for one frame before this.
+
+**Facts from base gamex86.dll** (disassembly; addresses are the functions)
+
+- idWeapon fields: `WEAPON_ATTACK` … `WEAPON_LOWERWEAPON` are field pointers at +0x658…+0x670, found by name in GetWeaponDef (0x100a4aa4…0x100a4c4c, "Missing '%s' field in script object '%s'").
+  - Thread +0x678, status +0x674, state +0x67C, idealState +0x69C, animBlendFrames +0x6BC, animDoneTime +0x6C0, isLinked +0x6C4.
+  - Status values: ready 0, outofammo 1, reload 2, holstered 3, rising 4, lowering 5.
+- One persistent thread per weapon, with manual control. Execute (0x10141730) skips a thread whose timed wait hasn't come; for such a thread waitFrame (0x10141040) sets no time, so it just yields to the next UpdateScript; wait (0x10140fe0) is time + fistp(s·1000).
+- UpdateScript (0x100a2470), only on a new game frame:
+  1. If an ideal state is set, SetState.
+  2. `while ( (Execute() || idealState) && count-- )` with count 10, SetState again whenever an ideal state is set.
+  3. `WEAPON_RELOAD = 0`.
+
+  So a state change starts the new state function in the same frame, up to 10 times.
+- weaponState (0x100a2a40): checks the function exists, sets idealState and blend frames, sets isFiring if the state is "Fire", and DoneProcessing (+0x1B3C) on the thread. SetState (0x100a19c0): CallFunction(clear stack), state = name, blend frames kept, idealState cleared; it prints "%d: weapon state : %s".
+- Status events:
+  - weaponReady 0x100a2ac0: ready, RAISE = 0, starts the hum.
+  - weaponOutOfAmmo 0x100a2b00: RAISE = 0.
+  - weaponReloading 0x1009f9b0.
+  - weaponHolstered 0x100a2b30: LOWER = 0.
+  - weaponRising 0x100a2b60: LOWER = 0, owner callback.
+  - weaponLowering 0x100a2b90: RAISE = 0, owner callback.
+- Flag setters:
+  - Raise 0x100a13d0 sets RAISE.
+  - PutAway 0x100a13f0 sets LOWER.
+  - Reload 0x100a1420 sets RELOAD (from idPlayer::Reload 0x10070cf0, the reload impulse).
+  - BeginAttack 0x100a1580: attack time unless out of ammo; the hum stops if ATTACK wasn't set; ATTACK = 1.
+  - EndAttack 0x100a15e0: ATTACK = 0, the hum restarts.
+- Game-called script functions:
+  - ConstructScriptObject 0x100a2390: `init` runs at once on the weapon thread.
+  - DeconstructScriptObject 0x100a2400: `destroy` at once, then the object freed. Called from Clear (0x100a3460) at the start of GetWeaponDef 0x100a3a40.
+  - GetWeaponDef starts `snd_hum` on channel body, links, constructs, then UpdateSkin (0x1009f600). UpdateSkin runs on a shared thread (pointer at 0x10422c34) with CallFunction + Execute, leaving the weapon's own thread as it was; the mount uses a thread of its own (`ScriptRuntime.Call`).
+  - EnterCinematic 0x100a2510 (also clears every WEAPON_ field), ExitCinematic 0x100a25d0, NetCatchup 0x100a2610, OwnerDied 0x100a4ce0, WeaponStolen 0x100a4d70.
+  - These are only reachable through `WeaponScript.CallScript`; nothing in the mount calls them yet (no cinematics, no owner death hook).
+- idPlayer::UpdateWeapon (0x10079ce0):
+  - If ideal ≠ current: PutAway while IsReady (0x1009f7d0: ready, outofammo or reload). If IsHolstered (0x1009f820): current = ideal, GetWeaponDef, Raise, in the same frame.
+  - Else if holstered: NextBestWeapon if AmmoAvailable (0x1009f920) is 0, else Raise.
+  - Then FireWeapon (0x10079120) while the attack button is down: only if IsReady. If ammoInClip = 0 and no ammo available, NextBestWeapon; else BeginAttack.
+  - On release (old buttons), EndAttack.
+- PresentWeapon (0x100a62b0): view placement, then UpdateScript (0x100a6468), lights (0x100a0d70), UpdateAnimation (0x100230c0, frame commands), and at the end (0x100a685d) StopSound(body) every frame the status isn't ready, while the weapon has a hum.
+- NextBestWeapon (0x10070d40): from weapon 15 down, the first that's owned, has ammo and has `weapon%d_best` set; else weapon 0 (fists). Sets idealWeapon; weapon switch time +150 ms.
+- Ammo (idInventory::HasAmmo 0x1006d350, UseAmmo 0x1006d380):
+  - HasAmmo(type, n) is −1 with no type or no n, else count/n. The count includes the clip.
+  - useAmmo 0x1009f9c0 takes powerAmmo ? n : n·required from the inventory (unless there isn't that much) and the same from the clip if the weapon has one, clamped at 0.
+  - addToClip 0x1009fa40: min(clip + n, clipSize, available).
+  - ammoAvailable 0x1009fac0, totalAmmoCount 0x1009fb00 (HasAmmo(type, 1)), clipSize 0x1009fb30.
+  - launchProjectiles 0x100a68c0: nothing without available ammo or with an empty clip; powerAmmo spends (int)dmgPower + 1, capped at the clip (dmgPower takes that value too), else ammoRequired; the clip loses the same (1 for normal weapons).
+  - The mount was spending ammoRequired for the BFG; now fixed.
+- Animation:
+  - playAnim/playCycle (0x100a2c30/0x100a2df0): blend = animBlendFrames·1000/24 (integer), then blend frames cleared; done time = the channel's anim end time (GetEndTime 0x100cb7c0), −1 for a cycle; an unknown anim warns, clears the anims and counts as done.
+  - animDone (0x100a2fb0): `doneTime − blendFrames·1000/24 ≤ time`.
+  - md5anim length (0x100cafc9): ((frames − 1)·1000 + rate − 1) / rate ms.
+- getTime (idThread 0x10141a70): `(float)( ms × 0.001f )`. That isn't the nearest float to ms/1000, and the difference shows: the pistol fired a tic later in dhewm3 than "4.816 + 0.4" predicted.
+  - Round two: the shared builtin (`ScriptRuntime.Natives.cs`) now does this for every runtime, maps included; it used `(float)(ms/1000.0)` before.
+  - Probe `probe\gettime.script`: a map script printing `getTime()·1000` and `(getTime() − 4)·100000` each tic for 300 tics, with three threads counting frames for `getTime() + 0.4 / 0.1 / 1.333` waits, 40 each.
+    - dhewm3 (`run_probe.ps1`): 420 printed lines.
+    - The VM offline (harness `-probe`, the same compile order and tic times) with the new rounding: identical, line for line.
+    - The same probe with the old rounding (`HARNESS_OLDTIME=1`): 245 of the 420 lines differ.
+    - Both also reject a local named `start` (a scriptEvent name).
+- object_call frame command (0x100372f0): the entity's script-object function run at once on the game's frame-command thread.
+- The event table: idWeapon's at 0x101e41f8 (handler addresses noted in `WeaponScript.TryCall`). autoReload (0x100a2bc0) reads the owner's `ui_autoReload`. It returns 0 early when byte 0x1043F422 is set, the same byte that makes useAmmo, addToClip, createProjectile and launchProjectiles skip their ammo work (presumably "is a client"). netReload/netEndReload test 0x1043F421 (presumably "is a server"). The mount's `AutoReload` is true.
+
+**From the dhewm3 traces** (no disassembly behind them)
+
+- Frame commands: a command on frame F ((F−1)/rate s in) runs in the first frame after the anim's start frame whose time is that far in or more, and never in the start frame. Fitted to the pistol: its frame-1 fire sound came one tic after Fire, its frame-7 raise sound 250 ms in exactly. Every weapon's sounds then matched.
+- The record's anim name is the name the script asked for ("fire", although the pistol's anim is "fire1").
+- A new weapon given is switched to (the shotgun given at tic 6 was lowered to as soon as the fists were ready). `give` of an item gives its ammo twice (dhewm3's give calls the pickup twice: 10 grenades). The trace player emulates both; they aren't mount behaviour.
+- The melee miss sound is on the weapon, channel body2.
+- The flashlight's "flash" field is its light (on from its raise).
+- The empty grenade switches straight to the pistol with no lower anim (Fire → `weaponHolstered` → `nextWeapon` → next frame's switch). Holstered → next weapon's Raise is one frame.
+
+**Results** (dhewm3 `run_trace.ps1 -TestMap` vs mount, both projected on weapon, state, status, anim name and frames, flash, clip, reserve, `weapon_state`, `projectile` def, weapon sounds; diffed with the skill's `diff_timeline.ps1`)
+
+| weapon | offline harness | mount, flatgrass (host, solo) | mount, alphalabs1 |
+|---|---|---|---|
+| pistol | exact | exact | exact |
+| shotgun | exact | exact | exact |
+| machinegun | exact | exact (also at ~20 fps) | exact |
+| chaingun | exact | exact (also at ~20 fps) | exact |
+| plasmagun | exact | exact | exact |
+| rocketlauncher | exact | exact | exact |
+| bfg | exact | exact | exact |
+| handgrenade | exact | exact | stopped at tic 841: the player died to his own grenade in the start room |
+| fists | exact | exact | exact |
+| chainsaw | exact | exact | exact |
+| flashlight | exact with dhewm3's random swings replayed (`HARNESS_PICK=2,2,1,1`) | differs only after the first random fire1/fire2 choice: the mount picked differently; that its tics then follow the anim chosen is inferred from the harness replay, not shown in the mount | differs the same way |
+
+- "Exact" means every compared field on every tic and every event at the same tic.
+- Code state of each column:
+  - Harness: the final `WeaponScript`.
+  - Flatgrass and alphalabs1 columns: the tree before the last three engine-side changes (the post-switch hold, `OnEnabled`, the shared-global copy, the sound-stop order).
+  - Final tree: re-run on flatgrass for pistol, chainsaw, handgrenade and machinegun, all exact (`mount_final`). The multiplayer host's machinegun timeline, after the post-switch hold, also matched the machinegun reference over the tics where the inputs are the same (0 to 149).
+- No constant offsets remained. The two that showed up had causes and were fixed:
+  - the `getTime` float rounding (1 tic on some pistol shots);
+  - the weapon clock's origin. The mount's clock had run ~100 s before a trace, which changes float rounding of `getTime + rate`. The trace player now starts the weapon clock at 0 as dhewm3's map does. That's trace-only; in play the same rounding drift exists in the game after long play.
+- Each trace covers: raise from the fists, one shot, sustained fire, reload, fire the clip empty with auto-reload, and switch to the fists and back. The machinegun's and plasmagun's also choose the weapon again while lowering. The grenade's throws all 10 and switches away when empty, then is given and raised again.
+
+**Verified**
+
+- Offline harness (scratch `pkg2a\harness`: net10 console compiling `Code/Formats`, `Code/Script`, `Code/Weapons` against Sandbox.System.dll, reading the pk4s) replays each trace file: all 11 as above.
+- Editor (IdTech4 project, host, solo), Sandbox's flatgrass (`scenes/sandbox.scene`), traces via `run_csharp` → `Doom3WeaponTrace.Begin`: all 11 as above. The prefabs were picked up through `BaseInventoryComponent.Pickup`; no Doom 3 map was loaded (item 5).
+- Frame-rate independence: the machinegun and chaingun traces with a 45 ms busy-wait hook every frame (mean ~20 fps, frames down to 5 fps), identical to the 90 fps runs and to dhewm3.
+- alphalabs1 played directly, all 11 traces: no script warnings or exceptions. Weapon coverage was 40/40 events called implemented. BFG overcharge and grenade-in-hand were run separately: 47/49 (sys.spawn and a `setOrigin` on the null explosion it returns).
+- Map scripts after the `Doom3ScriptSystem`/`ScriptRuntime` changes: Mars City 1 played directly. Main and all 6 `call` keys fired (bioscan door scripts: `open` ×1, `lock` ×5, `close` ×3, movers, splines). 18/18 events answered, 0 unanswered, no warnings.
+- Multiplayer: package built with SboxBuild into `<engine>/mounts`. Host = editor on mounttestingmap `scenes/main.scene`; one client `sbox.exe -joinlocal … -mcp`; both on the hidden desktop. The host played `mp_host.trace.txt` (machinegun: sustained fire, reload, pistol, back) while the client played `mp_client.trace.txt` on what the host gave it (pistol, reload, shotgun, machinegun) at the same time.
+  - Clip and reserve of both players' four weapons agree on host and client.
+  - `ActiveItem` agrees (machinegun on both, for both players).
+  - Projectiles spawned on the host only: 50 = 23 (host timeline) + 27 (client timeline); the client launched 0 itself.
+  - The host heard 30 of the client's sounds and saw 15 flashes; the client heard 48 and saw 23 of the host's.
+  - The client's switches went pistol → shotgun → machinegun through the lowering path (no `ActiveItem` flip mid-lower) after the fix above.
+- Late joiner: a second client joined after those switches (`+net_local_port` is the host's port: 55333 again, `+instanceid 3`). It saw both players' `ActiveItem` as the machinegun with a world model, and every weapon's clip and reserve as the host does.
+- Real input (not `DebugInput`), final tree, flatgrass: attack1 held through `Input.SetAction` in a StartUpdate hook for 1.5 s with the machinegun fired 15 rounds (clip 60 → 45). A reload press then ran Reload (clip 60, reserve 459 → 444). This went through `OnControl`'s latch.
+- Offline build `dotnet build IdTech4/Code/idtech4.csproj`: 0 errors, 66 warnings (was 68 at the package's start; two new CS1573s were fixed). The editor's compile passed (no prohibited APIs, no primary-constructor parameters).
+
+Second round (after the review):
+- The pistol and machinegun traces on flatgrass, editor, after the round's code changes: exact. The client-mode clock change came later; the trace player's host path only had its clock reset moved after the gives.
+- `doom3_weapon_trace` console command: it was never registered. A mount's assembly only lists exposed types, so ConCmds on the plain `Doom3WeaponTrace` class weren't found ("Unknown Command"), and `[Expose]` isn't available to game code. The two commands are now declared on `Doom3Weapon`. Run with `doom3_weapon_trace doom3_weapon_trace_test/pistol.trace.txt doom3_weapon_trace_test/out` (data folder), it wrote a timeline identical to dhewm3's pistol trace. The test folder was removed afterwards.
+- Drop mid-lower (flatgrass, host, solo): machinegun raised, then pistol chosen.
+  - While the machinegun's Lower state ran, `inventory.Drop( machinegun )`: no exception or warning.
+  - The dropped weapon's script ended (not in the inventory). Sandbox switched to its best item (the flashlight), whose script raised to Idle.
+  - Choosing the pistol afterwards raised it to Idle.
+  - The weapon runtime had 0 threads before and after; one weapon was ticking (the active one) throughout.
+- Holder killed mid-lower: the same setup, then `IDamageable.OnDamage( 10000 )` on Sandbox's `Player` during Lower.
+  - No exception or warning. The old player and its weapons were destroyed; 0 runtime threads; the ticking list held only the new active weapon (invalid ones are dropped).
+  - After the respawn, a fresh trace raised the pistol and fired (clip 12 → 11).
+- NPC `PrimaryAttack`: a `Sandbox.Npcs.BaseCombatNpc` armed by `ArmWith` with the Doom 3 machinegun, and another with the fists, each called 3 times.
+  - Machinegun: 3 projectiles launched by the host, clip 60 → 57 (one round a shot); `BaseNpcInventory`'s bottomless reserve is untouched.
+  - Fists: no projectile, no exception.
+  - Neither made a script (`script=none`).
+- A client's shotgun reload in multiplayer: host = mounttestingmap editor, one client. The client-owned shotgun's clip and reserve were sampled every 50 ms on both machines while the client played the input.
+  - Plain reload: 5 → 7 (reserve 312 → 310) → 8 (309, the second `addToClip` capped at 1).
+  - Interrupted reload: 3 → 5 (308 → 306) → 7 (304), then the attack broke the reload loop into Fire, clip 6.
+  - Each machine went through the same sequence; the host ran about 0.1–0.15 s behind. Totals add up (clip + reserve 315 → 310 after 5 shots), so nothing was counted twice.
+- Flashlight dimming on a client: the client held the flashlight; on the host, `global_flashlight_intensity` was set in the map runtime (0.3, then 1).
+  - The client's flashlight intensity followed (light parm 3 at 0.3, then 1), through the client's own weapon script (`updateLightIntensity`).
+  - The host's copy of the client's flashlight showed 0.3 too (the flashlight broadcast).
+- Mars City 1 after the `getTime` change: main + all 6 call keys, same coverage as before (18 events), no warnings.
+
+**Not verified**
+
+- A re-enabled active weapon (`OnEnabled`).
+- The flashlight dimming driven by alphalabs2's own scientist script (set by hand on the host instead).
+- `doom3_weapon_trace_stop`.
+
+- Damage from the client's projectiles on another player or an NPC. Projectiles are the host's `Doom3Projectile` as before; only their launch count was checked.
+- Proxies' view models and animation: proxies still show only the world model, unanimated, as before.
+- A client holding a weapon at 20 fps; a client trace against dhewm3 (the client trace wasn't diffed; its states were read).
+- The grenade's in-hand explosion and the BFG overcharge damage amounts. They ran (the player died); damage numbers weren't compared.
+- `EnterCinematic`/`ExitCinematic`/`OwnerDied`/`WeaponStolen`: implemented through `CallScript` but not called by anything.
+- RoE maps and the d3xp mount's weapons (RoE's own weapons are out of scope; the base weapons in d3xp weren't run).
+
+**Assumptions**
+
+- Each Sandbox weapon has its own script entity and starts holstered. The game reuses one idWeapon whose status persists (holstered) across defs, which this matches. `WEAPON_*` fields start cleared.
+- The frame-command rule above, fitted and matched on all 11, not disassembled.
+- An animation chosen at random among numbered variants: uniform, with C#'s RNG. The game uses its own RNG, so random choices differ (the flashlight).
+- `WeaponDrawMs` interpolation and the view model's blend (render-time linear, frozen old pose) are as before.
+- NextBestWeapon onto Sandbox's inventory:
+  - Among Doom 3 weapons by `def_weaponN` index.
+  - With none, the fists; with no fists, Sandbox's `GetBestItem` other than this one.
+  - `weaponN_allowempty` isn't used (the dll's loop only reads `_best`).
+- A switch to a non-Doom item (or to nothing) still lowers first.
+- The hum (`snd_hum`) is the plasmagun's only. Its start at construct and its per-frame stop match dhewm3.
+- Sounds on channel 0 (`SND_CHANNEL_ANY`) stop nothing; other channels replace what's on them. Not checked beyond the traces.
+- `setShaderParm`/`setColor`/`setGuiParm` on the weapon are taken and dropped (the BFG's glow and GUI are later packages). `setLightParm( 3 )` dims the flashlight's light.
+- `setJointAngle`: the roll turns the view joint about its forward axis (the chaingun barrels), as before. The world model's joint isn't turned.
+- The clip of a weapon given in the game is full (dhewm3's machinegun had 60 with 10 bullets given). The mount still loads the clip from what's carried when a weapon is picked up. The trace player fills clips at `give ammo` to match. Whether the game clamps a given weapon's clip to what's carried wasn't checked.
+
+**Left out, with call counts** (alphalabs1 run plus the specials trace)
+
+The "40/40 implemented" headline counts handlers that answer but do nothing. These don't log:
+- `setColor` 451 and `setShaderParm` 2 (the BFG's glow, the flashlight's skin parm).
+- `setGuiParm` 201 (the BFG's GUI).
+- `setJointAngle` 1534 calls: the view half works, the world-model half does nothing.
+- `setLightParm` 2: parm 3 dims the flashlight; others do nothing.
+- `netReload` 13 and `netEndReload` 2 (do nothing by design).
+- `isInvisible` 83 (always 0).
+- `allowDrop` (stored, unused).
+- `getPreviousWeapon` (always "").
+
+Unanswered:
+
+- `sys.spawn` (1 call: the BFG's overcharge explosion entity; the grenade's would be another). It answers null, so the explosion's `setOrigin`/`setShaderParm` go to nothing (1 call each).
+- Brass (`ejectBrass`, no script call), muzzle-flash sprites, the BFG's beams, view feel (bob, sway, kick, recoil, `hide_distance`): later packages.
+- Weapon GUIs, for every weapon whose def has a `gui` key, not only the BFG's (`setGuiParm` is taken and dropped now): a later Phase 2 package.
+- The soul cube: not included. Its `def_projectile` is `projectile_soulblast` with spawnclass `idSoulCubeMissile` (weapon_soulcube.def), which the mount's projectiles don't cover. Its `Fire` sets `WEAPON_START_FIRING` for the player script, and FireWeapon has a soul-cube branch (0x10079259: "soulCubeNotReady", back to the previous weapon). Listed for later.
+- The PDA (Phase 2's later package).
+
+**Known defects / differences**
+
+- **Choosing the active weapon again while it's lowered** for another doesn't call off the switch in play: Sandbox's inventory returns before asking the weapon when the target is the active item (`SwitchInternal`; `PlayerInventory.SwitchWeapon`). `Doom3Weapon.Reselect()` does it; only the trace player calls it. Checked in round two for a host-game-agnostic way to see it from the weapon: there isn't one. The engine's inventory reads no slot input; Sandbox's slot selection lives in its own hotbar UI with its own input names, so catching it in `OnControl` would tie the mount to Sandbox's input names. Left as is.
+- **Raise one frame later on clients**: on a client the next weapon raises one frame later than on the host (holstered + 2 frames instead of + 1), because the `ActiveItem` change callback lands later there.
+- **Reload during a non-reloadable state is lost.** A reload pressed while the shotgun fires is dropped, as in the game (`WEAPON_RELOAD` lasts one script run).
+- **Late joiners and the shared global**: a client that joins after `global_flashlight_intensity` last changed isn't sent it until the next change.
+- **Hotload during play stops the weapons** (and prefab pickup fails) until doom3 is remounted and play restarted. The cause wasn't traced; it's a test trap rather than a gameplay one.
+- **Lowering can't be refused.** Forced holsters (Sandbox's seat holster, death) skip lowering, as designed.
+
+**Notes on the code**
+
+- Test hooks (round two):
+  - `Doom3Weapon.DebugInput` and `DebugState` are internal.
+  - The always-counting static counters are gone: counting lives in `Doom3WeaponTrace.Counting`, null (nothing counted) until a test calls `Doom3WeaponTrace.StartCounting()`.
+  - Public for `run_csharp` tests: `Doom3WeaponTrace.Begin`, `IsRunning`, `StartCounting`, `Counting`, `CountsText`, `Describe( inventory )`.
+  - `Reselect` is internal.
+- Trace tool fix (round two): starting a trace on a client no longer resets the weapon clock. It had left a carried shotgun's `next_attack` 16 s in the future, so a client trace didn't fire. The host path still resets it, after the trace has replaced every Doom 3 weapon.
+- Still keyed by script object, but not states: `HoldTypes` and `UsableByNpcs` in `Doom3Weapon.Configure`.
+- `<engine>/mounts/IdTech4` was rebuilt from the final tree of round two.
+
+**Re-running**
+
+- Trace files: `scratchpad\pkg2a\traces\<weapon>.trace.txt` (and `specials`, `mp_host`, `mp_client`).
+- dhewm3: `tools\ref_trace.ps1 -Names pistol,…` (run through hidden-desktop-launch's `Start-OnDesktop.ps1` with `powershell.exe`) → `ref\<weapon>\timeline.jsonl`.
+- Harness: `dotnet harness\out\harness.dll traces\<w>.trace.txt mine\<w>.jsonl`.
+- Mount: in play mode, `run_csharp` `cs\trace_start.cs` (reads `cs\current.txt`, optional `cs\outdir.txt`; calls `IdTech4.Doom3WeaponTrace.Begin`) → `mount\<w>.jsonl`. `tools\mount_traces.sh <editor pid> <outdir> <names…>` does a batch, and `cs\trace_slow.cs` does the frame-rate run. In game, `doom3_weapon_trace <trace> <outdir>` does the same with data-folder paths.
+- Diff: `sh tools/compare.sh <w> mine|mount|mount_al1|mount_slow`. It projects both with `tools\project.py`, then runs `diff_timeline.ps1 -Types weapon,weapon_state,projectile,sound_start,sound_stop`.
+- Multiplayer: `tools\mp_up.sh`, `cs\mp_give.cs`, `cs\mp_state.cs`; round two `cs\mp_sample.cs` (clip/reserve sampler), `traces\mp_shotgun*.trace.txt`, `traces\mp_flash.trace.txt`, `cs\mp_flash_host.cs`.
+- Round two editor checks: `cs\midlower.cs` (drop/kill mid-lower), `cs\npc.cs` (NPC `PrimaryAttack`).
+- `getTime` probe: `probe\gettime.script`. dhewm3 through `tools\ref_probe.ps1 -Name gettime` → `probe\gettime_ref`. The VM: `dotnet harness\out\harness.dll -probe probe\gettime.script out.txt 3600` (`HARNESS_OLDTIME=1` for the old rounding).
+
+**How it was reviewed (main session)**
+- Read: the whole diff of round one and the new files (`WeaponScript.cs`, `Doom3Weapon.Script.cs`, the `Doom3ScriptSystem` and `ScriptRuntime` changes, `Doom3Weapon.cs`'s changed lines); round two's changes to the shared globals, `getTime` and the test hooks. `WeaponTrace.cs` and `Doom3WeaponTrace.cs` were not read line by line.
+- Run by the main session: the offline build (0 errors, 66 warnings) after each round; the offline harness rebuilt on round one's tree, 10 weapons exact against dhewm3; the editor on round one's tree, shotgun and handgrenade traces on flatgrass, exact, no unanswered weapon events.
+- The agent's word only: everything in multiplayer, alphalabs1, Mars City 1, the frame-rate run, the `getTime` probe, and all of round two's runs.
+
 ### Why
 
 - `Doom3Weapon.Scripts.cs` (644 lines) is a hand translation of id's `weapon_*.script`. That's id's code reproduced in the repo, which is a provenance problem for upstreaming.

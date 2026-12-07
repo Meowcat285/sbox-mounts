@@ -1,0 +1,472 @@
+using IdTech4.Formats;
+using IdTech4.Weapons;
+
+namespace IdTech4;
+
+/// <summary>
+/// A player's Doom 3 weapon runs its own script object (<c>weapon_scriptobject</c>) on the script VM, through a
+/// <see cref="WeaponScript"/>, at the game's 60 frames a second on <see cref="Doom3ScriptSystem"/>'s weapon clock.
+/// </summary>
+/// <remarks>
+/// <para>Who runs it: the machine that controls the weapon (its owner), for responsiveness. Ammo spent and loaded goes to
+/// the host (the clip and reserve are the host's), projectiles and damage are the host's through RPCs, and sounds, the
+/// muzzle flash and the flashlight are broadcast. Other machines don't run the script.</para>
+/// <para>Switching: Sandbox's inventory asks the active weapon first (<see cref="OnHolstering"/>). A voluntary switch is
+/// refused while the script lowers the weapon (<c>WEAPON_LOWERWEAPON</c>), and done once it reports it's holstered, as
+/// the game takes out the next weapon the frame after (idPlayer::UpdateWeapon, base gamex86.dll 0x10079f80). Forced
+/// switches (death, drop, removal) skip that and just end the script.</para>
+/// </remarks>
+public sealed partial class Doom3Weapon : IWeaponWorld
+{
+	WeaponScript script;
+
+	/// <summary>Taken out and waiting for its first game frame, which makes its script object and raises it.</summary>
+	bool needsConstruct;
+
+	/// <summary>Registered with the scene's weapon clock.</summary>
+	bool ticking;
+
+	/// <summary>The weapon (or nothing) to switch to once this one is holstered: the game's ideal weapon.</summary>
+	BaseInventoryItem switchTarget;
+	bool switchPending;
+
+	/// <summary>Let the next holster through: the script has put it away.</summary>
+	bool allowHolster;
+
+	/// <summary>
+	/// Game frames since it was switched away from while holstered, until the inventory takes it out of the hands (on a
+	/// client the active item's change lands a frame or two later); -1 when it isn't. It does nothing meanwhile, so it isn't
+	/// raised again, and after a second it carries on (the switch was refused).
+	/// </summary>
+	int switchedFrames = -1;
+
+	/// <summary>Input seen since the last game frame (render frames latch it; game frames take it).</summary>
+	bool attackDown, attackPressed, reloadPressed;
+
+	/// <summary>Scripted input for traces (see <see cref="Doom3WeaponTrace"/>): replaces the real input while set.</summary>
+	internal (bool Attack, bool Reload)? DebugInput { get; set; }
+
+	/// <summary>For tests (see <see cref="Doom3WeaponTrace.Describe"/>): what its script is doing and its ammo, on this machine.</summary>
+	internal string DebugState => $"{Definition} active={IsActive} script={(script?.IsLinked == true ? $"{script.State}/{script.Status}" : "none")} clip={Clip1} reserve={Ammo1} pending={switchPending} light={flashlightIntensity}";
+
+	[ConCmd( "doom3_weapon_trace", Help = "Play a doom3-weapon-capture trace file on the local player's Doom 3 weapons and write timeline.jsonl, both in the data folder: doom3_weapon_trace <trace file> <output folder>" )]
+	static void StartTraceCommand( string traceFile, string outputFolder ) => Doom3WeaponTrace.Start( traceFile, outputFolder );
+
+	[ConCmd( "doom3_weapon_trace_stop", Help = "Stop the running Doom 3 weapon trace" )]
+	static void StopTraceCommand() => Doom3WeaponTrace.Stop();
+
+	/// <summary>
+	/// From the host: a global that map scripts write and weapon scripts read (<c>global_flashlight_intensity</c>), for the
+	/// weapon runtimes on every machine (see <c>Doom3ScriptSystem.SendSharedGlobals</c>).
+	/// </summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastSharedGlobal( string mount, int index, float value ) =>
+		Doom3ScriptSystem.Current?.ReceiveSharedGlobal( mount, index, value );
+
+	/// <summary>The script, while it runs on this machine.</summary>
+	internal WeaponScript Script => script;
+
+	/// <summary>Whether this machine runs its script: it's held by a player and controlled here.</summary>
+	bool RunsScript => !IsProxy && Holder is PlayerController && Weapon is not null;
+
+	protected override void OnControl()
+	{
+		attackDown = Input.Down( "attack1" );
+		attackPressed |= Input.Pressed( "attack1" );
+		reloadPressed |= Input.Pressed( "reload" );
+	}
+
+	protected override void OnEquipped()
+	{
+		playing = null;
+		switchedFrames = -1;
+		switchPending = false;
+		switchTarget = null;
+		base.OnEquipped();
+		if ( RunsScript && Doom3ScriptSystem.Get( Scene ) is { } system )
+		{
+			needsConstruct = true;
+			ticking = true;
+			system.AddWeapon( this );
+		}
+	}
+
+	protected override void OnHolstered()
+	{
+		// Sounds first: its destroy may start one (the chainsaw's putaway).
+		StopAllSounds();
+		StopScript();
+		flashlightOn = false;
+		base.OnHolstered();
+	}
+
+	protected override void OnDisabled()
+	{
+		StopAllSounds();
+		StopScript();
+		if ( flashlight.IsValid() ) flashlight.Enabled = false;
+		if ( flash.IsValid() ) flash.Enabled = false;
+		base.OnDisabled();
+	}
+
+	/// <summary>Enabled again while it's still the active item: its script starts over, raising it.</summary>
+	protected override void OnEnabled()
+	{
+		base.OnEnabled();
+		if ( !ticking && IsActive && RunsScript && Doom3ScriptSystem.Get( Scene ) is { } system )
+		{
+			needsConstruct = true;
+			ticking = true;
+			system.AddWeapon( this );
+		}
+	}
+
+	protected override void OnDestroy()
+	{
+		StopScript();
+		base.OnDestroy();
+	}
+
+	/// <summary>Its script ends (its <c>destroy</c> runs), as when the game puts a weapon away for another or removes it.</summary>
+	void StopScript()
+	{
+		if ( ticking )
+		{
+			ticking = false;
+			Doom3ScriptSystem.Get( Scene )?.RemoveWeapon( this );
+		}
+		needsConstruct = false;
+		switchPending = false;
+		switchTarget = null;
+		script?.Destruct();
+	}
+
+	/// <summary>
+	/// One game frame on the weapon clock (see <see cref="Doom3ScriptSystem"/>): the input since the last one, then the
+	/// script's frame. The frame it was taken out, its script object is made and it's raised.
+	/// </summary>
+	internal void Tick( int timeMs )
+	{
+		if ( !IsValid || !RunsScript || !IsActive )
+			return;
+		if ( script is null && !MakeScript() )
+		{
+			StopScript();
+			return;
+		}
+
+		bool attack, reload;
+		if ( DebugInput is { } scripted )
+			(attack, reload) = scripted;
+		else
+			(attack, reload) = (attackDown || attackPressed, reloadPressed);
+		attackPressed = reloadPressed = false;
+		var input = new WeaponInput { Attack = attack, Reload = reload, WantsSwitch = switchPending };
+		if ( switchedFrames >= 0 && ++switchedFrames <= 60 )
+			return;
+		switchedFrames = -1;
+
+		if ( needsConstruct )
+		{
+			needsConstruct = false;
+			script.Construct( timeMs );
+			script.Tick( timeMs, input with { WantsSwitch = false }, true );
+			return;
+		}
+		if ( script.Tick( timeMs, input ) )
+			CompleteSwitch( switchTarget );
+	}
+
+	bool MakeScript()
+	{
+		if ( Doom3ScriptSystem.Get( Scene )?.WeaponRuntimeFor( Game ) is not { } runtime || Weapon?.ScriptObject is not { } name )
+			return false;
+		if ( runtime.Program.FindObject( name ) is not { } type )
+		{
+			Log.Warning( $"Doom 3: {Definition}'s script object '{name}' isn't in the scripts" );
+			return false;
+		}
+		script = new WeaponScript( runtime, type, this, $"{Definition}_weapon" );
+		return true;
+	}
+
+	/// <summary>
+	/// The inventory asks before switching away (not for forced switches). While the script runs here it's refused: the
+	/// weapon is lowered first and the switch done when it's holstered. A client's weapon on the host (a proxy there) is
+	/// refused too, and its owner asked to lower it, so the host's active item doesn't change mid-lower.
+	/// </summary>
+	protected override bool OnHolstering( BaseInventoryItem next )
+	{
+		if ( allowHolster )
+		{
+			allowHolster = false;
+			return true;
+		}
+		if ( !IsProxy )
+		{
+			if ( !ticking || script is null || !script.IsLinked )
+				return true;
+			RequestSwitch( next );
+			return false;
+		}
+		if ( Networking.IsHost && Holder is PlayerController && Weapon is not null )
+		{
+			OwnerRequestSwitch( next );
+			return false;
+		}
+		return true;
+	}
+
+	/// <summary>
+	/// Chosen again while it's active: a lowering for another weapon is called off and it's raised again. Sandbox's inventory
+	/// doesn't tell the weapon when its active item is chosen again, so only tools call this (see <see cref="Doom3WeaponTrace"/>).
+	/// </summary>
+	internal void Reselect() => RequestSwitch( this );
+
+	/// <summary>Lower it for another weapon (or for nothing): the game's ideal weapon changing.</summary>
+	void RequestSwitch( BaseInventoryItem next )
+	{
+		if ( next == this )
+		{
+			// Back to this one: it's raised again if it was lowered (the script waits for WEAPON_RAISEWEAPON).
+			switchPending = false;
+			switchTarget = null;
+			return;
+		}
+		switchPending = true;
+		switchTarget = next;
+	}
+
+	[Rpc.Owner]
+	void OwnerRequestSwitch( BaseInventoryItem next )
+	{
+		if ( !IsActive )
+			return;
+		if ( ticking && script is { IsLinked: true } )
+			RequestSwitch( next );
+		else
+			CompleteSwitch( next );
+	}
+
+	/// <summary>
+	/// Holstered: switch to the weapon asked for. The owner switches at once and the host is told to let the switch through
+	/// before its own (Sandbox's inventory asks the host's copy of the weapon too).
+	/// </summary>
+	void CompleteSwitch( BaseInventoryItem next )
+	{
+		switchPending = false;
+		switchTarget = null;
+		switchedFrames = 0;
+		var inventory = Inventory;
+		if ( !inventory.IsValid() || next.IsValid() && next.Inventory != inventory )
+		{
+			next = null;
+			if ( !inventory.IsValid() )
+				return;
+		}
+		if ( !Networking.IsHost )
+			HostCompleteSwitch( next );
+		allowHolster = true;
+		inventory.Switch( next, next is null );
+		allowHolster = false;
+	}
+
+	[Rpc.Host( NetFlags.OwnerOnly )]
+	void HostCompleteSwitch( BaseInventoryItem next )
+	{
+		if ( Inventory is not { } inventory || !IsActive )
+			return;
+		allowHolster = true;
+		inventory.Switch( next, next is null );
+		allowHolster = false;
+	}
+
+	/// <summary>
+	/// The player's NextBestWeapon (base gamex86.dll 0x10070d40), onto the inventory: of its Doom 3 weapons, the one with the
+	/// highest <c>def_weaponN</c> of the player's entityDef whose <c>weaponN_best</c> is set and that has ammo, else the
+	/// fists (weapon 0); with neither, Sandbox's own best other item.
+	/// </summary>
+	void NextBestWeapon()
+	{
+		if ( Inventory is not { } inventory || Game is not { } game )
+			return;
+		var player = game.Decls.Entities.GetValueOrDefault( "player_doommarine" );
+		Doom3Weapon best = null, fists = null;
+		foreach ( var item in inventory.Items )
+		{
+			if ( item is not Doom3Weapon weapon || weapon.Weapon is not { Slot: >= 0 } description )
+				continue;
+			if ( description.Slot == 0 )
+				fists ??= weapon;
+			bool isBest = player is not null && game.Decls.ValueOf( player, $"weapon{description.Slot}_best" )?.Trim() is { Length: > 0 } flag && flag != "0";
+			bool hasAmmo = !weapon.UsesAmmo || weapon.AmmoCount / Math.Max( description.AmmoRequired, 1 ) > 0;
+			if ( isBest && hasAmmo && (best is null || description.Slot > best.Weapon.Slot) )
+				best = weapon;
+		}
+		var target = (BaseInventoryItem)best ?? fists;
+		if ( target is null )
+		{
+			// Sandbox's choice, if it's something other than this.
+			var other = inventory.GetBestItem();
+			target = other == this ? null : other;
+		}
+		if ( target is not null )
+			RequestSwitch( target );
+	}
+
+	Doom3Weapon FindCarried( string definition ) =>
+		Inventory?.Items.OfType<Doom3Weapon>().FirstOrDefault( x => x.Definition?.Equals( definition, StringComparison.OrdinalIgnoreCase ) == true );
+
+	readonly HashSet<string> warned = [];
+
+	#region IWeaponWorld
+
+	string IWeaponWorld.Definition => Definition;
+
+	string IWeaponWorld.Key( string key ) =>
+		Game?.Decls.Entities.GetValueOrDefault( (Definition ?? "").ToLowerInvariant() ) is { } entity ? Game.Decls.ValueOf( entity, key ) : null;
+
+	int IWeaponWorld.ClipSize => Weapon?.ClipSize ?? 0;
+	int IWeaponWorld.AmmoRequired => Weapon?.AmmoRequired ?? 0;
+	bool IWeaponWorld.PowerAmmo => Weapon?.PowerAmmo ?? false;
+	bool IWeaponWorld.HasAmmoType => UsesAmmo && PrimaryAmmoType is not null;
+	int IWeaponWorld.AmmoCount => AmmoCount;
+	int IWeaponWorld.Clip => AmmoInClip;
+	void IWeaponWorld.SetAmmo( int count, int clip ) => SetAmmo( count, clip );
+	WeaponAnim IWeaponWorld.FindAnim( string name ) => FindAnim( name );
+	void IWeaponWorld.AnimStarted( WeaponAnim anim, int startMs, int blendMs, bool cycle ) => AnimStarted( anim, startMs, blendMs, cycle );
+	void IWeaponWorld.StartSound( string shaderOrKey, int channel ) => PlaySound( SoundShader( shaderOrKey ), channel );
+	void IWeaponWorld.StopSound( int channel ) => StopSound( channel );
+
+	void IWeaponWorld.StartProjectileSound( string key, int channel )
+	{
+		var shader = key?.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) == true ? Weapon?.Projectile?.Sounds.GetValueOrDefault( key ) : key;
+		if ( string.IsNullOrWhiteSpace( shader ) )
+			return;
+		Doom3WeaponTrace.Active?.SoundStart( this, shader, channel, "projectile" );
+		BroadcastSound( shader, channel );
+	}
+
+	void IWeaponWorld.LaunchProjectiles( int count, float spread, float fuseOffset, float launchPower, float damagePower ) =>
+		LaunchProjectiles( count, spread, fuseOffset, launchPower, damagePower );
+
+	bool IWeaponWorld.Melee() => Melee();
+	void IWeaponWorld.SetSkin( string skin ) => SetSkin( skin );
+	void IWeaponWorld.Flashlight( bool on ) => SetFlashlight( on );
+
+	void IWeaponWorld.SetLightParm( int parm, float value )
+	{
+		// Parm 3 is the flashlight's brightness (weapon_flashlight's updateLightIntensity); the muzzle flash's parms aren't drawn.
+		if ( parm == 3 && Weapon is { FlashIsPointLight: false } && value != flashlightIntensity )
+			BroadcastFlashlight( flashlightOn, value );
+	}
+
+	/// <summary>The view model's shader parms (the BFG's charge glow, the flashlight's skin): not drawn by the mount's materials yet.</summary>
+	void IWeaponWorld.SetShaderParm( int parm, float value ) { }
+
+	/// <summary>The weapon's GUI (the BFG's charge display): not made yet.</summary>
+	void IWeaponWorld.SetGuiParm( string key, string value ) { }
+
+	void IWeaponWorld.SetJointAngles( bool worldModel, string joint, Vector3 angles )
+	{
+		// Turned in its own space (JOINTMOD_LOCAL): the roll (ang_z) about its forward axis, as the chaingun's barrels. The
+		// model held in third person isn't turned.
+		if ( worldModel || string.IsNullOrEmpty( joint ) || !ViewModel.IsValid() || ViewModel.GetComponent<Doom3WeaponView>() is not { } view )
+			return;
+		if ( angles.z != 0 || angles.x == 0 && angles.y == 0 )
+			view.Spin = (joint, Vector3.Forward, angles.z);
+		else if ( angles.y != 0 )
+			view.Spin = (joint, Vector3.Up, angles.y);
+		else
+			view.Spin = (joint, Vector3.Right, angles.x);
+	}
+
+	void IWeaponWorld.FrameCommand( string command, string argument )
+	{
+		if ( warned.Add( $"frame command {command}" ) )
+			Log.Info( $"Doom 3: {Definition}'s frame command '{command}' isn't done" );
+	}
+
+	Vector3 IWeaponWorld.Origin => Eye.Position;
+
+	Vector3 IWeaponWorld.ViewAngles
+	{
+		get
+		{
+			var angles = Holder is PlayerController player ? player.EyeAngles : WorldRotation.Angles();
+			return new Vector3( angles.pitch, angles.yaw, angles.roll );
+		}
+	}
+
+	/// <summary>No invisibility powerup in Sandbox.</summary>
+	bool IWeaponWorld.IsInvisible => false;
+
+	bool IWeaponWorld.AutoReload => AutoReload;
+	void IWeaponWorld.NextBestWeapon() => NextBestWeapon();
+
+	string IWeaponWorld.IdealWeapon => switchPending ? (switchTarget as Doom3Weapon)?.Definition ?? "" : Definition;
+
+	/// <summary>Not kept: none of the base game's weapon scripts asks.</summary>
+	string IWeaponWorld.PreviousWeapon => "";
+
+	void IWeaponWorld.SelectWeapon( string definition )
+	{
+		if ( FindCarried( definition ) is { } weapon )
+			RequestSwitch( weapon );
+	}
+
+	void IWeaponWorld.RadiusDamage( string damage ) => HostRadiusDamage( damage );
+	void IWeaponWorld.StateChanged( string state ) => Doom3WeaponTrace.Active?.WeaponState( this, state );
+
+	void IWeaponWorld.Warn( string message )
+	{
+		if ( warned.Add( message ) )
+			Log.Warning( $"Doom 3 weapon script: {message}" );
+	}
+
+	#endregion
+
+	#region Traces
+
+	void TraceSoundStart( string shader, int channel ) => Doom3WeaponTrace.Active?.SoundStart( this, shader, channel );
+	void TraceSoundStop( int channel ) => Doom3WeaponTrace.Active?.SoundStop( this, channel );
+
+	void TraceProjectiles( ProjectileDescription projectile, int count, Vector3 fromEye, Rotation aim, float launchPower )
+	{
+		if ( Doom3WeaponTrace.Active is not { } trace )
+			return;
+		for ( int i = 0; i < count; i++ )
+			trace.Projectile( this, projectile.Name, fromEye, aim.Forward, projectile.Velocity.Length * launchPower );
+	}
+
+	/// <summary>What a trace records of it each game frame, in the capture's schema.</summary>
+	internal WeaponTimeline.Sample Sample( int timeMs )
+	{
+		var s = new WeaponTimeline.Sample
+		{
+			Weapon = Definition,
+			Slot = Weapon?.Slot ?? -1,
+			State = script?.State ?? "",
+			Status = WeaponTimeline.StatusName( script?.Status ?? WeaponStatus.Holstered ),
+			// The flashlight's "flash" is its light (the dhewm3 traces: on from its raise).
+			Flash = Weapon is { FlashIsPointLight: false } ? flashlightOn : timeMs < flashUntilMs,
+			Clip = AmmoInClip,
+			ClipSize = Weapon?.ClipSize ?? 0,
+			Reserve = AmmoCount,
+			AmmoType = UsesAmmo ? Weapon?.AmmoType : "",
+		};
+		if ( script?.Anim is { } anim )
+		{
+			s.Anim = anim.Name;
+			s.AnimFrames = anim.Frames;
+			s.AnimStart = script.AnimStart;
+			s.AnimTime = timeMs - script.AnimStart;
+			int length = WeaponScript.AnimLength( anim );
+			int t = script.AnimCycles && length > 0 ? s.AnimTime % length : s.AnimTime;
+			s.AnimFrame = anim.Rate > 0 ? Math.Clamp( (int)(t * anim.Rate / 1000) + 1, 1, Math.Max( anim.Frames, 1 ) ) : 0;
+		}
+		return s;
+	}
+
+	#endregion
+}

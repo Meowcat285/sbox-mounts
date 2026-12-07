@@ -3,14 +3,10 @@ using IdTech4.Formats;
 namespace IdTech4;
 
 /// <summary>
-/// A weapon of Doom 3 (an entityDef with <c>weapon_scriptobject</c>), run the way its script runs it. Its timings are
-/// the <c>#define</c>s of its script, and the rest comes from its entityDef: the projectile, damage, ammo and clip, the
-/// models and the sounds, including those on its view model's animation frames.
+/// A weapon of Doom 3 (an entityDef with <c>weapon_scriptobject</c>). Players' weapons run their own script object on
+/// the script VM (see <c>Doom3Weapon.Script.cs</c> and <see cref="Weapons.WeaponScript"/>); this side is what the script
+/// acts on: the models, ammo, sounds, projectiles, melee and lights, from its entityDef.
 /// </summary>
-/// <remarks>
-/// Each script's states are written out in <c>Doom3Weapon.Scripts.cs</c>, from the game's own script files. What the
-/// game does in its code is either taken from what it shows (see the notes there) or an assumption.
-/// </remarks>
 [Title( "Doom 3 Weapon" ), Category( "Doom 3" ), Icon( "sports_martial_arts" )]
 public sealed partial class Doom3Weapon : BaseCombatWeapon
 {
@@ -63,7 +59,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		HoldType = HoldTypes.GetValueOrDefault( weapon.ScriptObject ?? "", WeaponHolds.Pistol );
 		Handedness = HoldType == WeaponHolds.Pistol ? WeaponHandedness.Right : WeaponHandedness.Both;
 
-		// For NPCs, which pull the trigger themselves.
+		// For NPCs, which pull the trigger themselves: the rate from the script's defines.
 		float rate = Define( "FIRERATE", 0 ) is > 0 and var r ? r : Define( "FIREDELAY", 0 ) is > 0 and var d ? d : 0.5f;
 		if ( Define( "FIRE_SKIPFRAMES", 0 ) is > 0 and var skip )
 			rate = skip / (weapon.Defines?.Get( "GAME_FPS", 60 ) ?? 60);
@@ -100,15 +96,63 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	#region Ammo
 
 	/// <summary>
-	/// The game counts what's in the clip as part of what's carried, and loads the clip out of that. Here what's carried
+	/// What's carried of its ammo type in the game's terms, where what's in the clip counts as carried: here what's carried
 	/// is apart from the clip, so the two are added up.
 	/// </summary>
-	int AmmoAvailable() => !UsesAmmo ? 0 : (UsesPrimaryClip ? Math.Max( Clip1, 0 ) : 0) + Math.Min( Ammo1, int.MaxValue / 2 );
+	int AmmoCount => !UsesAmmo ? 0 : (UsesPrimaryClip ? Math.Max( Clip1, 0 ) : 0) + Math.Min( Ammo1, int.MaxValue / 2 );
 
-	/// <summary>Weapons without clips have everything that's carried "in the clip".</summary>
-	int AmmoInClip() => !UsesAmmo ? 0 : UsesPrimaryClip ? Math.Max( Clip1, 0 ) : Ammo1;
+	/// <summary>
+	/// The game's ammoClip: what's in the clip, 0 for a weapon with ammo but no clip, -1 for one with neither (the dhewm3
+	/// traces' fists).
+	/// </summary>
+	int AmmoInClip => UsesPrimaryClip ? Math.Max( Clip1, 0 ) : UsesAmmo ? 0 : -1;
 
-	int ClipSize() => Weapon?.ClipSize ?? 0;
+	/// <summary>
+	/// Make what's carried (the clip counted) and what's in the clip so: shots take from the clip, or from what's carried
+	/// for a weapon without one; loading moves from what's carried into the clip. Never adds to what's carried. The owner
+	/// does it at once and the host is told (the clip and the reserve are the host's).
+	/// </summary>
+	void SetAmmo( int count, int clip )
+	{
+		if ( !UsesAmmo || PrimaryAmmoType is null )
+			return;
+		if ( !UsesPrimaryClip )
+		{
+			if ( count < Ammo1 )
+				TakeReserveAmmo( PrimaryAmmoType, Ammo1 - count );
+			return;
+		}
+		int oldClip = Math.Max( Clip1, 0 );
+		int reserve = count - clip;
+		if ( reserve < Ammo1 )
+		{
+			int moved = TakeReserveAmmo( PrimaryAmmoType, Ammo1 - reserve );
+			if ( clip > oldClip )
+				clip = oldClip + Math.Min( clip - oldClip, moved );
+		}
+		else if ( clip > oldClip )
+		{
+			clip = oldClip;
+		}
+		if ( clip < oldClip )
+		{
+			TakePrimaryAmmo( oldClip - clip );
+		}
+		else if ( clip > oldClip )
+		{
+			Clip1 = clip;
+			if ( !Networking.IsHost )
+				HostLoadClip( clip - oldClip );
+		}
+	}
+
+	/// <summary>What the owner moved into the clip (the reserve it came from is taken through the inventory's own RPC).</summary>
+	[Rpc.Host( NetFlags.OwnerOnly )]
+	void HostLoadClip( int amount )
+	{
+		if ( amount > 0 )
+			Clip1 = Math.Min( Math.Max( Clip1, 0 ) + amount, ClipMaxSize );
+	}
 
 	/// <summary>
 	/// What comes with it goes to what's carried, as in the game, and it comes loaded out of that. Whether the game loads a
@@ -167,26 +211,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		GameObject.NetworkMode = NetworkMode.Object;
 		GameObject.NetworkSpawn();
 	}
-
-	/// <summary>Move up to so much of what's carried into the clip (<c>addToClip</c>).</summary>
-	void AddToClip( int amount )
-	{
-		if ( !UsesPrimaryClip )
-			return;
-		if ( !Networking.IsHost )
-		{
-			HostAddToClip( amount );
-			// What the host will do, so the script sees it now.
-			Clip1 += Math.Max( 0, Math.Min( Math.Min( amount, ClipMaxSize - Clip1 ), Ammo1 ) );
-			return;
-		}
-		int wanted = Math.Max( 0, Math.Min( amount, ClipMaxSize - Clip1 ) );
-		if ( wanted > 0 )
-			Clip1 += TakeReserveAmmo( PrimaryAmmoType, wanted );
-	}
-
-	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostAddToClip( int amount ) => AddToClip( amount );
 
 	// The script reloads, not the base.
 	public override bool CanReload() => false;
@@ -307,18 +331,13 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	#region Animation
 
-	/// <summary>What the view model is playing, which the script times itself by whether or not it's seen.</summary>
+	/// <summary>What the view model is playing, which its script started at a game time (the weapon clock's milliseconds).</summary>
 	sealed class Playing
 	{
-		public string Name;
 		public string Sequence;
 		public float Duration;
-		public float FrameRate;
 		public bool IsCycle;
-		public IReadOnlyList<FrameCommand> Commands;
-		public int NextCommand;
-		public float Start;
-		public float Time => global::Sandbox.Time.Now - Start;
+		public int StartMs;
 
 		/// <summary>How long it takes to blend in from what was playing, in seconds.</summary>
 		public float BlendTime;
@@ -331,17 +350,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	int playSerial;
 
 	/// <summary>
-	/// The frames that the next animation blends in over, which the last state change set (<c>weaponState</c>) and that
-	/// playing it clears, as in the game (gamex86.dll).
-	/// </summary>
-	float animBlendFrames;
-
-	/// <summary>The rate that the game counts blend frames at, whatever an animation's own (gamex86.dll).</summary>
-	const float BlendFrameRate = 24;
-
-	/// <summary>
 	/// The sequence of the view model, how far into it it is, which time it's been played and how long it blends in
-	/// over, for <see cref="Doom3WeaponView"/>.
+	/// over, for <see cref="Doom3WeaponView"/>. How far in is from the weapon clock between its frames, so the drawn
+	/// animation goes on smoothly whatever the frame rate.
 	/// </summary>
 	internal (string Sequence, float Time, int Serial, float BlendTime) AnimationPose
 	{
@@ -349,7 +360,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		{
 			if ( playing is null )
 				return default;
-			float time = playing.IsCycle && playing.Duration > 0 ? playing.Time % playing.Duration : Math.Min( playing.Time, playing.Duration );
+			double now = Doom3ScriptSystem.Get( Scene )?.WeaponDrawMs ?? playing.StartMs;
+			float elapsed = (float)Math.Max( 0, (now - playing.StartMs) / 1000.0 );
+			float time = playing.IsCycle && playing.Duration > 0 ? elapsed % playing.Duration : Math.Min( elapsed, playing.Duration );
 			return (playing.Sequence, time, playing.Serial, playing.BlendTime);
 		}
 	}
@@ -360,7 +373,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// at random: the scripts play "fire", "raise" and "reload_loop", which models have as "fire1" to "fire3", "raise1"
 	/// and "reload_loop1" to "reload_loop3".
 	/// </summary>
-	Playing Resolve( string name, bool cycle )
+	Weapons.WeaponAnim FindAnim( string name )
 	{
 		if ( Weapon is not { } weapon || Game.Decls.Models.GetValueOrDefault( weapon.ViewModel ?? "" ) is not { } decl || string.IsNullOrEmpty( name ) )
 			return null;
@@ -374,18 +387,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		var (animName, paths) = found[System.Random.Shared.Next( found.Length )];
 		int index = System.Random.Shared.Next( paths.Count );
 		var (frames, rate) = Game.AnimationLength( paths[index] );
-		return new Playing
-		{
-			Name = animName,
-			Sequence = paths.Count > 1 ? $"{animName}_{index + 1}" : animName,
-			FrameRate = rate,
-			Duration = rate > 0 ? Math.Max( frames - 1, 0 ) / rate : 0,
-			IsCycle = cycle,
-			Commands = FrameCommandsOf( decl, animName ),
-			Start = Time.Now,
-			BlendTime = Math.Max( animBlendFrames, 0 ) / BlendFrameRate,
-			Serial = ++playSerial,
-		};
+		var commands = FrameCommandsOf( decl, animName )
+			.Select( x => new Weapons.WeaponFrameCommand( x.Frame, x.Command, x.Arguments.Count > 0 ? string.Join( " ", x.Arguments ) : null ) ).ToArray();
+		// Named as the script asked for it, as the dhewm3 traces name it ("fire" for the pistol's fire1).
+		return new Weapons.WeaponAnim( name, paths.Count > 1 ? $"{animName}_{index + 1}" : animName, frames, rate, commands );
 	}
 
 	IReadOnlyList<FrameCommand> FrameCommandsOf( ModelDecl decl, string animation )
@@ -399,64 +404,18 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		return [];
 	}
 
-	/// <summary><c>playAnim</c>: play an animation once, blending into it from what was playing.</summary>
-	void PlayAnim( string name )
+	/// <summary>The view model starts an animation that the script played, from a game time, blending in over so long.</summary>
+	void AnimStarted( Weapons.WeaponAnim anim, int startMs, int blendMs, bool cycle )
 	{
-		playing = Resolve( name, false ) ?? playing;
-		animBlendFrames = 0;
-	}
-
-	/// <summary><c>playCycle</c>: play an animation over and over, blending into it from what was playing.</summary>
-	void PlayCycle( string name )
-	{
-		playing = Resolve( name, true ) ?? playing;
-		animBlendFrames = 0;
-	}
-
-	/// <summary>
-	/// <c>animDone</c>: whether the animation is within so many frames of its end, which is where the game starts to
-	/// blend into the next. Frames are counted at 24 a second, as the game counts them (gamex86.dll).
-	/// </summary>
-	bool AnimDone( float blendFrames ) =>
-		playing is null || !playing.IsCycle && playing.Time >= playing.Duration - blendFrames / BlendFrameRate;
-
-	/// <summary>Run the frame commands that the animation has reached since it last did.</summary>
-	void UpdateFrameCommands()
-	{
-		if ( playing is not { Commands.Count: > 0 } current )
-			return;
-		float time = current.Time;
-		if ( current.IsCycle && current.Duration > 0 && time >= current.Duration )
+		playing = new Playing
 		{
-			// Around again: those after where it was are run, then it starts over.
-			while ( current.NextCommand < current.Commands.Count )
-				RunFrameCommand( current.Commands[current.NextCommand++] );
-			current.Start += current.Duration * MathF.Floor( time / current.Duration );
-			current.NextCommand = 0;
-			time = current.Time;
-		}
-		while ( current.NextCommand < current.Commands.Count && (current.Commands[current.NextCommand].Frame - 1) / Math.Max( current.FrameRate, 1 ) <= time )
-			RunFrameCommand( current.Commands[current.NextCommand++] );
-	}
-
-	void RunFrameCommand( FrameCommand command )
-	{
-		var argument = command.Arguments.Count > 0 ? command.Arguments[0] : null;
-		if ( command.Command.StartsWith( "sound" ) )
-		{
-			var channel = command.Command == "sound" ? null : command.Command["sound".Length..].TrimStart( '_' );
-			PlaySound( argument, channel );
-		}
-		else if ( command.Command == "object_call" )
-		{
-			// The only ones that weapons that are supported call.
-			if ( argument == "GrenadeNade" ) GrenadeNade();
-			else if ( argument == "GrenadeNoNade" ) GrenadeNoNade();
-		}
-		else if ( command.Command == "skin" )
-		{
-			SetSkin( argument );
-		}
+			Sequence = anim.Sequence,
+			Duration = Weapons.WeaponScript.AnimLength( anim ) / 1000f,
+			IsCycle = cycle,
+			StartMs = startMs,
+			BlendTime = Math.Max( blendMs, 0 ) / 1000f,
+			Serial = ++playSerial,
+		};
 	}
 
 	#endregion
@@ -475,38 +434,49 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		return game.FindSound( shaderOrKey );
 	}
 
+	/// <summary>The sound shader a key of the weapon names, or the shader itself; null if a key names none.</summary>
+	string SoundShader( string shaderOrKey ) =>
+		shaderOrKey?.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) == true ? Weapon?.Sounds.GetValueOrDefault( shaderOrKey ) : shaderOrKey;
+
 	/// <summary>
-	/// Play a sound from the weapon, for everyone (<c>startSound</c>). A sound on a channel stops what was playing on it.
+	/// Play a sound from the weapon, for everyone (<c>startSound</c>). A sound on a channel stops what was playing on it;
+	/// channel 0 (<c>SND_CHANNEL_ANY</c>) stops nothing.
 	/// </summary>
-	/// <param name="channel">Null for none, so that it stops nothing.</param>
-	void PlaySound( string shaderOrKey, string channel )
+	void PlaySound( string shader, int channel )
 	{
-		var shader = shaderOrKey?.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) == true ? Weapon?.Sounds.GetValueOrDefault( shaderOrKey ) : shaderOrKey;
 		if ( string.IsNullOrWhiteSpace( shader ) )
 			return;
-		BroadcastSound( shader, channel ?? "" );
+		TraceSoundStart( shader, channel );
+		BroadcastSound( shader, channel );
 	}
 
 	[Rpc.Broadcast]
-	void BroadcastSound( string shader, string channel )
+	void BroadcastSound( string shader, int channel )
 	{
 		if ( Application.IsDedicatedServer || FindSound( shader ) is not { } sound )
 			return;
-		if ( channel.Length > 0 && channels.Remove( channel, out var previous ) && previous.IsValid() )
+		if ( IsProxy && Doom3WeaponTrace.Counting is { } counts )
+			counts.RemoteSounds++;
+		var key = channel > 0 ? Weapons.SoundChannel.Name( channel ) : null;
+		if ( key is not null && channels.Remove( key, out var previous ) && previous.IsValid() )
 			previous.Stop();
 		var handle = GameObject.PlaySound( sound );
 		if ( handle.IsValid() && !IsProxy && Holder is PlayerController )
 			handle.SpacialBlend = 0;
-		if ( channel.Length > 0 && handle.IsValid() )
-			channels[channel] = handle;
+		if ( key is not null && handle.IsValid() )
+			channels[key] = handle;
 	}
 
-	void StopSound( string channel ) => BroadcastStop( channel );
+	void StopSound( int channel )
+	{
+		TraceSoundStop( channel );
+		BroadcastStop( channel );
+	}
 
 	[Rpc.Broadcast]
-	void BroadcastStop( string channel )
+	void BroadcastStop( int channel )
 	{
-		if ( channels.Remove( channel, out var handle ) && handle.IsValid() )
+		if ( channels.Remove( Weapons.SoundChannel.Name( channel ), out var handle ) && handle.IsValid() )
 			handle.Stop();
 	}
 
@@ -540,10 +510,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	}
 
 	/// <summary>
-	/// <c>launchProjectiles</c>: spend ammo and launch so many projectiles, as the game does (gamex86.dll). Bullets are
-	/// projectiles too. They start at the eye, or at the barrel if they're <c>launchFromBarrel</c>, with the speed of
-	/// whoever holds it added to theirs. Each is off from where the eye looks by an angle of up to
-	/// <paramref name="spread"/> degrees, chosen evenly, in a direction chosen evenly around it.
+	/// Launch so many projectiles, as the game does (gamex86.dll), once the ammo's been spent. Bullets are projectiles too.
+	/// They start at the eye, or at the barrel if they're <c>launchFromBarrel</c>, with the speed of whoever holds it added
+	/// to theirs. Each is off from where the eye looks by an angle of up to <paramref name="spread"/> degrees, chosen
+	/// evenly, in a direction chosen evenly around it.
 	/// </summary>
 	/// <param name="fuseOffset">How much of a projectile's fuse has burnt already.</param>
 	/// <param name="launchPower">What its speed is multiplied by.</param>
@@ -552,15 +522,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( Weapon?.Projectile is not { } projectile )
 			return;
-		if ( IsHeld && UsesAmmo && !TakePrimaryAmmo( Math.Max( Weapon.AmmoRequired, 1 ) ) )
-			return;
-
 		TimeSinceShoot = 0;
 		ShowFlash();
 		var eye = Holder is PlayerController player ? player.EyeTransform : new Transform( AimRay.Position, Rotation.LookAt( AimRay.Forward ) );
 		var origin = projectile.LaunchFromBarrel ? Barrel : eye.Position;
 		var velocity = Holder is PlayerController holder ? holder.Velocity : Vector3.Zero;
-		HostLaunch( projectile.Name, origin, eye.Rotation, Math.Max( count, 1 ), spread, fuseOffset, launchPower, damagePower, velocity );
+		count = Math.Clamp( count, 1, 64 );
+		TraceProjectiles( projectile, count, origin - eye.Position, eye.Rotation, launchPower );
+		HostLaunch( projectile.Name, origin, eye.Rotation, count, spread, fuseOffset, launchPower, damagePower, velocity );
 		ShootEffects();
 	}
 
@@ -570,6 +539,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		var attacker = Holder?.GameObject ?? GameObject;
 		for ( int i = 0; i < Math.Min( count, 64 ); i++ )
 		{
+			if ( Doom3WeaponTrace.Counting is { } counts )
+				counts.HostProjectiles++;
 			var direction = Spread( aim, spread );
 			Doom3Projectile.Launch( Scene, Game, projectile, origin, Rotation.LookAt( direction, aim.Up ), fuseOffset, launchPower, damagePower, attacker, GameObject, velocity );
 		}
@@ -588,19 +559,20 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// sound, from that damage, is chosen as the game does (gamex86.dll): <c>snd_miss</c> if nothing's hit or the
 	/// weapon isn't <c>impact_damage_effect</c>; else <c>snd_hit</c> for what bleeds, which characters are taken to
 	/// do; else <c>snd_&lt;type&gt;</c> for what the surface is made of, then <c>snd_metal</c>. Berserk's
-	/// <c>snd_hit_berserk</c> isn't played, since there's no berserk.
+	/// <c>snd_hit_berserk</c> isn't played, since there's no berserk. Whether something was hit.
 	/// </summary>
-	void Melee()
+	bool Melee()
 	{
 		if ( Weapon is not { Melee: { } damage } weapon )
-			return;
+			return false;
 		var tr = BulletTrace( Eye, weapon.MeleeDistance, 0 ).Run();
 		PostWeaponEvent( WeaponEvents.Attack );
+		// On the weapon's body2 channel (the dhewm3 traces: the fists' fist_whoosh on player1_weapon, channel body2).
 		var sound = damage.Sounds.GetValueOrDefault( "snd_miss" );
 		if ( !tr.Hit )
 		{
-			BroadcastMeleeSound( sound, tr.EndPosition );
-			return;
+			PlaySound( sound, Weapons.SoundChannel.Body2 );
+			return false;
 		}
 		ShootBullet( tr, damage.Damage, damage.Push > 0 ? damage.Push / 10 : BulletForce, ["melee"], false );
 		if ( weapon.ImpactDamageEffect )
@@ -609,14 +581,18 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			sound = Doom3Surfaces.Bleeds( tr.GameObject ) ? damage.Sounds.GetValueOrDefault( "snd_hit" )
 				: (type is null ? null : damage.Sounds.GetValueOrDefault( $"snd_{type}" )) ?? damage.Sounds.GetValueOrDefault( "snd_metal" );
 		}
-		BroadcastMeleeSound( sound, tr.HitPosition );
+		PlaySound( sound, Weapons.SoundChannel.Body2 );
+		return true;
 	}
 
-	[Rpc.Broadcast]
-	void BroadcastMeleeSound( string shader, Vector3 position )
+	/// <summary>Radius damage from the eye of whoever holds it, by a damage entityDef (the grenade in the hand, the BFG's overcharge).</summary>
+	[Rpc.Host( NetFlags.OwnerOnly )]
+	void HostRadiusDamage( string damage )
 	{
-		if ( !Application.IsDedicatedServer && FindSound( shader ) is { } sound )
-			Sound.Play( sound, position );
+		if ( Game is not { } game || WeaponDecls.ReadDamage( game.Decls, damage ) is not { } description )
+			return;
+		var origin = Holder is PlayerController player ? player.EyeTransform.Position : WorldPosition;
+		Doom3Projectile.RadiusDamage( Scene, origin, description, 1, Holder?.GameObject ?? GameObject, GameObject );
 	}
 
 	/// <summary>Shots are projectiles, whose impacts are their own.</summary>
@@ -626,7 +602,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	TimeUntil flashOff;
 
 	/// <summary>The light of a shot, at the muzzle, for <c>flashTime</c>.</summary>
-	void ShowFlash() => BroadcastFlash();
+	void ShowFlash()
+	{
+		if ( Weapon is { FlashRadius: > 0, FlashIsPointLight: true } weapon && Doom3ScriptSystem.Get( Scene ) is { } system )
+			flashUntilMs = system.WeaponTimeMs + (int)((weapon.FlashTime > 0 ? weapon.FlashTime : DefaultFlashTime) * 1000);
+		BroadcastFlash();
+	}
+
+	/// <summary>When the light of the last shot goes out, on the weapon clock (for traces).</summary>
+	int flashUntilMs = -1;
 
 	/// <summary>
 	/// Where the light of a shot is: as in the game (gamex86.dll), at the view model's <c>flash</c> bone, brought back
@@ -649,8 +633,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	[Rpc.Broadcast]
 	void BroadcastFlash()
 	{
-		if ( Application.IsDedicatedServer || Weapon is not { FlashRadius: > 0, FlashIsPointLight: true } weapon || weapon.ScriptObject == "weapon_flashlight" )
+		if ( Application.IsDedicatedServer || Weapon is not { FlashRadius: > 0, FlashIsPointLight: true } weapon )
 			return;
+		if ( IsProxy && Doom3WeaponTrace.Counting is { } counts )
+			counts.RemoteFlashes++;
 		if ( !flash.IsValid() )
 		{
 			var go = new GameObject( GameObject, true, "muzzle flash" );
@@ -667,14 +653,21 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	SpotLight flashlight;
 	bool flashlightOn;
 
+	/// <summary>The flashlight's light parm 3 (<c>setLightParm( 3, ... )</c>): how bright it is, which a map can dim.</summary>
+	float flashlightIntensity = 1;
+
 	/// <summary>How far in front of the eye the flashlight's light is, to be clear of the holder's head.</summary>
 	const float FlashlightAhead = 16;
 
 	/// <summary><c>flashlight</c>: turn the light of the flashlight on or off, for everyone.</summary>
-	void SetFlashlight( bool on ) => BroadcastFlashlight( on );
+	void SetFlashlight( bool on ) => BroadcastFlashlight( on, flashlightIntensity );
 
 	[Rpc.Broadcast]
-	void BroadcastFlashlight( bool on ) => flashlightOn = on;
+	void BroadcastFlashlight( bool on, float intensity )
+	{
+		flashlightOn = on;
+		flashlightIntensity = intensity;
+	}
 
 	/// <summary>
 	/// A projected light from the eye: as far as <c>flashTarget</c>, as wide as <c>flashRight</c> and <c>flashUp</c>. Its
@@ -709,7 +702,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		flashlight.Radius = reach > 0 ? reach : 1280;
 		flashlight.ConeOuter = reach > 0 ? MathF.Atan( across / reach ).RadianToDegree() : 30;
 		flashlight.ConeInner = flashlight.ConeOuter * 0.5f;
-		flashlight.LightColor = weapon.FlashColor * LightScale;
+		flashlight.LightColor = weapon.FlashColor * LightScale * Math.Clamp( flashlightIntensity, 0, 1 );
 		flashlight.Enabled = true;
 		// In front of the head, not at the eye: s&box lights can't leave one body out of their shadows, and from inside
 		// the head the holder's own body (drawn for its shadow) shadows much of what the light reaches. Short of walls.
@@ -726,98 +719,22 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	#endregion
 
-	#region Running
-
-	/// <summary>Whether the trigger is held (<c>WEAPON_ATTACK</c>) and reload was pressed (<c>WEAPON_RELOAD</c>).</summary>
-	bool attackHeld, reloadPressed;
-
-	/// <summary>A change of state, which a script's state yields to go to another (<c>weaponState</c>).</summary>
-	/// <param name="BlendFrames">How many frames the next animation blends in over (<c>weaponState</c>'s second argument).</param>
-	sealed record StateChange( Func<IEnumerable<object>> Next, float BlendFrames );
-
-	static StateChange Goto( Func<IEnumerable<object>> next, float blendFrames = 0 ) => new( next, blendFrames );
-
-	/// <summary>Go to a state, blending the next animation in over as many frames as a script's define says, such as <c>FIRE_TO_IDLE</c>.</summary>
-	StateChange Goto( Func<IEnumerable<object>> next, string blend ) => new( next, Define( blend, 0 ) );
-
-	IEnumerator<object> thread;
-
-	/// <summary>Stop running the script, until it's raised again.</summary>
-	void StopScript()
-	{
-		thread?.Dispose();
-		thread = null;
-	}
-
-	/// <summary>Run its script until it waits for the next frame.</summary>
-	void RunScript()
-	{
-		thread ??= Init().GetEnumerator();
-		// Changes of state follow each other at once. More than this many in a frame would be a loop.
-		for ( int i = 0; i < 8 && thread is not null; i++ )
-		{
-			if ( !thread.MoveNext() )
-			{
-				thread = null;
-				return;
-			}
-			if ( thread.Current is not StateChange change )
-				return;
-			thread.Dispose();
-			animBlendFrames = change.BlendFrames;
-			thread = change.Next().GetEnumerator();
-		}
-	}
-
-	/// <summary>Wait so many seconds (<c>sys.wait</c>), a frame at a time.</summary>
-	static IEnumerable<object> Wait( float seconds )
-	{
-		var end = Time.Now + seconds;
-		while ( Time.Now < end )
-			yield return null;
-	}
-
-	protected override void OnControl()
-	{
-		attackHeld = Input.Down( "attack1" );
-		reloadPressed = Input.Pressed( "reload" );
-		RunScript();
-		UpdateFrameCommands();
-	}
-
-	/// <summary>For NPCs and others that pull the trigger without the script: one shot or swing, as the script's would be.</summary>
+	/// <summary>
+	/// For NPCs and others that pull the trigger without the script: one shot or swing, from the def, spending what a shot
+	/// needs.
+	/// </summary>
 	public override void PrimaryAttack()
 	{
 		if ( Weapon is not { } weapon )
 			return;
 		if ( weapon.Melee is not null )
+		{
 			Melee();
-		else
-			LaunchProjectiles( (int)Define( "NUMPROJECTILES", 1 ), weapon.Spread, 0, 1, 1 );
-	}
-
-	protected override void OnEquipped()
-	{
-		StopScript();
-		playing = null;
-		base.OnEquipped();
-	}
-
-	protected override void OnHolstered()
-	{
-		StopScript();
-		OnScriptDestroyed();
-		StopAllSounds();
-		flashlightOn = false;
-		base.OnHolstered();
-	}
-
-	protected override void OnDisabled()
-	{
-		StopAllSounds();
-		if ( flashlight.IsValid() ) flashlight.Enabled = false;
-		if ( flash.IsValid() ) flash.Enabled = false;
-		base.OnDisabled();
+			return;
+		}
+		if ( IsHeld && UsesAmmo && !TakePrimaryAmmo( Math.Max( weapon.AmmoRequired, 1 ) ) )
+			return;
+		LaunchProjectiles( (int)Define( "NUMPROJECTILES", 1 ), weapon.Spread, 0, 1, 1 );
 	}
 
 	protected override void OnUpdate()
@@ -842,6 +759,4 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			body.Velocity = player.Velocity + eye.Forward * 200 + Vector3.Up * 100;
 		return true;
 	}
-
-	#endregion
 }

@@ -117,6 +117,9 @@ public sealed record WeaponDescription
 	public string AmmoType { get; init; }
 	public int AmmoRequired { get; init; }
 
+	/// <summary>Whether a shot's damage power decides how much ammo it takes (<c>powerAmmo</c>, the BFG's).</summary>
+	public bool PowerAmmo { get; init; }
+
 	/// <summary>How much it holds before it has to be reloaded, or 0 if it's fed straight from what's carried.</summary>
 	public int ClipSize { get; init; }
 
@@ -161,7 +164,10 @@ public sealed record WeaponDescription
 /// </summary>
 public static class WeaponDecls
 {
-	/// <summary>The script objects of the weapons that are implemented, which are those of the base game but the soul cube and the PDA.</summary>
+	/// <summary>
+	/// The script objects of the weapons that are implemented: those of the base game but the soul cube (its projectile is
+	/// a monster) and the PDA (its screen isn't done). Each runs its own script on the VM; none needs code of its own.
+	/// </summary>
 	public static readonly HashSet<string> Supported = new( StringComparer.OrdinalIgnoreCase )
 	{
 		"weapon_fists", "weapon_flashlight", "weapon_chainsaw", "weapon_pistol", "weapon_shotgun", "weapon_machinegun",
@@ -315,6 +321,7 @@ public static class WeaponDecls
 			WorldModel = NonEmpty( Value( "model_world" ) )?.ToLowerInvariant(),
 			AmmoType = ammo,
 			AmmoRequired = (int)Number( Value( "ammoRequired" ) ),
+			PowerAmmo = Number( Value( "powerAmmo" ) ) != 0,
 			ClipSize = (int)Number( Value( "clipSize" ) ),
 			StartingAmmo = ammo is null ? 0 : (int)Number( Value( $"inv_{ammo}" ) ),
 			Projectile = ReadProjectile( decls, Value( "def_projectile" ) ),

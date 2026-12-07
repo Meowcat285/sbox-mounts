@@ -29,7 +29,10 @@ public sealed partial class ScriptRuntime
 		SetSystemNative( "killthread", static ( ref ScriptCall c ) => c.Runtime.Kill( c.String( 0 ) ) );
 		SetSystemNative( "threadname", static ( ref ScriptCall c ) => c.Thread.Name = c.String( 0 ) );
 		SetSystemNative( "pause", static ( ref ScriptCall c ) => c.Thread.WaitFor( 0 ) );
-		SetSystemNative( "getTime", static ( ref ScriptCall c ) => c.Return( (float)c.Runtime.Time ) );
+		// idThread's getTime (base gamex86.dll 0x10141a70): the game time in ms times 0.001f, rounded to a float; not the nearest
+		// float to ms / 1000. The pistol's next_attack (getTime + 0.4) at 4816 ms is 5.2160006, which 5216 ms (5.216) doesn't
+		// reach, so it fired a frame later than "4.816 + 0.4" would have it (dhewm3 weapon trace: tic 313, not 312).
+		SetSystemNative( "getTime", static ( ref ScriptCall c ) => c.Return( (float)(c.Runtime.TimeMs * (double)0.001f) ) );
 		SetSystemNative( "getFrameTime", static ( ref ScriptCall c ) => c.Return( (float)c.Runtime.FrameTime ) );
 		SetSystemNative( "getTicsPerSecond", static ( ref ScriptCall c ) => c.Return( (float)Math.Round( 1.0 / c.Runtime.FrameTime ) ) );
 
