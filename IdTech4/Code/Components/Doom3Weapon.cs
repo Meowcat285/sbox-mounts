@@ -550,8 +550,49 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	}
 
 	/// <summary>
+	/// Where the game has the barrel joint, its muzzle origin for <c>launchFromBarrel</c> projectiles (gamex86.dll
+	/// 0x100a6b58..0x100a6b71: the view weapon's joint in the world, 0x100a0f60): the view model's bone without the squash
+	/// that <see cref="Doom3WeaponView"/> puts on the model to fill the screen as the game's did. Else the eye.
+	/// </summary>
+	Vector3 GameBarrel
+	{
+		get
+		{
+			if ( ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } renderer } view
+				&& (renderer.TryGetBoneTransform( "barrel", out var barrel ) || renderer.TryGetBoneTransform( "flash", out barrel )) )
+			{
+				var model = renderer.WorldTransform;
+				// The model sits at the eye plus its offset, both squashed across the view (Doom3WeaponView.Place)
+				var origin = model.Position + model.Rotation * (view.Offset * (Vector3.One - model.Scale));
+				return origin + model.Rotation * model.PointToLocal( barrel.Position );
+			}
+			return Eye.Position;
+		}
+	}
+
+	/// <summary>
+	/// Where projectiles start (idWeapon's launch, gamex86.dll 0x100a7204..0x100a7433): 2 units on along the view from the
+	/// muzzle origin (the eye, or the barrel joint for <c>launchFromBarrel</c>), then short of whatever is in the way. The
+	/// game traces the projectile's clip model there from where the view leaves the player's box; here a sphere of the
+	/// projectile's trace radius (as <see cref="Doom3Projectile"/> sweeps it) from the eye, and a unit back from where it
+	/// stops, so the projectile's first sweep starts clear of the wall and hits it rather than starting inside.
+	/// </summary>
+	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, float radius )
+	{
+		var start = muzzle + eye.Rotation.Forward * 2;
+		var trace = Scene.Trace.Ray( eye.Position, start ).Radius( MathF.Min( radius, 4 ) ).WithoutTags( "trigger", "playerclip", "ragdoll" );
+		if ( Holder?.GameObject is { } holder )
+			trace = trace.IgnoreGameObjectHierarchy( holder );
+		var tr = trace.Run();
+		if ( !tr.Hit )
+			return start;
+		var back = tr.EndPosition - eye.Position;
+		return eye.Position + back.Normal * MathF.Max( back.Length - 1, 0 );
+	}
+
+	/// <summary>
 	/// Launch so many projectiles, as the game does (gamex86.dll), once the ammo's been spent. Bullets are projectiles too.
-	/// They start at the eye, or at the barrel if they're <c>launchFromBarrel</c>, with the speed of whoever holds it added
+	/// They start at the eye, or at the barrel if they're <c>launchFromBarrel</c> (see <see cref="LaunchOrigin"/>), with the speed of whoever holds it added
 	/// to theirs. Each is off from where the eye looks by an angle of up to <paramref name="spread"/> degrees, chosen
 	/// evenly, in a direction chosen evenly around it.
 	/// </summary>
@@ -566,7 +607,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		ShowFlash();
 		ShotParms();
 		var eye = Holder is PlayerController player ? player.EyeTransform : new Transform( AimRay.Position, Rotation.LookAt( AimRay.Forward ) );
-		var origin = projectile.LaunchFromBarrel ? Barrel : eye.Position;
+		var origin = LaunchOrigin( projectile.LaunchFromBarrel ? GameBarrel : eye.Position, eye, projectile.Radius );
 		var velocity = Holder is PlayerController holder ? holder.Velocity : Vector3.Zero;
 		count = Math.Clamp( count, 1, 64 );
 		TraceProjectiles( projectile, count, origin - eye.Position, eye.Rotation, launchPower );
