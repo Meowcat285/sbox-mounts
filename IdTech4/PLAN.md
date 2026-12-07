@@ -801,6 +801,103 @@ Unanswered:
 - Verified (agent, flatgrass, the engine's `screenshot` command; MCP `camera_screenshot` doesn't show the square): the square on the chaingun before; none on any of the 11 weapons after; pistol trace still exact. Main session: read the diff, built, looked at the before and after shots.
 - Not verified: the world model's flashes; a Doom 3 map. The flashes still never show when firing (parm4 isn't driven): with 2d's muzzle-flash sprites.
 
+**After 2a: Doom 3 shader, smooth shadows and ambient light outside Doom 3 maps (2026-12-06) (the user's report; done by a second Opus agent beside the weapons work):**
+
+The user played Doom 3 content on Sandbox's flatgrass (`scenes/sandbox.scene`) and saw (1) view weapons' hands cut into black triangles where the sun's shadow crossed them, and (2) everything drawn with the Doom 3 shader far darker than its surroundings.
+
+**Bug 2, too dark (cause found and fixed).** `surface.shader`'s `LightLayers` adds up direct lights only: the binned lights and the engine's sun. Nothing in `MainPs` adds the indirect light that s&box's own shading takes in `lighting.slangh`'s `CalculateIndirectLighting`: the light probe volume, the cube map probes' diffuse, the scene's ambient colour and DDGI. A Doom 3 prop in shade on flatgrass was therefore black, while a Sandbox prop beside it was lit by the cubes. Measured over the shaded barrel in `before/after_fg_shade_cam.png`: every pixel was 0 before; the mean is 44 and the maximum 127 out of 255 after.
+- Fix: `SceneAmbient()` copies the engine's path for surfaces without lightmaps. It uses the probe volume when `ProbeLight::UsesProbes()`. Otherwise it walks the cluster's cube maps the way `AmbientLight::FromEnvMapProbe` does, blended with `AmbientLightColor` by its alpha. DDGI goes over either. The result is irradiance in linear space, sampled along the first layer's bumped normal.
+- How it's added: on lit (opaque) surfaces it is multiplied by the lit layers' diffuse colour (both layers when there are two) and added in linear space after the direct light, as `ToGamma( ToLinear( direct ) + ambient * albedo )`, saturated. When the ambient is zero, `A.rgb` is left exactly as it was.
+- Unchanged: unlit stages, translucent and multiply surfaces, specular. No indirect specular is added; the user turned probe reflections down before.
+
+**How Doom 3 maps stay the same.** A Doom 3 map has no probe volume, no DDGI, no AmbientLight and the sky's indirect light off (`MapLoader.AddSky`), so all of that is zero by itself. Its only cube maps are the realtime probes the mount adds per `.proc` area for engine-shaded things.
+- `MapLoader.AddReflections` now gives every one of them `Priority = -10000` (`Doom3ProbePriority`). The engine packs that into the probe's `Attributes.z` as 10000 + 10000 − priority = 30000. The shader skips cubes with that key (`DOOM3_PROBE_PRIORITY_KEY`).
+- All mount probes share the one value, so they still sort among themselves by box size, as they did at 0. Engine shading of players and Sandbox props in Doom 3 maps should therefore be unchanged; that is inferred, not measured.
+- This is a per-probe tag, not a per-map flag: any non-mount probe placed in a Doom 3 map would light Doom 3 surfaces.
+- Positive control, run on the committed build in Mars City 1 (`ctrl_mc_*`):
+  - All 54 probes set back to priority 0 by `run_csharp`: the whole view brightened (mean |Δ| 10.8/255; 39% of pixels changed by more than 8).
+  - Restored to −10000: the shot matched the tagged one exactly.
+  - So the tag is what keeps the map dark. The installed `light_binner.slangh` comments `Attributes.z` as unused, but it does carry the priority.
+
+**Bug 1, faceted shadows (fixed as seen; the mechanism is partly inferred).**
+- Cause in the shader: shadow maps were read with the receiver offset along the triangle's own normal, `ComputeShadowReceiverNormal()` from `ddx`/`ddy` (surface.shader `LightLayers`, old line 554). That offset was used for the local lights (old line 625) and the sun (old line 642), so each triangle moved its lookup a different way. The engine's own shading uses the interpolated vertex normal (`lighting.slangh` `ShadowReceiverNormal`).
+- Fix: the shader now uses the interpolated vertex normal too, flipped to the triangle's side for the backs of two-sided surfaces. It falls back to the face normal if the vertex normal is zero.
+- Measured: in play on flatgrass the view weapons sit inside the player's own s&box body, which casts the sun's shadow. With the body's renderers set to `ShadowRenderType.Off` the hands were lit (`before_fg_pistol_nobodyshadow_10_68.png`).
+- Before (original shader, game view, `before_fg_grenade_10_68` and `35_68`): the hands were black silhouettes with straight polygon outlines.
+- After, same views and positions: the hands are lit by the sun with smooth shading, and the forearm's shadow edge is soft (`sheet_gren_zoom.png`).
+  - Ambient alone can't explain that. The receiver-offset change is what moved them out of the black.
+  - Why the face-normal offset put whole hands into the shadow was not pinned down.
+  - The idle animation frame differs a little between the before and after shots.
+- The triangle pattern itself, `camera_screenshot` of the player camera at spawn:
+  - The weapons agent's `pkg2a\viewbugs\pistol_before_down.png` (same shader as fb1cb43a) shows orange/dark triangles on the hand.
+  - My `after_spawncam_pistol_35/55.png` show the hand smooth and ambient-lit (`compare_spawncam_pistol_hand_before_pkg2a_vs_after.png`).
+  - Not the identical camera: the spawn position and yaw differ a little. I took no before of my own through `camera_screenshot` there; my game-view befores at spawn are fully black hands (`before_spawn_*`).
+- Mesh normals: md5 normals are welded by position (`Geometry.BuildFrames`) and were smooth in `mat_toolsvis 21`. They play no part.
+- LWO normals do, on one prop. `exp_barrel.lwo` gets a crease at its texture seam (u 0/1), because `Lwo.cs` splits normals at UV seams. In my flatgrass camera the sun's terminator happened to lie on that seam, which made a hard vertical cut.
+  - dhewm3 shots of the same barrel (admin, `game\out\admin_barrel_*.png`) shade it smoothly round.
+  - `shipping_crates.lwo` keeps hard 90° corners on shared points (100 points, none duplicated, 60 shared by faces more than 60° apart), so welding by position alone would round them. Its dhewm3 shot (`game\out2\admin_crate_b.png`) shows flat faces.
+  - A change was tried (angle-weighted, welded by position) and pulled again: one barrel isn't enough evidence for a rule that changes every LWO prop. Left as an open defect.
+
+**Cost.** Lit opaque pixels:
+- Receiver normal: a few ALU ops.
+- Ambient, outside a probe volume: one cluster query plus one buffer read per cube in the cluster, and one cube sample per cube that reaches the pixel (usually 1–2).
+- Ambient, inside a probe volume: three 3D texture samples instead of the cube walk.
+- DDGI's evaluation where DDGI is on.
+- Two `pow`s when the ambient is non-zero.
+- In Doom 3 maps: the cluster query and a buffer read per mount probe in the cluster, no texture samples, no `pow`.
+- Frame time was not measured.
+
+**Verified** (own editor on the worktree's project, hidden desktop, editor restarted after each shader edit):
+- Offline `dotnet build IdTech4/Code/idtech4.csproj`: 0 errors, 66 warnings. Editor compile succeeded. `surface.shader: Compiled` with no warning or error lines in `sbox-dev.log`.
+- Flatgrass props, `camera_screenshot`, same cameras before/after (Doom 3 exp_barrel and labcoat zombie beside the Sandbox citizen and sphere):
+  - in sun: `before/after_fg_sun_cam.png`
+  - in the shadow of a wall: `before/after_fg_shade_cam.png`. Before, the Doom 3 props were pure black; after, they are lit comparably to the citizen.
+  - inside the light probe volume: `before/after_fg_vol_cam.png`
+- View weapons in play, engine `screenshot` command (the game view):
+  - at a sunny spot: `before/after_fg_grenade_*` and `before/after_fg_pistol_*`
+  - at the player spawn on the roof inside the probe volume: `before/after_spawn_*`
+  - Before, the shadowed hands and pistol were pure black; after, they have ambient fill. The shadow edges across the forearms are smooth in both.
+- Mars City 1 (editor `camera_screenshot`, eight cameras, each taken twice for a noise floor; run-to-run difference 0 except the fog camera):
+  - Before against after: mean |Δ| ≤ 0.2/255 per camera. The view-model play shots outside the weapon and HUD differ by a mean of 0.0 to 0.1. Differences are confined to one-pixel lines along shadow edges at creases, from the receiver-offset change (`diff_mc_*.png`). No ambient was added anywhere.
+  - Glass windows (`mc_start_270`, `mc_gui`), the small fog lights (`mc_fog`), the GUI text panels (`mc_gui2`, identical) and a skinned two-layer character (`mc_gui3`) look the same.
+- View model in Mars City 1 play mode (`before/after_mc_play_pistol_*`): still lit only by the map's lights, looks the same.
+
+**Not verified:**
+- The muzzle flash's light on the view model: the fire shots caught the recoil pose, not the flash, before and after.
+- A same-camera `camera_screenshot` before of the spawn view (see above).
+- Why the face-normal offset blacked out whole hands.
+- A map with DDGI or an AmbientLight component.
+- Multiplayer.
+- Translucent view-model parts.
+- Frame cost.
+- alphalabs1.
+- The user's live viewport.
+
+**Assumptions:**
+- The engine keeps passing `EnvmapProbe.Priority` through to `BinnedEnvMap.Attributes.z` as `10000 + 10000 − clamp(priority, ±10000)` (`LightBinnerFeature.EnvMaps.cs` in sbox-public, matched against the installed `light_binner.slangh`).
+- Ambient on Doom 3 surfaces is the diffuse colour times irradiance, added in linear space like the engine's `( diffuse + indirect ) × albedo`. Doom 3 itself has no such term, so nothing in the game decides this.
+- No ambient specular.
+
+**Known defects / open:**
+- View weapons sit inside the s&box player body and can still receive its sun shadow. Doom 3 has no player body shadow. One shot of Sandbox's crowbar at the same spot looked lit, but that is a thin object reaching past the body, so it settles little. If this is wanted, it belongs in the weapon or player code (e.g. where the view model is placed, or the body's shadow in first person), not in the shader.
+- `exp_barrel.lwo`'s UV-seam crease (above).
+- The blue square behind the pistol at the spawn is in the before-shots too: it is the muzzle-flash quad the weapons agent hid in `Doom3Weapon.cs`.
+
+**Re-taking the shots** (scratch `shaderfix\`): start the editor with `restart.sh`, which also runs `setup.cs` (the test props and cameras on flatgrass). Then run:
+- `flatgrass_shots.sh <prefix>`
+- `spawn_shots.sh <prefix>`
+- `d3_shots.sh <prefix>`, which opens Mars City 1 through `d3cams.cs` and takes play-mode shots.
+- `spawn_cam.sh <prefix>` for the player camera through `camera_screenshot`.
+- `python diff.py` for the Mars City 1 numbers. For the probe control, set `prio.txt` and run `probeprio.cs` with Mars City 1 open.
+- For a before set: check out fb1cb43a's `surface.shader` and `MapLoader.cs`, wait for `surface.shader: Compiled` and restart.
+
+**How it was reviewed (main session):**
+- Read the whole diff. Checked against sbox-public that the priority key is `10000 + (10000 - clamp(priority))` (`LightBinnerFeature.EnvMaps.cs`), that the ambient blend is the one in `lighting.slangh` (lines 773 and 897) and that the engine's `ShadowReceiverNormal` takes the geometric vertex normal.
+- Offline build on `idtech4` with the change: 0 errors.
+- Looked at the agent's sheets: flatgrass props before/after (sun, shade, probe volume), the grenade hands before/after, the spawn view, the pistol hand against the weapons agent's faceted shot, three Mars City 1 cameras with their difference images (thin lines at shadow edges only).
+- The agent's word only: the shader compiling in the editor, the numbers, the probe-priority control, the other Mars City 1 cameras and the play-mode shots there.
+- Changed in review: one comment in the shader.
+
 ### Why
 
 - `Doom3Weapon.Scripts.cs` (644 lines) is a hand translation of id's `weapon_*.script`. That's id's code reproduced in the repo, which is a provenance problem for upstreaming.

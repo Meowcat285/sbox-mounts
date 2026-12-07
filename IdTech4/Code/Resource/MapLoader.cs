@@ -309,6 +309,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>
+	/// The priority of the probes in <see cref="AddReflections"/>: the lowest the engine keeps (it clamps to ±10000), which
+	/// the surface shader knows them by (its DOOM3_PROBE_PRIORITY_KEY, the engine's packed 10000 + 10000 - priority).
+	/// </summary>
+	internal const int Doom3ProbePriority = -10000;
+
+	/// <summary>
 	/// A reflection probe for each of the map's areas, which are the rooms that its compiler split it into at its
 	/// portals. Each one's box is the box around the area's surfaces. It's rendered once, when the map loads, from a
 	/// point inside the area. Where boxes overlap, the engine uses the smaller one first. The game has no such probes
@@ -336,6 +342,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			probe.Mode = EnvmapProbe.EnvmapProbeMode.Realtime;
 			probe.UpdateStrategy = EnvmapProbe.CubemapDynamicUpdate.OnEnabled;
 			probe.Bounds = bounds.Translate( -origin );
+			// What tells the surface shader these are the mount's own and not light the scene gives (its SceneAmbient leaves
+			// them out, so Doom 3's maps keep their darkness). The same for all of them, so they sort among themselves by
+			// size as they did at 0.
+			probe.Priority = Doom3ProbePriority;
 			// Far enough to see across its own box from anywhere in it.
 			probe.ZFar = MathF.Max( probe.ZFar, bounds.Size.Length );
 		}
