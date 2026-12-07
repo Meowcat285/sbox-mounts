@@ -25,6 +25,9 @@ public sealed record DamageDescription
 
 	/// <summary>Sound shaders by key, such as <c>snd_hit</c>, <c>snd_miss</c> and <c>snd_flesh</c>.</summary>
 	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
+
+	/// <summary>The smoke let go where it wounds what it hits, by key (<c>smoke_wound_flesh</c>, ...).</summary>
+	public IReadOnlyDictionary<string, string> Wounds { get; init; } = new Dictionary<string, string>();
 }
 
 /// <summary>
@@ -82,6 +85,19 @@ public sealed record ProjectileDescription
 	/// <summary>Sound shaders by key, such as <c>snd_fly</c>, <c>snd_explode</c> and <c>snd_metal</c>.</summary>
 	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
 
+	/// <summary>
+	/// Its particle effects by key: <c>smoke_fly</c> (let go by the smoke system while it flies), and what's drawn where it
+	/// detonates: <c>model_detonate</c>, else by what it hit, <c>model_smokespark</c>, <c>model_ricochet</c> or
+	/// <c>model_smoke</c> (see <c>Doom3Projectile</c>). Empty values are left out.
+	/// </summary>
+	public IReadOnlyDictionary<string, string> Effects { get; init; } = new Dictionary<string, string>();
+
+	/// <summary><c>detonation_axis</c>, which its detonation is turned to if given (null if not).</summary>
+	public Vector3? DetonationAxis { get; init; }
+
+	/// <summary>Milliseconds it stays after it detonates (<c>remove_time</c>, default 1500).</summary>
+	public int RemoveTime { get; init; } = 1500;
+
 	/// <summary>Whether it's a bullet: it isn't seen, so where it goes is all there is to it.</summary>
 	public bool IsBullet => Model is null && Splash is null;
 
@@ -132,6 +148,16 @@ public sealed record WeaponDescription
 
 	/// <summary>Whether its melee hits sound like what they hit (<c>impact_damage_effect</c>); if not, they sound like misses.</summary>
 	public bool ImpactDamageEffect { get; init; }
+
+	/// <summary>
+	/// The smoke let go at the barrel after a shot (<c>smoke_muzzle</c>; GetWeaponDef, gamex86.dll 0x100a3dee), and with
+	/// <c>continuousSmoke</c> all the time, started again each time it's done (PresentWeapon 0x100a66ae).
+	/// </summary>
+	public string SmokeMuzzle { get; init; }
+	public bool ContinuousSmoke { get; init; }
+
+	/// <summary>The smoke where a melee attack strikes (<c>smoke_strike</c>, the chainsaw's).</summary>
+	public string SmokeStrike { get; init; }
 
 	/// <summary>How far shots can be off, in degrees.</summary>
 	public float Spread { get; init; }
@@ -236,6 +262,7 @@ public static class WeaponDecls
 			AttackerDamageScale = Number( Value( "attackerDamageScale" ), 0.5f ),
 			AttackerPushScale = Number( Value( "attackerPushScale" ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),
+			Wounds = WithPrefix( decls, entity, "smoke_wound_" ),
 		};
 	}
 
@@ -274,6 +301,9 @@ public static class WeaponDecls
 			DecalMaterial = NonEmpty( Value( "mtr_detonate" ) ),
 			DecalSize = Number( Value( "decal_size" ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),
+			Effects = WithPrefix( decls, entity, "smoke_" ).Concat( WithPrefix( decls, entity, "model_" ) ).ToDictionary( x => x.Key.ToLowerInvariant(), x => x.Value.Trim() ),
+			DetonationAxis = NonEmpty( Value( "detonation_axis" ) ) is { } axis ? Vector( axis ) : null,
+			RemoveTime = (int)Number( Value( "remove_time" ), 1500 ),
 		};
 	}
 
@@ -328,6 +358,9 @@ public static class WeaponDecls
 			Melee = ReadDamage( decls, Value( "def_melee" ) ),
 			MeleeDistance = Number( Value( "melee_distance" ) ),
 			ImpactDamageEffect = Number( Value( "impact_damage_effect" ) ) != 0,
+			SmokeMuzzle = NonEmpty( Value( "smoke_muzzle" ) ),
+			ContinuousSmoke = Number( Value( "continuousSmoke" ) ) != 0,
+			SmokeStrike = NonEmpty( Value( "smoke_strike" ) ),
 			Spread = Number( Value( "spread" ) ),
 			FlashColor = ToColor( Value( "flashColor" ) ),
 			FlashRadius = Number( Value( "flashRadius" ) ),

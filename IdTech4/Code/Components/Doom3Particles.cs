@@ -1,0 +1,374 @@
+using IdTech4.Formats;
+
+namespace IdTech4;
+
+/// <summary>
+/// A Doom 3 particle system drawn where this object is, as a <c>.prt</c> model is in the game (idRenderModelPrt,
+/// Doom3.exe 0x4a7ae0): every frame each stage's particles are worked out from the view's time and the entity's shader
+/// parms alone (<see cref="ParticleSim.ForEachInModel"/>). Map emitters (<c>func_emitter</c>, <c>func_static</c>,
+/// <c>func_explosion</c>... with a <c>.prt</c> model) and anything else can use it.
+/// </summary>
+/// <remarks>
+/// The parms are the game's: <see cref="TimeOffset"/> is parm 4 (seconds added to the time), <see cref="Diversity"/>
+/// parm 5 (what the random sequences start from) and <see cref="StopTime"/> parm 8 (when not 0, particles that would be
+/// let go at or after it, in seconds of game time, aren't drawn; those already let go live their life out). A map's
+/// entities spawn with parms 4 to 11 from their <c>shaderParmN</c> keys, 0 if not given (gamex86.dll 0x10020a30).
+/// </remarks>
+[Title( "Doom 3 Particles" ), Category( "Doom 3" ), Icon( "grain" )]
+public sealed class Doom3Particles : Component, IDoom3Activatable
+{
+	[Property] public string Mount { get; set; } = "doom3";
+
+	/// <summary>The particle decl, such as <c>mc1_topvent</c> (with or without <c>.prt</c>).</summary>
+	[Property] public string Particle { get; set; }
+
+	/// <summary>Parm 4, in seconds.</summary>
+	[Property] public float TimeOffset { get; set; }
+
+	/// <summary>Parm 5.</summary>
+	[Property] public float Diversity { get; set; }
+
+	/// <summary>Parm 8, in seconds of game time; 0 for none.</summary>
+	[Property] public float StopTime { get; set; }
+
+	/// <summary>Parms 0 to 3, which stages with <c>entityColor</c> take as their colour.</summary>
+	[Property] public Color EntityColor { get; set; } = Color.White;
+
+	/// <summary>The clock it's drawn by, in milliseconds (the game's renderView time); null for the scene's.</summary>
+	internal Func<int> Clock { get; set; }
+
+	IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
+
+	ParticleDecl decl;
+	string builtFor;
+	readonly List<Doom3ParticleDraw> draws = [];
+	BBox localBounds;
+
+	public ParticleDecl Decl => decl;
+
+	protected override void OnEnabled() => Doom3ParticleSystem.Get( Scene )?.Add( this );
+
+	protected override void OnDisabled()
+	{
+		Doom3ParticleSystem.Get( Scene )?.Remove( this );
+		foreach ( var draw in draws )
+			draw.Clear();
+	}
+
+	protected override void OnDestroy() => DisposeDraws();
+
+	void DisposeDraws()
+	{
+		foreach ( var draw in draws )
+			draw.Dispose();
+		draws.Clear();
+	}
+
+	bool Build()
+	{
+		if ( builtFor == Particle && decl is not null )
+			return true;
+		DisposeDraws();
+		builtFor = Particle;
+		var game = Game;
+		decl = game?.Decls.FindParticle( Particle );
+		if ( decl is null )
+			return false;
+		localBounds = default;
+		bool first = true;
+		foreach ( var stage in decl.Stages )
+		{
+			var b = Doom3ParticleDraw.BoundsOf( stage );
+			localBounds = first ? b : localBounds.AddBBox( b );
+			first = false;
+		}
+		return true;
+	}
+
+	/// <summary>Its stages' draws, made the first time it's in view (most of a map's emitters never are at once).</summary>
+	void MakeDraws()
+	{
+		if ( draws.Count > 0 || decl is null || Game is not { } game )
+			return;
+		foreach ( var stage in decl.Stages )
+			draws.Add( new Doom3ParticleDraw( game, GameObject, stage ) );
+	}
+
+	/// <summary>Tests only: draw at this time (milliseconds) rather than the clock's, so that two ways of drawing can be compared on the same particles.</summary>
+	public int? FixedTimeMs { get; set; }
+
+	internal int Now => FixedTimeMs ?? Clock?.Invoke() ?? (Entity is not null ? GameTime : (int)(Time.NowDouble * 1000));
+
+	/// <summary>The map entity it's the model of, if it is one.</summary>
+	Doom3Entity Entity => Components.Get<Doom3Entity>();
+
+	float[] spawnParms;
+
+	/// <summary>The game time a map's entities are drawn at (the view's time, gameLocal.time), the host's on every machine.</summary>
+	int GameTime => Doom3ScriptSystem.Get( Scene )?.GameTime ?? 0;
+
+	/// <summary>
+	/// idFuncEmitter::Event_Activate (gamex86.dll 0x100531c0), on the host: one that's on, unless it has
+	/// <c>cycleTrigger</c>, is turned off by setting parm 8 to the game time in seconds, so that particles already let go
+	/// live their life out and no new ones are; otherwise parm 8 is cleared and parm 4 set to minus the game time, which
+	/// starts its cycles over from now. The game keeps an "off" flag beside parm 8; it's set exactly when parm 8 is, so
+	/// parm 8 not being 0 is taken as off here (start_off sets it to 0.001, see <see cref="Doom3ShaderParms.SpawnParms"/>).
+	/// Clients are sent the parms (Doom3EntitySync).
+	/// </summary>
+	void IDoom3Activatable.Activate( GameObject activator )
+	{
+		if ( Entity is not { SpawnClass: "idFuncEmitter" or "idFuncSplat" } entity || Doom3ShaderParms.For( entity ) is not { } parms )
+			return;
+		int time = Doom3ScriptSystem.Get( Scene )?.EventTime ?? 0;
+		bool off = parms.Parm( 8 ) != 0;
+		bool cycleTrigger = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "cycleTrigger" ), false ) != 0;
+		if ( !off && !cycleTrigger )
+			parms.SetParm( 8, time * 0.001f );
+		else
+		{
+			parms.SetParm( 8, 0 );
+			parms.SetParm( 4, -time * 0.001f );
+		}
+	}
+
+	/// <summary>Where it can draw, in the world.</summary>
+	internal BBox WorldBounds
+	{
+		get
+		{
+			var tx = WorldTransform;
+			var result = BBox.FromPositionAndSize( tx.PointToWorld( localBounds.Center ), 0 );
+			foreach ( var corner in localBounds.Corners )
+				result = result.AddPoint( tx.PointToWorld( corner ) );
+			return result;
+		}
+	}
+
+	readonly List<ParticleGen> scratch = [];
+
+	/// <summary>The scene time at which its object is destroyed (a detonation's effect), or below 0 for never.</summary>
+	public double DestroyAt { get; set; } = -1;
+
+	/// <summary>Work out and hand over this frame's particles (<paramref name="visible"/> false: none drawn).</summary>
+	internal void Frame( bool visible )
+	{
+		if ( DestroyAt >= 0 && Time.NowDouble >= DestroyAt )
+		{
+			GameObject.Destroy();
+			return;
+		}
+		if ( !Build() )
+			return;
+		if ( !visible )
+		{
+			foreach ( var draw in draws )
+				draw.Clear();
+			return;
+		}
+		int now = Now;
+		float timeOffset = TimeOffset, diversity = Diversity, stopTime = StopTime;
+		var color = EntityColor;
+		if ( Entity is { } entity )
+		{
+			// A map entity's parms, which scripts, targets and activation change on the host and clients are sent
+			if ( entity.IsHidden )
+			{
+				foreach ( var draw in draws )
+					draw.Clear();
+				return;
+			}
+			var parms = Components.Get<Doom3ShaderParms>() is { } shaderParms ? shaderParms.ParmsAt( GameTime ) : spawnParms ??= Doom3ShaderParms.SpawnParms( entity );
+			timeOffset = parms[4];
+			diversity = parms[5];
+			stopTime = parms[8];
+			color = new Color( parms[0], parms[1], parms[2], parms[3] );
+		}
+		MakeDraws();
+		var tx = WorldTransform.WithScale( 1 );
+		var context = Doom3ParticleSystem.Context( tx, color );
+		for ( int i = 0; i < draws.Count; i++ )
+		{
+			var draw = draws[i];
+			scratch.Clear();
+			ParticleSim.ForEachInModel( draw.Stage, now, timeOffset, diversity, stopTime, scratch.Add );
+			if ( scratch.Count == 0 )
+				draw.Clear();
+			else
+				draw.Set( scratch, tx, context, decl.DepthHack );
+		}
+	}
+
+	internal bool HasBounds => decl is not null;
+}
+
+/// <summary>
+/// Works out every Doom 3 particle system of a scene each frame, before the engine steps its particles and gathers its
+/// sprites (both at <c>FinishUpdate</c>, orders 0 and 1), and keeps the game's smoke systems (muzzle smoke, projectile
+/// trails, impacts: gamex86.dll idSmokeParticles) by particle decl. Systems out of the camera's view, or further than
+/// <see cref="MaxDistance"/>, draw nothing and aren't worked out.
+/// </summary>
+public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
+{
+	/// <summary>Further than this from the camera nothing is drawn (Doom 3's own maps cull by area; this is the mount's).</summary>
+	public const float MaxDistance = 8192;
+
+	readonly List<Doom3Particles> systems = [];
+
+	sealed class SmokeEntry
+	{
+		public ParticleSmoke Smoke;
+		public List<Doom3ParticleDraw> Draws = [];
+		public GameObject Holder;
+	}
+
+	readonly Dictionary<(string Mount, string Decl), SmokeEntry> smokes = [];
+
+	public Doom3ParticleSystem( Scene scene ) : base( scene )
+	{
+		Listen( Stage.FinishUpdate, -5, Update, "Doom3Particles" );
+	}
+
+	public static new Doom3ParticleSystem Get( Scene scene ) => scene?.GetSystem<Doom3ParticleSystem>();
+
+	internal void Add( Doom3Particles particles )
+	{
+		if ( !systems.Contains( particles ) )
+			systems.Add( particles );
+	}
+
+	internal void Remove( Doom3Particles particles ) => systems.Remove( particles );
+
+	/// <summary>The scene's time in milliseconds, which smoke is let go and drawn by.</summary>
+	public static int SmokeNow => (int)(Time.NowDouble * 1000);
+
+	/// <summary>What stages are drawn against, for an entity at <paramref name="entity"/>.</summary>
+	internal static ParticleContext Context( Transform entity, Color color )
+	{
+		var inverse = entity.Rotation.Inverse;
+		return new ParticleContext
+		{
+			ViewForward = Vector3.Forward,
+			ViewLeft = Vector3.Left,
+			ViewUp = Vector3.Up,
+			WorldUp = inverse * Vector3.Up,
+			EntityColor = new Vector4( color.r, color.g, color.b, color.a ),
+		};
+	}
+
+	/// <summary>
+	/// The smoke system's EmitSmoke (gamex86.dll 0x10095720) for a decl: lets go its particles due by now for a system
+	/// started at <paramref name="startMs"/> (in <see cref="SmokeNow"/>'s milliseconds), from <paramref name="origin"/>
+	/// along <paramref name="axis"/>. Gives whether it has more to let go; false when it's done, or the decl isn't there.
+	/// </summary>
+	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, float diversity, Vector3 origin, Rotation axis )
+	{
+		if ( mount is null || string.IsNullOrEmpty( particle ) || Application.IsDedicatedServer )
+			return false;
+		var key = (mount.Ident, GameFiles.WithoutExtension( GameFiles.Normalize( particle ) ));
+		if ( !smokes.TryGetValue( key, out var entry ) )
+		{
+			var decl = mount.Decls.FindParticle( particle );
+			if ( decl is null )
+				return false;
+			var holder = new GameObject( true, $"doom3 smoke {decl.Name}" );
+			holder.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.Hidden;
+			holder.NetworkMode = NetworkMode.Never;
+			entry = new SmokeEntry { Smoke = new ParticleSmoke( decl ), Holder = holder };
+			foreach ( var stage in decl.Stages )
+				entry.Draws.Add( new Doom3ParticleDraw( mount, holder, stage ) );
+			smokes[key] = entry;
+		}
+		return entry.Smoke.Emit( startMs, diversity, origin, axis.Forward, axis.Left, axis.Up, SmokeNow );
+	}
+
+	/// <summary>The decl a name gives, if the smoke system has drawn it.</summary>
+	public int SmokeCount => smokes.Values.Sum( x => x.Smoke.Singles.Count );
+
+	readonly List<ParticleGen>[] perStage = Enumerable.Range( 0, 16 ).Select( _ => new List<ParticleGen>() ).ToArray();
+
+	/// <summary>Tests only (frame time with and without): nothing is worked out or drawn while set.</summary>
+	public static bool Disabled { get; set; }
+
+	/// <summary>How long this update took on the main thread, smoothed over about 100 frames, in milliseconds (tests).</summary>
+	public static double UpdateMs { get; private set; }
+
+	void Update()
+	{
+		long started = System.Diagnostics.Stopwatch.GetTimestamp();
+		UpdateParticles();
+		double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+		UpdateMs += (ms - UpdateMs) * 0.01;
+	}
+
+	void UpdateParticles()
+	{
+		if ( Application.IsDedicatedServer )
+			return;
+		if ( Disabled )
+		{
+			foreach ( var system in systems )
+				if ( system.IsValid() )
+					system.Frame( false );
+			foreach ( var entry in smokes.Values )
+				foreach ( var draw in entry.Draws )
+					draw.Clear();
+			return;
+		}
+		var camera = Scene.Camera;
+		Frustum? frustum = camera.IsValid() ? camera.GetFrustum() : null;
+		var eye = camera.IsValid() ? camera.WorldPosition : Vector3.Zero;
+
+		for ( int i = systems.Count - 1; i >= 0; i-- )
+		{
+			var system = systems[i];
+			if ( !system.IsValid() )
+			{
+				systems.RemoveAt( i );
+				continue;
+			}
+			// Its decl and box are read on its first frame, which draws nothing yet
+			bool visible = system.HasBounds;
+			if ( visible && frustum is { } f )
+			{
+				var bounds = system.WorldBounds;
+				visible = f.IsInside( bounds, true ) && bounds.ClosestPoint( eye ).Distance( eye ) < MaxDistance;
+			}
+			system.Frame( visible );
+		}
+
+		int now = SmokeNow;
+		var identity = Transform.Zero;
+		var context = Context( identity, Color.White );
+		foreach ( var entry in smokes.Values )
+		{
+			int stages = Math.Min( entry.Draws.Count, perStage.Length );
+			for ( int s = 0; s < stages; s++ )
+				perStage[s].Clear();
+			entry.Smoke.ForEach( now, ( stage, g ) =>
+			{
+				int index = entry.Smoke.Decl.Stages.IndexOf( stage );
+				if ( index < stages )
+					perStage[index].Add( g );
+			} );
+			for ( int s = 0; s < stages; s++ )
+			{
+				if ( perStage[s].Count == 0 )
+					entry.Draws[s].Clear();
+				else
+					entry.Draws[s].Set( perStage[s], identity, context );
+			}
+		}
+	}
+
+	public override void Dispose()
+	{
+		foreach ( var entry in smokes.Values )
+		{
+			foreach ( var draw in entry.Draws )
+				draw.Dispose();
+			entry.Holder?.Destroy();
+		}
+		smokes.Clear();
+		base.Dispose();
+	}
+}

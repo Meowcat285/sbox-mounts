@@ -148,6 +148,8 @@ public sealed partial class Doom3Weapon
 			return;
 		worldParms.Set( 5, diversity );
 		worldParms.Set( 4, -Time.Now );
+		// The end of launchProjectiles (0x100a74c1): the muzzle smoke starts (see UpdateSmoke)
+		smokeStartMs = Doom3ParticleSystem.SmokeNow;
 	}
 
 	/// <summary>

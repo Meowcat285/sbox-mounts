@@ -785,6 +785,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			loose.Enabled = !IsHeld;
 		UpdateLights();
 		UpdateModelParms();
+		UpdateSmoke();
 	}
 
 	protected override bool OnDrop()

@@ -527,6 +527,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			key = model.ToLowerInvariant();
 			if ( proc?.Models.ContainsKey( key ) == true || collision?.Models.ContainsKey( key ) == true )
 				go = AddBrushEntity( entity, key, spawnClass );
+			else if ( model.EndsWith( ".prt", StringComparison.OrdinalIgnoreCase ) )
+			{
+				// A particle system is the entity's model (idRenderModelPrt): func_emitter, func_splat, func_explosion,
+				// func_static. Drawn by every machine from its shader parms (Doom3Particles).
+				key = null;
+				go = Place( entity, false );
+				var particles = go.AddComponent<Doom3Particles>();
+				particles.Mount = mount.Ident;
+				particles.Particle = model;
+			}
 			else
 			{
 				key = null;

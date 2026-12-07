@@ -11,7 +11,8 @@ namespace IdTech4;
 /// damage, its light and the light of its explosion, and its sounds. As in the game (gamex86.dll), it passes through
 /// whoever launched it, whose speed it starts with, and bullets are projectiles like any other. One that can't be
 /// seen or heard in flight, such as a bullet, is flown on the host alone. How hard a direct hit pushes isn't taken from
-/// the game. Its particles, debris and decals aren't made.
+/// the game. Its trail, detonation particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>,
+/// <see cref="DetonationEffect"/>); its debris and decals aren't.
 /// </remarks>
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
 public sealed class Doom3Projectile : Component
@@ -79,10 +80,87 @@ public sealed class Doom3Projectile : Component
 		return projectile;
 	}
 
+	/// <summary>When its trail (<c>smoke_fly</c>) started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 once it's done.</summary>
+	int trailStartMs;
+
+	/// <summary>
+	/// Its trail, as idProjectile::Think lets it go (gamex86.dll 0x1008a5ab): <c>smoke_fly</c> is started at launch
+	/// (Launch 0x1008a46d..0x1008a4ac), and each frame, unless the projectile is hidden, what's due is let go from where it
+	/// is along axes made from the way it flies backward (minus its velocity, ToMat3, 0x1008a5d6..0x1008a6cb); once the
+	/// system is done it starts again (0x1008a700), so the trail lasts as long as the flight. Explode clears it
+	/// (0x1008ac7c). What was let go lives its life out wherever it was let go. Each machine lets its own go.
+	/// </summary>
+	void UpdateTrail()
+	{
+		if ( trailStartMs == 0 || exploded || Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { } smoke || Doom3ParticleSystem.Get( Scene ) is not { } system )
+			return;
+		var back = Velocity.Length > 0.01f ? -Velocity.Normal : WorldRotation.Backward;
+		// A new random diversity each frame (random 0..1, 0x1008a69a)
+		if ( !system.EmitSmoke( Game, smoke, trailStartMs, System.Random.Shared.Float( 0, 1 ), WorldPosition, Rotation.LookAt( back ) ) )
+			trailStartMs = Doom3ParticleSystem.SmokeNow;
+	}
+
+	/// <summary>
+	/// What's drawn where a projectile detonates (idProjectile::Explode, gamex86.dll 0x1008fb9e): <c>model_detonate</c>, else
+	/// by the type of what it hit (the material's surface type, 0x1008fbc0): none, metal or stone <c>model_smokespark</c>,
+	/// ricochet <c>model_ricochet</c>, anything else <c>model_smoke</c>. The projectile takes it as its model with colour
+	/// 1, parm 4 minus the time and parm 5 a random -1..1 (0x1008fc66..0x1008fce0), and is removed after
+	/// <c>remove_time</c> but not before 3 seconds (0x1008fcef).
+	/// </summary>
+	/// <remarks>
+	/// The mount's surfaces fold ricochet into metal (SurfaceTypes.FromDeclared), so a ricochet surface gets the smoke and
+	/// spark: a known difference.
+	/// </remarks>
+	internal static string DetonationEffect( ProjectileDescription description, string surfaceType )
+	{
+		if ( description.Effects.GetValueOrDefault( "model_detonate" ) is { Length: > 0 } detonate )
+			return detonate;
+		string key = surfaceType switch
+		{
+			null or "metal" or "stone" => "model_smokespark",
+			"ricochet" => "model_ricochet",
+			_ => "model_smoke",
+		};
+		return description.Effects.GetValueOrDefault( key );
+	}
+
+	/// <summary>A detonation's particles where it happened, for <paramref name="seconds"/>, on this machine.</summary>
+	internal static void ShowDetonation( Scene scene, string mount, string particle, Vector3 position, Rotation axis, float diversity, float seconds )
+	{
+		if ( Application.IsDedicatedServer || string.IsNullOrEmpty( particle ) || scene is null )
+			return;
+		var go = new GameObject( true, $"detonation {particle}" );
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.NetworkMode = NetworkMode.Never;
+		go.WorldTransform = new Transform( position, axis );
+		var particles = go.AddComponent<Doom3Particles>();
+		particles.Mount = mount;
+		particles.Particle = particle;
+		// The scene's clock is the one it's drawn by (no map entity): parm 4 is minus now
+		particles.TimeOffset = -(float)Time.NowDouble;
+		particles.Diversity = diversity;
+		particles.DestroyAt = Time.NowDouble + seconds;
+	}
+
+	/// <summary>The detonation of a projectile that only the host has (a bullet), for everyone.</summary>
+	[Rpc.Broadcast]
+	static void BroadcastDetonation( string mount, string particle, Vector3 position, Rotation axis, float diversity, float seconds )
+	{
+		ShowDetonation( Sandbox.Game.ActiveScene, mount, particle, position, axis, diversity, seconds );
+	}
+
+	/// <summary>
+	/// How it's turned where it detonates (0x1008faa8): <c>detonation_axis</c> made into axes if given (the game's
+	/// idVec3::ToMat3, taken here as a rotation looking along it: an assumption for the other two axes), else as it flew.
+	/// </summary>
+	static Rotation DetonationAxis( ProjectileDescription description, Rotation flying ) =>
+		description.DetonationAxis is { } axis && axis.Length > 0 ? Rotation.LookAt( axis.Normal ) : flying;
+
 	protected override void OnStart()
 	{
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
+		trailStartMs = Doom3ParticleSystem.SmokeNow;
 		if ( Game.FindSound( description.Sounds.GetValueOrDefault( "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
 		if ( description.LightRadius > 0 )
@@ -184,25 +262,45 @@ public sealed class Doom3Projectile : Component
 		var sound = description.Sounds.GetValueOrDefault( "snd_explode" )
 			?? (type == "flesh" ? description.Damage?.Sounds.GetValueOrDefault( "snd_flesh" ) : null)
 			?? ImpactSound( description, type );
+		var effect = DetonationEffect( description, type );
+		var axis = DetonationAxis( description, WorldRotation );
+		float diversity = System.Random.Shared.Float( -1, 1 );
+		float seconds = Math.Max( description.RemoveTime, 3000 ) / 1000f;
+		// What it wounds bleeds its damage's smoke (smoke_wound_flesh, idEntity::AddDamageEffect, 0x10023523)
+		if ( type == "flesh" && hit is { } wound && description.Damage?.Wounds.GetValueOrDefault( "smoke_wound_flesh" ) is { } smoke )
+			BroadcastWound( Mount, smoke, wound.HitPosition, Rotation.LookAt( wound.Normal ) );
 		if ( !GameObject.Network.Active )
 		{
-			// Only the host has it: everyone hears it through the weapon's mount.
+			// Only the host has it: everyone hears and sees it through the weapon's mount.
 			BroadcastImpactSound( Mount, sound, position );
+			if ( effect is not null )
+				BroadcastDetonation( Mount, effect, position, axis, diversity, seconds );
 			GameObject.Destroy();
 			return;
 		}
-		BroadcastExplode( position, sound );
+		BroadcastExplode( position, sound, effect, axis, diversity, seconds );
 
 		// Long enough for everyone to see its light fade.
 		GameObject.Enabled = true;
 		Invoke( MathF.Max( description.ExplodeLightFadeTime, 0.1f ) + 0.1f, GameObject.Destroy );
 	}
 
+	/// <summary>The smoke of a wound, let go once where it was made (the smoke system started now), for everyone.</summary>
 	[Rpc.Broadcast]
-	void BroadcastExplode( Vector3 position, string sound )
+	static void BroadcastWound( string mount, string particle, Vector3 position, Rotation axis )
+	{
+		if ( Application.IsDedicatedServer || Sandbox.Mounting.Directory.Get( mount ) is not IdTech4Mount game )
+			return;
+		var system = Doom3ParticleSystem.Get( Sandbox.Game.ActiveScene );
+		system?.EmitSmoke( game, particle, Doom3ParticleSystem.SmokeNow, System.Random.Shared.Float( 0, 1 ), position, axis );
+	}
+
+	[Rpc.Broadcast]
+	void BroadcastExplode( Vector3 position, string sound, string effect, Rotation axis, float diversity, float seconds )
 	{
 		exploded = true;
 		WorldPosition = position;
+		ShowDetonation( Scene, Mount, effect, position, axis, diversity, seconds );
 		if ( fly.IsValid() )
 			fly.Stop();
 		if ( GetComponent<ModelRenderer>() is { } renderer )
@@ -231,6 +329,7 @@ public sealed class Doom3Projectile : Component
 
 	protected override void OnUpdate()
 	{
+		UpdateTrail();
 		if ( fadeStart < 0 || !light.IsValid() || Description is not { } description )
 			return;
 		float t = description.ExplodeLightFadeTime > 0 ? (Time.Now - fadeStart) / description.ExplodeLightFadeTime : 1;

@@ -65,6 +65,9 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 		(result[0], result[1], result[2]) = (color.x, color.y, color.z);
 		for ( int i = 3; i < Count; i++ )
 			result[i] = Doom3EntityEvents.Value( entity, $"shaderParm{i}" ) is { } value ? Doom3EntityEvents.LeadingNumber( value, false ) : i == 3 ? 1 : 0;
+		// idFuncEmitter::Spawn (0x10053160): start_off sets parm 8, the particles' stop time, to 0.001 s (none are let go).
+		if ( entity.SpawnClass == "idFuncEmitter" && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "start_off" ), false ) != 0 )
+			result[8] = 0.001f;
 		return result;
 	}
 

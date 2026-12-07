@@ -336,8 +336,19 @@ public sealed class Decls
 	readonly Dictionary<string, ArticulatedFigure> figures = [];
 	readonly Dictionary<string, EntityDecl> maps = [];
 	readonly Dictionary<string, SoundShaderDecl> sounds = [];
+	readonly Dictionary<string, ParticleDecl> particles = [];
 	readonly List<string> errors = [];
-	readonly Dictionary<string, string> materialSources = [], modelSources = [], entitySources = [], soundSources = [];
+	readonly Dictionary<string, string> materialSources = [], modelSources = [], entitySources = [], soundSources = [], particleSources = [];
+
+	/// <summary>Particle systems by name, in lower case (without <c>.prt</c>).</summary>
+	public IReadOnlyDictionary<string, ParticleDecl> Particles => particles;
+
+	/// <summary>The file each particle decl that's kept is in, by its name.</summary>
+	public IReadOnlyDictionary<string, string> ParticleSources => particleSources;
+
+	/// <summary>A particle system by a name as entities give it (with or without <c>.prt</c>), or null.</summary>
+	public ParticleDecl FindParticle( string name ) =>
+		string.IsNullOrEmpty( name ) ? null : particles.GetValueOrDefault( GameFiles.WithoutExtension( GameFiles.Normalize( name ) ) );
 
 	/// <summary>The file each material's definition that's kept (the first) is in, by the material's name.</summary>
 	public IReadOnlyDictionary<string, string> MaterialSources => materialSources;
@@ -390,6 +401,30 @@ public sealed class Decls
 					materialSources[material.Name] = path;
 				}
 				else if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
+				else Skip( lexer );
+			} );
+		// Particle files declare materials and tables of their own (particles/weapons.prt's muzzleSmokePuff), besides the
+		// particle systems. The game reads every decl file for every type; the .mtr ones are kept first here.
+		foreach ( var path in files.In( "particles", ".prt" ) )
+			ReadFile( path, "particle", ( type, name, lexer ) =>
+			{
+				if ( type == "table" && !tables.ContainsKey( name ) ) tables[name] = Table.Parse( name, lexer );
+				else Skip( lexer );
+			} );
+		foreach ( var path in files.In( "particles", ".prt" ) )
+			ReadFile( path, "particle", ( type, name, lexer ) =>
+			{
+				if ( type == "material" && !Has( materials, name ) )
+				{
+					var material = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
+					AddMaterial( material );
+					materialSources[material.Name] = path;
+				}
+				else if ( type == "particle" && !Has( particles, name ) )
+				{
+					particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
+					particleSources[name] = path;
+				}
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "skins", ".skin" ) )

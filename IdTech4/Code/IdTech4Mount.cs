@@ -633,6 +633,53 @@ public abstract class IdTech4Mount : BaseGameMount
 		}
 	}
 
+	readonly Dictionary<(ImageProgram, bool, int), WeakReference<Texture>> particleTextures = [];
+
+	/// <summary>
+	/// The image of a particle stage that the engine's sprites draw, mirrored left to right: the game's quads run the
+	/// image's s from the view's right to its left (Doom3.exe 0x43d4e4: the first corner, s 0, is origin - left + up), the
+	/// sprites' from left to right (SpriteBatchSceneObject's quad, with the billboard's up pointing down the screen). An added
+	/// stage (<c>gl_one, gl_one</c>) ignores the image's alpha in the game, while the sprites' additive blend multiplies by
+	/// it, so its copy has alpha 1 throughout. Its colour is stored so that the sprites' sampling (which turns it linear as
+	/// sRGB, a power of 2.2) gives the game's values raised to <paramref name="exponent"/> (2.2: as stored).
+	/// </summary>
+	internal Texture FindParticleTexture( ImageProgram image, bool opaqueAlpha, float exponent = 2.2f )
+	{
+		int exponentKey = (int)MathF.Round( exponent * 100 );
+		if ( particleTextures.TryGetValue( (image, opaqueAlpha, exponentKey), out var weak ) && weak.TryGetTarget( out var found ) && found.IsValid() )
+			return found;
+		try
+		{
+			if ( image.Run( x => TextureBuilder.Read( Files, x ) ) is not { } result )
+				return null;
+			var source = result.Pixels;
+			var pixels = new byte[source.Length];
+			var encode = new byte[256];
+			for ( int i = 0; i < 256; i++ )
+				encode[i] = exponentKey == 220 ? (byte)i : (byte)Math.Clamp( (int)MathF.Round( MathF.Pow( i / 255f, exponent / 2.2f ) * 255 ), 0, 255 );
+			int w = result.Width;
+			for ( int y = 0; y < result.Height; y++ )
+			{
+				for ( int x = 0; x < w; x++ )
+				{
+					int from = (y * w + x) * 4, to = (y * w + (w - 1 - x)) * 4;
+					pixels[to] = encode[source[from]];
+					pixels[to + 1] = encode[source[from + 1]];
+					pixels[to + 2] = encode[source[from + 2]];
+					pixels[to + 3] = opaqueAlpha ? (byte)255 : source[from + 3];
+				}
+			}
+			var texture = TextureBuilder.Create( $"{Ident}/{image}@prt{(opaqueAlpha ? "add" : "blend")}{exponentKey}", result with { Pixels = pixels } );
+			particleTextures[(image, opaqueAlpha, exponentKey)] = new WeakReference<Texture>( texture );
+			return texture;
+		}
+		catch ( InvalidDataException ex )
+		{
+			Log.Warning( $"Can't load {image}: {ex.Message}" );
+			return null;
+		}
+	}
+
 	/// <summary>The texture of a cube, or null if the game doesn't have it.</summary>
 	/// <param name="path">What the paths of its faces start with.</param>
 	/// <param name="isCamera">Whether they're named by where a camera points.</param>
