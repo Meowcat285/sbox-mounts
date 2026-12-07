@@ -30,6 +30,31 @@ public static class Deform
 		return sprites;
 	}
 
+	/// <summary>
+	/// The triangles of a sprite surface: the game draws its own, not the model's. Every four vertices are two triangles,
+	/// (0, 1, 2) and (0, 2, 3), corners going around from the top left (<c>Doom3.exe</c> 0x4C27B8..0x4C27F1, writing the new
+	/// indices after the four corners of each quad). The model's own triangles split a quad along whichever diagonal it was
+	/// authored with (the plasma bolt's are (0, 1, 2), (0, 3, 1)), which on the turned corners leaves a quarter of the sprite
+	/// out and draws another quarter twice. A surface that <see cref="Sprites"/> doesn't change keeps its own.
+	/// </summary>
+	public static int[] SpriteIndices( Surface3D surface )
+	{
+		int count = surface.Positions.Length;
+		if ( count % 4 != 0 || surface.Indices.Length != count / 4 * 6 )
+			return surface.Indices;
+		var indices = new int[count / 4 * 6];
+		for ( int quad = 0, i = 0; quad < count; quad += 4 )
+		{
+			indices[i++] = quad;
+			indices[i++] = quad + 1;
+			indices[i++] = quad + 2;
+			indices[i++] = quad;
+			indices[i++] = quad + 2;
+			indices[i++] = quad + 3;
+		}
+		return indices;
+	}
+
 	/// <summary>The edges of a quad's two triangles, as places in its six indices (<c>Doom3.exe</c> 0x7DA1CC).</summary>
 	static readonly (int A, int B)[] edges = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)];
 

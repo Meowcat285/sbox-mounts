@@ -11,8 +11,9 @@ namespace IdTech4;
 /// damage, its light and the light of its explosion, and its sounds. As in the game (gamex86.dll), it passes through
 /// whoever launched it, whose speed it starts with, and bullets are projectiles like any other. One that can't be
 /// seen or heard in flight, such as a bullet, is flown on the host alone. How hard a direct hit pushes isn't taken from
-/// the game. Its trail, detonation particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>,
-/// <see cref="DetonationEffect"/>); its debris and decals aren't.
+/// the game. Its models (with the BFG's second one and tracers, see <see cref="BuildVisuals"/>), trail, detonation
+/// particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>, <see cref="DetonationEffect"/>); its
+/// debris, decals, angular velocity and the BFG's beams aren't.
 /// </remarks>
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
 public sealed class Doom3Projectile : Component
@@ -46,6 +47,18 @@ public sealed class Doom3Projectile : Component
 	/// <summary>What its damage is multiplied by, such as by how long the BFG was charged.</summary>
 	public float DamagePower { get; set; } = 1;
 
+	/// <summary>Whether it's a tracer, drawn with <c>model_tracer</c> (see <see cref="Launch"/>).</summary>
+	[Sync( SyncFlags.FromHost )] public bool Tracer { get; set; }
+
+	/// <summary>Its model's parm 5 (<c>random_shader_spin</c>), 0 if it hasn't one.</summary>
+	[Sync( SyncFlags.FromHost )] public float ShaderSpin { get; set; }
+
+	/// <summary>What's drawn of it on this machine: its model and the BFG's second one, each on an object of its own.</summary>
+	ModelRenderer model, modelTwo;
+	/// <summary>The scene objects whose blended draws were sorted as translucent (see <see cref="SortVisuals"/>).</summary>
+	SceneObject modelSorted, modelTwoSorted;
+	Doom3ModelParms modelParms;
+
 	TimeUntil fuse;
 	bool exploded;
 	SoundHandle fly;
@@ -64,19 +77,20 @@ public sealed class Doom3Projectile : Component
 		if ( mount?.FindProjectile( definition ) is not { } description )
 			return null;
 
-		bool seen = description.Model is not null || description.LightRadius > 0 || description.Sounds.ContainsKey( "snd_fly" );
+		// idProjectile::Launch (gamex86.dll 0x1008a09a..0x1008a125): with "tracers" set and the game's random number
+		// (0..1, its shared generator) above 0.5, the projectile takes model_tracer as its model and is marked a tracer, which
+		// then plays snd_tracer instead of snd_fly (0x1008a439..0x1008a456). A bullet that's a tracer is seen in flight.
+		bool tracer = description.Tracers && description.TracerModel is not null && System.Random.Shared.Float( 0, 1 ) > 0.5f;
+		bool seen = description.Model is not null || tracer || description.LightRadius > 0 || description.Sounds.ContainsKey( "snd_fly" );
 		var go = new GameObject( true, definition ) { NetworkMode = seen ? NetworkMode.Object : NetworkMode.Never };
 		go.Flags |= GameObjectFlags.NotSaved;
 		go.WorldTransform = new Transform( origin, rotation );
-		if ( description.Model is not null && Model.Load( $"mount://{mount.Ident}/{description.Model}.vmdl" ) is { IsError: false } model )
-		{
-			var renderer = go.AddComponent<ModelRenderer>();
-			renderer.Model = model;
-			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
-		}
 		var projectile = go.AddComponent<Doom3Projectile>();
 		projectile.Mount = mount.Ident;
 		projectile.Definition = definition;
+		projectile.Tracer = tracer;
+		// random_shader_spin: parm 5 a random 0..0.5 (0x1008a4b6..0x1008a4e9)
+		projectile.ShaderSpin = description.RandomShaderSpin ? System.Random.Shared.Float( 0, 1 ) * 0.5f : 0;
 		projectile.Attacker = attacker;
 		projectile.Weapon = weapon;
 		projectile.Velocity = rotation * description.Velocity * launchPower + pushVelocity;
@@ -123,8 +137,7 @@ public sealed class Doom3Projectile : Component
 		// at its launch point for about 0.1 s, so the trail's next particle went 26 units from the eye. One that flies
 		// straight (no gravity or friction, and it detonates on what it hits rather than bouncing) is let go along the synced
 		// launch path instead, from when it arrived.
-		else if ( IsProxy && LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
-			&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) )
+		else if ( IsProxy && FliesStraight )
 			origin = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + tic);
 		firstTrail = false;
 		// A new random diversity each frame (random 0..1, 0x1008a69a)
@@ -196,7 +209,11 @@ public sealed class Doom3Projectile : Component
 		trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
 		firstTrail = true;
 		launchMs = trailStartMs;
-		if ( Game.FindSound( description.Sounds.GetValueOrDefault( "snd_fly" ) ) is { } sound )
+		// One that a late joiner first sees partway along its flight was launched that long before
+		if ( IsProxy && FliesStraight && Vector3.Dot( WorldPosition - LaunchOrigin, LaunchVelocity.Normal ) is var flown and > 0 )
+			launchMs -= (int)(flown / LaunchVelocity.Length * 1000);
+		BuildVisuals( description );
+		if ( Game.FindSound( description.Sounds.GetValueOrDefault( Tracer ? "snd_tracer" : "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
 		if ( description.LightRadius > 0 )
 		{
@@ -211,6 +228,132 @@ public sealed class Doom3Projectile : Component
 	{
 		if ( fly.IsValid() )
 			fly.Stop();
+		modelParms?.Release();
+		modelParms = null;
+	}
+
+	/// <summary>
+	/// Its models, made on every machine from what the host synced: <c>model</c> (or <c>model_tracer</c> for a tracer), and
+	/// the BFG's <c>model_two</c>. Each is on a child object of its own, so that it can be turned as the game turns it
+	/// without turning the projectile (whose rotation its trail and detonation go by).
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// The game's axis for a projectile has its Z along the way it flies: dhewm3's entity trace gives angles (90, 0, 0) for
+	/// a plasma bolt fired along +X, and (89.51, −1.66, 0) for a chaingun bullet whose direction is pitched −0.49° and yawed
+	/// −1.66°, that is the direction's angles with 90° more pitch. The models are made that way: the tracer's quad is 67 units
+	/// long along its Z, the rocket's and grenade's long axes are Z too. Here the projectile looks along its direction, so its
+	/// models are pitched a further 90°.
+	/// </para>
+	/// <para>
+	/// The model's parms are a new render entity's (0 to 3 are 1, the rest 0) with <see cref="ShaderSpin"/> as parm 5;
+	/// <c>model_two</c>'s are 0 to 3 at 1 and the rest 0 (idBFGProjectile::Launch 0x10090dd4..0x10090de7 on a zeroed
+	/// render entity).
+	/// </para>
+	/// </remarks>
+	void BuildVisuals( ProjectileDescription description )
+	{
+		model = AddVisual( Tracer ? description.TracerModel : description.Model, "model" );
+		modelTwo = description.SpawnClass == "idBFGProjectile" ? AddVisual( description.ModelTwo, "model_two" ) : null;
+		if ( model.IsValid() && ShaderSpin != 0 )
+		{
+			modelParms = new Doom3ModelParms();
+			modelParms.Bind( model );
+			modelParms.Set( 5, ShaderSpin );
+		}
+		UpdateVisuals();
+	}
+
+	ModelRenderer AddVisual( string path, string name )
+	{
+		if ( path is null || Model.Load( $"mount://{Mount}/{path}.vmdl" ) is not { IsError: false } loaded )
+			return null;
+		var go = new GameObject( GameObject, true, name ) { NetworkMode = NetworkMode.Never };
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.LocalRotation = Rotation.FromPitch( 90 );
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = loaded;
+		renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		return renderer;
+	}
+
+	/// <summary>
+	/// Each frame on every machine: the models' blended draws sorted as translucent, their parms, the BFG's spin, and where a
+	/// proxy draws them.
+	/// </summary>
+	void UpdateVisuals()
+	{
+		if ( exploded )
+			return;
+		SortVisuals();
+		modelParms?.Apply( Game );
+
+		// idBFGProjectile::Think (gamex86.dll 0x1008c2d0), while it flies: the ball's angles are (a, a, 0) with
+		// a = -(time & 4095) * 0.087890625 (0x1008c7e1..0x1008c812, SetAngles 0x10022d10), a turn every 4.096 s about pitch and
+		// yaw together, and model_two's axis is (b, b, 0) with b = -(time & 2047) * 0.17578125 (0x1008c817..0x1008c899), twice
+		// as fast; model_two is kept where the projectile is (0x1008c79c..0x1008c7de). Time is the game's in milliseconds,
+		// here this machine's scene clock. dhewm3's entity trace: -10.5469, -12.041, -13.5352 ... a tic apart.
+		var position = VisualPosition();
+		if ( model.IsValid() )
+		{
+			model.WorldPosition = position;
+			if ( modelTwo is not null )
+				model.WorldRotation = SpinRotation( 4095, -0.087890625f );
+		}
+		if ( modelTwo.IsValid() )
+		{
+			modelTwo.WorldPosition = position;
+			modelTwo.WorldRotation = SpinRotation( 2047, -0.17578125f );
+		}
+	}
+
+	static Rotation SpinRotation( int mask, float degrees )
+	{
+		float angle = ((int)(Time.NowDouble * 1000) & mask) * degrees;
+		return Rotation.From( new Angles( angle, angle, 0 ) );
+	}
+
+	/// <summary>
+	/// Where its models are drawn. A proxy's position trails the host's by the network's interpolation (round 3 measured
+	/// about 0.1 s at the launch point, which is 200 units for a chaingun bullet): one that flies straight is drawn along its
+	/// synced launch path from when it arrived here, as its trail is let go (see <see cref="UpdateTrail"/>), stopped short of
+	/// what's in the way until the host's detonation arrives.
+	/// </summary>
+	Vector3 VisualPosition()
+	{
+		if ( !IsProxy || !FliesStraight )
+			return WorldPosition;
+		var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
+		var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( "trigger", "playerclip", "ragdoll" ).IgnoreGameObjectHierarchy( GameObject );
+		if ( Attacker.IsValid() )
+			trace = trace.IgnoreGameObjectHierarchy( Attacker );
+		var tr = trace.Run();
+		return tr.Hit ? tr.EndPosition : along;
+	}
+
+	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
+	bool FliesStraight => LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
+		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor);
+
+	/// <summary>
+	/// Has the engine draw the models' blended surfaces, once per scene object (a renderer can make its scene object again).
+	/// The engine draws nothing of a new object whose run-time model only blends until its materials change (see
+	/// <see cref="Doom3TranslucentDraws"/>): every bolt, ball and tracer the game draws with sprites and tubes is such a model,
+	/// so none was seen. Only maps' worldspawn ran that fix, every half second, which a bolt rarely lives through, and
+	/// flatgrass has none. <see cref="Doom3TranslucentDraws.Reclassify"/> also has the draws sorted as translucent.
+	/// </summary>
+	void SortVisuals()
+	{
+		if ( model.IsValid() && model.SceneObject is { } a && a.IsValid() && a != modelSorted )
+		{
+			Doom3TranslucentDraws.Reclassify( model );
+			modelSorted = a;
+		}
+		if ( modelTwo.IsValid() && modelTwo.SceneObject is { } b && b.IsValid() && b != modelTwoSorted )
+		{
+			Doom3TranslucentDraws.Reclassify( modelTwo );
+			modelTwoSorted = b;
+		}
 	}
 
 	protected override void OnFixedUpdate()
@@ -340,8 +483,11 @@ public sealed class Doom3Projectile : Component
 		ShowDetonation( Scene, Mount, effect, position, axis, diversity, seconds );
 		if ( fly.IsValid() )
 			fly.Stop();
-		if ( GetComponent<ModelRenderer>() is { } renderer )
-			renderer.Enabled = false;
+		// Its models go (the game's Explode gives the projectile its detonation's particles instead, which are drawn apart here)
+		if ( model.IsValid() )
+			model.GameObject.Enabled = false;
+		if ( modelTwo.IsValid() )
+			modelTwo.GameObject.Enabled = false;
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
 		if ( Game.FindSound( sound ) is { } shader )
@@ -366,6 +512,7 @@ public sealed class Doom3Projectile : Component
 
 	protected override void OnUpdate()
 	{
+		UpdateVisuals();
 		UpdateTrail();
 		if ( fadeStart < 0 || !light.IsValid() || Description is not { } description )
 			return;
