@@ -7,16 +7,19 @@ static class Doom3ScriptDump
 {
 	const string Folder = "doom3_script_dump";
 
-	[ConCmd( "doom3_script_dump", Help = "Write the compiled Doom 3 script bytecode as text into the data folder: doom3_script_dump [mount] [function name filter]. Without a mount, every mounted idTech 4 game's" )]
+	[ConCmd( "doom3_script_dump", Help = "Write the compiled Doom 3 script bytecode as text into the data folder: doom3_script_dump [mount] [function name filter]. Without a mount, every installed idTech 4 game's; a single word that isn't a mount is taken as the filter" )]
 	static void Dump( string mount = null, string filter = null )
 	{
-		var mounts = Sandbox.Mounting.Directory.GetAll()
+		var installed = Sandbox.Mounting.Directory.GetAll()
 			.Select( x => Sandbox.Mounting.Directory.Get( x.Ident ) as IdTech4Mount )
-			.Where( x => x is not null && (string.IsNullOrEmpty( mount ) || x.Ident.Equals( mount, StringComparison.OrdinalIgnoreCase )) )
+			.Where( x => x?.Files is not null )
 			.ToList();
+		if ( filter is null && !string.IsNullOrEmpty( mount ) && !installed.Any( x => x.Ident.Equals( mount, StringComparison.OrdinalIgnoreCase ) ) )
+			(mount, filter) = (null, mount);
+		var mounts = installed.Where( x => string.IsNullOrEmpty( mount ) || x.Ident.Equals( mount, StringComparison.OrdinalIgnoreCase ) ).ToList();
 		if ( mounts.Count == 0 )
 		{
-			Log.Warning( string.IsNullOrEmpty( mount ) ? "doom3_script_dump: no idTech 4 game is mounted" : $"doom3_script_dump: no idTech 4 mount called '{mount}'" );
+			Log.Warning( string.IsNullOrEmpty( mount ) ? "doom3_script_dump: no idTech 4 game is installed and mounted" : $"doom3_script_dump: no installed idTech 4 mount called '{mount}' (there are: {string.Join( ", ", installed.Select( x => x.Ident ) )})" );
 			return;
 		}
 
