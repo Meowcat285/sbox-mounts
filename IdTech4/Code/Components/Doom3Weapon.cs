@@ -264,14 +264,50 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		var bone = holder.GetBoneObject( HoldBone ) ?? holder.GameObject;
 		var go = new GameObject( bone, true, DisplayName );
 		go.Flags |= GameObjectFlags.NotNetworked | GameObjectFlags.NotSaved;
+		// Its origin at the hand bone, as the game puts it at the player's attach joint (the def's joint_attach). How each
+		// weapon is turned in the hand comes, in the game, from the player's own weapon animations moving those joints: in the
+		// marine's bind pose (spplayer.md5mesh) the pistol's, shotgun's, machinegun's, plasma gun's, grenade's, chainsaw's
+		// and flashlight's joints are one and the same. The engine's bodies have one hand bone and their own poses, so each
+		// model is turned to point along it once its idle pose is known (AlignWorldModel), then by WorldModelAngles.
 		go.LocalTransform = new Transform( 0, WorldModelAngles.ToRotation() );
 		var renderer = go.AddComponent<SkinnedModelRenderer>();
 		renderer.Model = model;
 		renderer.UseAnimGraph = false;
+		// Posed by its idle animation, as the game plays it on the model in the hand. The mesh's own bind pose is where the
+		// gun was in the scene it was cut from (worldpistol's body joint 50 units above and 17 to the side of its origin,
+		// turned a quarter); the animation's base frame has it at the origin, which is the hand's attach joint (its
+		// ATTACHER joint renamed origin, -clearorigin).
+		if ( IdleSequence( weapon, model ) is { } idle )
+		{
+			renderer.Sequence.Name = idle;
+			renderer.Sequence.Looping = true;
+		}
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
 			UseGroup( renderer, MeshBuilder.GroupWithoutLast( null ) );
-		HideFlashes( renderer );
+		worldParms.Reset();
+		worldParms.Bind( renderer );
+		worldAligned = false;
+		sinceWorldModel = 0;
 		WorldModel = go;
+	}
+
+	/// <summary>
+	/// The world model's sequence for its <c>idle</c> animation. The model takes each animation file once, under the first name
+	/// its declaration gives it (SkinnedModelLoader), so worldmodel_plasmagun's idle is its "raise", which comes first with the
+	/// same file. Null if it has none.
+	/// </summary>
+	string IdleSequence( WeaponDescription weapon, Model model )
+	{
+		var names = model.AnimationNames;
+		if ( names.Contains( "idle" ) )
+			return "idle";
+		if ( Game.Decls.Models.GetValueOrDefault( weapon.WorldModel ?? "" ) is not { } decl )
+			return null;
+		var animations = Game.Decls.Resolve( decl ).Animations;
+		var idle = animations.FirstOrDefault( x => x.Name.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ).Paths;
+		if ( idle is not { Count: > 0 } )
+			return null;
+		return animations.Where( x => x.Paths.Count > 0 && x.Paths[0] == idle[0] ).Select( x => x.Name ).FirstOrDefault( names.Contains );
 	}
 
 	protected override void PlaceViewModel( CameraComponent camera, in CameraView view )
@@ -293,40 +329,16 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( !ViewModel.IsValid() || ViewModel.GetComponent<SkinnedModelRenderer>() is not { } renderer )
 			return;
-		// Skins are material groups, named without "skins/" (see ModelSkins). Each has a copy without what's drawn last,
-		// which here is its muzzle flashes: sprites that the game shows only for a moment after a shot (by parm4), which
-		// isn't done, so they're left out.
+		// Skins are material groups, named without "skins/" (see ModelSkins). Each has a copy without what's drawn last (the
+		// screens that read the GUI), used where the model has one. The muzzle flashes and glows stay: they're drawn by the
+		// model's shader parms (see Doom3Weapon.Parms.cs), as the game draws them.
 		var group = skin is null ? "default" : skin.StartsWith( "skins/" ) ? skin["skins/".Length..] : skin;
 		if ( !HasGroup( renderer.Model, group ) )
 			group = "default";
-		var withoutFlashes = MeshBuilder.GroupWithoutLast( group );
-		UseGroup( renderer, HasGroup( renderer.Model, withoutFlashes ) ? withoutFlashes : group );
-		HideFlashes( renderer );
-	}
-
-	/// <summary>
-	/// Leave out the muzzle flashes, by per-index overrides (never by choosing a material group, see <see cref="UseGroup"/>).
-	/// They're the surfaces whose every stage is shown only by a condition on the entity's shader parms: the pistol's
-	/// <c>pistol_mflash</c> is <c>if ( time + parm4 ) * 8 &lt; 1.0</c>, so the game draws it only in the moment after a shot
-	/// sets parm4. The mount doesn't set the view model's parms, so they're hidden always. They aren't drawn last (sort
-	/// <c>nearest</c>, not post process), so no <see cref="MeshBuilder.GroupWithoutLast"/> group leaves them out: view models
-	/// have none, and the flashes were drawn as screen-facing quads (deform sprite/tube) at the muzzle.
-	/// </summary>
-	void HideFlashes( ModelRenderer renderer )
-	{
-		if ( renderer?.Model is not { } model || Game is not { } game )
-			return;
-		var all = model.Materials;
-		var prefix = $"mount://{Mount}/";
-		for ( int i = 0; i < all.Length; i++ )
-		{
-			var name = (renderer.Materials.GetOverride( i ) ?? all[i])?.Name;
-			if ( name is null || !name.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) || !name.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase ) )
-				continue;
-			// As declared: the bound copy has parm4 folded to 0 already.
-			if ( game.Decls.FindDeclaredMaterial( name[prefix.Length..^".vmat".Length] ) is { Stages.Count: > 0 } decl && decl.Stages.All( x => x.Condition.HasParms ) )
-				renderer.Materials.SetOverride( i, game.Invisible );
-		}
+		var withoutLast = MeshBuilder.GroupWithoutLast( group );
+		viewParms.Release();
+		UseGroup( renderer, HasGroup( renderer.Model, withoutLast ) ? withoutLast : group );
+		viewParms.Bind( renderer );
 	}
 
 	internal static bool HasGroup( Model model, string group ) =>
@@ -551,6 +563,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			return;
 		TimeSinceShoot = 0;
 		ShowFlash();
+		ShotParms();
 		var eye = Holder is PlayerController player ? player.EyeTransform : new Transform( AimRay.Position, Rotation.LookAt( AimRay.Forward ) );
 		var origin = projectile.LaunchFromBarrel ? Barrel : eye.Position;
 		var velocity = Holder is PlayerController holder ? holder.Velocity : Vector3.Zero;
@@ -770,6 +783,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( GetComponent<ModelRenderer>( true ) is { } loose )
 			loose.Enabled = !IsHeld;
 		UpdateLights();
+		UpdateModelParms();
 	}
 
 	protected override bool OnDrop()

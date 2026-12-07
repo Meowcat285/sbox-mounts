@@ -31,14 +31,40 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 		done.RemoveWhere( x => !x.IsValid() );
 		foreach ( var renderer in Scene.GetAllComponents<ModelRenderer>() )
 		{
-			if ( renderer.SceneObject is not { } sceneObject || !sceneObject.IsValid() || renderer.MaterialOverride is not null || done.Contains( sceneObject ) )
+			if ( renderer.SceneObject is not { } sceneObject || !sceneObject.IsValid() || done.Contains( sceneObject ) )
 				continue;
-			if ( renderer.Model?.Materials.FirstOrDefault( IsTranslucent ) is not { } material )
-				continue;
-			sceneObject.SetMaterialOverride( material );
-			sceneObject.SetMaterialOverride( null );
-			done.Add( sceneObject );
+			if ( Reclassify( renderer ) )
+				done.Add( sceneObject );
 		}
+	}
+
+	/// <summary>
+	/// Has the engine sort a renderer's blended mount draws as translucent. Gives whether it was done (it has a scene object,
+	/// no whole-model override, and a blended mount material); a renderer whose scene object is made again needs it again.
+	/// </summary>
+	/// <remarks>
+	/// The engine of 2026-12-07 (26.12.07-8f92082) takes whether a draw blends from the model's material, by native's flags for
+	/// the draw (<c>SceneObject.GetDraws</c>, which for a model built at run time say opaque) or from the material's
+	/// <c>IsTranslucent</c> as the renderer reads it (<c>BackendMaterial.IsTranslucent</c>: the features <c>F_TRANSLUCENT</c> or
+	/// <c>F_ADDITIVE_BLEND</c>, or a <c>translucent</c> attribute of the compiled material or of its shader's compiled combos;
+	/// a material made in code has neither, so this shader's <c>F_BLEND</c> and the <c>translucent</c> attribute that
+	/// MaterialBuilder sets aren't seen). So every Doom 3 draw counted as opaque. Opaque draws of a view model (overlay) go into
+	/// the overlay depth prepass, which writes their depth and the overlay stencil before the world: the world's prepass and
+	/// colour pass then leave those pixels out, the sky (and terrain, which doesn't test that stencil) shows there, and the
+	/// blended surface adds its glow on top of that, not of the world. In the world, an opaque-counted blended surface writes
+	/// depth in the prepass and hides what's behind it. A whole-model override set and cleared gives every draw draw data of
+	/// its own, whose flags are then read from its material's <c>translucent</c> attribute, which MaterialBuilder sets: the
+	/// draws are then translucent, kept out of the prepasses and drawn back to front after the opaque ones.
+	/// </remarks>
+	internal static bool Reclassify( ModelRenderer renderer )
+	{
+		if ( !renderer.IsValid() || renderer.SceneObject is not { } sceneObject || !sceneObject.IsValid() || renderer.MaterialOverride is not null )
+			return false;
+		if ( renderer.Model?.Materials.FirstOrDefault( IsTranslucent ) is not { } material )
+			return false;
+		sceneObject.SetMaterialOverride( material );
+		sceneObject.SetMaterialOverride( null );
+		return true;
 	}
 
 	static bool IsTranslucent( Material material ) =>

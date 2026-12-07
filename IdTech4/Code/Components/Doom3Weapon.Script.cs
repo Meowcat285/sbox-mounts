@@ -169,11 +169,16 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		if ( needsConstruct )
 		{
 			needsConstruct = false;
+			// GetWeaponDef clears the weapon (its parms among it) before the script object is made.
+			ResetViewParms();
 			script.Construct( timeMs );
 			script.Tick( timeMs, input with { WantsSwitch = false }, true );
+			UpdateNozzle( timeMs );
 			return;
 		}
-		if ( script.Tick( timeMs, input ) )
+		bool holstered = script.Tick( timeMs, input );
+		UpdateNozzle( timeMs );
+		if ( holstered )
 			CompleteSwitch( switchTarget );
 	}
 
@@ -361,8 +366,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			BroadcastFlashlight( flashlightOn, value );
 	}
 
-	/// <summary>The view model's shader parms (the BFG's charge glow, the flashlight's skin): not drawn by the mount's materials yet.</summary>
-	void IWeaponWorld.SetShaderParm( int parm, float value ) { }
+	/// <summary>The view model's shader parms (the BFG's charge glow, the flashlight's skin), as the game sets only the view model's.</summary>
+	void IWeaponWorld.SetShaderParm( int parm, float value ) => SetViewParm( parm, value );
 
 	/// <summary>The weapon's GUI (the BFG's charge display): not made yet.</summary>
 	void IWeaponWorld.SetGuiParm( string key, string value ) { }
