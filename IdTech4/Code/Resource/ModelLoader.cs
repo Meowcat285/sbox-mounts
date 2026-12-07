@@ -118,9 +118,13 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 			builder.AddTraceMesh( surface.Positions, surface.Indices );
 	}
 
-	/// <summary>A surface's triangles, turned around for what's only seen from behind.</summary>
+	/// <summary>
+	/// A surface's triangles, turned around for what's only seen from behind. A sprite's are the game's own (see
+	/// <see cref="Deform.SpriteIndices"/>); sprites are drawn from both sides, so which way they wind doesn't matter.
+	/// </summary>
 	internal static int[] FacingIndices( Surface3D surface, MaterialDecl decl ) =>
-		decl?.IsBackSided == true && !decl.IsTwoSided ? surface.Indices.Chunk( 3 ).SelectMany( x => new[] { x[0], x[2], x[1] } ).ToArray() : surface.Indices;
+		decl?.Deform == DeformKind.Sprite ? Deform.SpriteIndices( surface )
+		: decl?.IsBackSided == true && !decl.IsTwoSided ? surface.Indices.Chunk( 3 ).SelectMany( x => new[] { x[0], x[2], x[1] } ).ToArray() : surface.Indices;
 
 	internal static Vertex[] BuildVertices( Surface3D surface, MaterialDecl decl )
 	{

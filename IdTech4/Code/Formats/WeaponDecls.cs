@@ -40,6 +40,28 @@ public sealed record ProjectileDescription
 	/// <summary>The path of its model, or null for bullets, which aren't seen.</summary>
 	public string Model { get; init; }
 
+	/// <summary>
+	/// A second model drawn where it is (<c>model_two</c>, the BFG ball's outer arcs): idBFGProjectile::Launch makes it a
+	/// render entity of its own (gamex86.dll 0x10090d4b..0x10090e9b). Null if it has none.
+	/// </summary>
+	public string ModelTwo { get; init; }
+
+	/// <summary>
+	/// Whether it may be a tracer (<c>tracers</c>), and the model it then has (<c>model_tracer</c>): idProjectile::Launch
+	/// gives it that model for one launch in two (gamex86.dll 0x1008a09a..0x1008a125, see <c>Doom3Projectile</c>).
+	/// </summary>
+	public bool Tracers { get; init; }
+	public string TracerModel { get; init; }
+
+	/// <summary>
+	/// <c>random_shader_spin</c>: its model's parm 5 is a random 0 to 0.5 from launch (gamex86.dll 0x1008a4b6..0x1008a4e9),
+	/// which the plasma bolt's material turns by (<c>rotate parm5 * time</c>).
+	/// </summary>
+	public bool RandomShaderSpin { get; init; }
+
+	/// <summary>Its <c>spawnclass</c>, such as <c>idProjectile</c> or <c>idBFGProjectile</c>.</summary>
+	public string SpawnClass { get; init; }
+
 	/// <summary>In its own axes: forward, left, up.</summary>
 	public Vector3 Velocity { get; init; }
 	public Vector3 AngularVelocity { get; init; }
@@ -273,12 +295,18 @@ public static class WeaponDecls
 		string Value( string k ) => decls.ValueOf( entity, k );
 		var mins = Vector( Value( "mins" ) );
 		var maxs = Vector( Value( "maxs" ) );
-		var model = NonEmpty( Value( "model" ) );
+		// Particle systems aren't models that can be loaded.
+		static string Loadable( string model ) =>
+			model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null;
 		return new ProjectileDescription
 		{
 			Name = entity.Name,
-			// Particle systems aren't models that can be loaded.
-			Model = model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null,
+			Model = Loadable( NonEmpty( Value( "model" ) ) ),
+			ModelTwo = Loadable( NonEmpty( Value( "model_two" ) ) ),
+			Tracers = Number( Value( "tracers" ) ) != 0,
+			TracerModel = Loadable( NonEmpty( Value( "model_tracer" ) ) ),
+			RandomShaderSpin = Number( Value( "random_shader_spin" ) ) != 0,
+			SpawnClass = NonEmpty( Value( "spawnclass" ) ),
 			Velocity = Vector( Value( "velocity" ) ),
 			AngularVelocity = Vector( Value( "angular_velocity" ) ),
 			Gravity = Number( Value( "gravity" ) ),
