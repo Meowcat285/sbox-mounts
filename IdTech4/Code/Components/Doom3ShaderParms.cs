@@ -396,7 +396,7 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	/// The material that a material the mount built was declared as, still reading its parms: its name is the
 	/// declaration's, with the parms it was baked with after an '@'.
 	/// </summary>
-	static MaterialDecl DeclOf( IdTech4Mount mount, Material material )
+	internal static MaterialDecl DeclOf( IdTech4Mount mount, Material material )
 	{
 		var name = material?.Name;
 		if ( string.IsNullOrEmpty( name ) )

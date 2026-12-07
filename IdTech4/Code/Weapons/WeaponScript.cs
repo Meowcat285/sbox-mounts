@@ -157,6 +157,12 @@ public sealed class WeaponScript : IScriptEventHandler
 	/// <summary>Game time in milliseconds of the frame being run.</summary>
 	public int Time { get; private set; }
 
+	/// <summary>
+	/// When the attack button last went on with something to fire (idWeapon +0xB80, set by BeginAttack 0x100a1580 every frame
+	/// the button is held unless it's out of ammo; 0 from Clear, 0x100a39b0): what the nozzle glow fades from.
+	/// </summary>
+	public int AttackTime { get; private set; }
+
 	/// <summary>The animation playing, when it started and when it ends (idWeapon +0x6C0; -1 for one that cycles).</summary>
 	public WeaponAnim Anim { get; private set; }
 	public int AnimStart { get; private set; }
@@ -217,6 +223,7 @@ public sealed class WeaponScript : IScriptEventHandler
 		if ( Type is null || IsLinked )
 			return;
 		Time = time;
+		AttackTime = 0;
 		// GetWeaponDef starts the hum on the body channel before the script object is made (0x100a4c88).
 		if ( HumSound is not null )
 			World.StartSound( HumSound, SoundChannel.Body );
@@ -352,6 +359,8 @@ public sealed class WeaponScript : IScriptEventHandler
 	/// </summary>
 	void BeginAttack()
 	{
+		if ( Status != WeaponStatus.OutOfAmmo )
+			AttackTime = Time;
 		if ( IsLinked )
 		{
 			if ( !Get( attack ) && HumSound is not null )
