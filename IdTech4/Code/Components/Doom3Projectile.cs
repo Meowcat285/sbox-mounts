@@ -82,6 +82,10 @@ public sealed class Doom3Projectile : Component
 
 	/// <summary>When its trail (<c>smoke_fly</c>) started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 once it's done.</summary>
 	int trailStartMs;
+	/// <summary>When the smoke system was last asked to let go of its trail (see <see cref="Formats.ParticleSmoke.Emit"/>).</summary>
+	int trailPreviousMs;
+	/// <summary>Where it was when it started (see <see cref="UpdateTrail"/>).</summary>
+	Vector3 launchPosition;
 
 	/// <summary>
 	/// Its trail, as idProjectile::Think lets it go (gamex86.dll 0x1008a5ab): <c>smoke_fly</c> is started at launch
@@ -95,8 +99,14 @@ public sealed class Doom3Projectile : Component
 		if ( trailStartMs == 0 || exploded || Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { } smoke || Doom3ParticleSystem.Get( Scene ) is not { } system )
 			return;
 		var back = Velocity.Length > 0.01f ? -Velocity.Normal : WorldRotation.Backward;
+		// The game's Think moves the projectile before it lets go (physics, then 0x1008a5ab), already on the tic it's
+		// launched: dhewm3's trace has it 11.0 units on from its launch record on that tic (plasma bolt, 700 u/s), so the
+		// trail's particle 0 starts one tic of flight out. Here the first frame can come before the first move.
+		var origin = WorldPosition;
+		if ( origin == launchPosition )
+			origin += Velocity * (Formats.ParticleSmoke.TicMs / 1000f);
 		// A new random diversity each frame (random 0..1, 0x1008a69a)
-		if ( !system.EmitSmoke( Game, smoke, trailStartMs, System.Random.Shared.Float( 0, 1 ), WorldPosition, Rotation.LookAt( back ) ) )
+		if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), origin, Rotation.LookAt( back ) ) )
 			trailStartMs = Doom3ParticleSystem.SmokeNow;
 	}
 
@@ -161,6 +171,8 @@ public sealed class Doom3Projectile : Component
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
 		trailStartMs = Doom3ParticleSystem.SmokeNow;
+		trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
+		launchPosition = WorldPosition;
 		if ( Game.FindSound( description.Sounds.GetValueOrDefault( "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
 		if ( description.LightRadius > 0 )
@@ -268,7 +280,7 @@ public sealed class Doom3Projectile : Component
 		float seconds = Math.Max( description.RemoveTime, 3000 ) / 1000f;
 		// What it wounds bleeds its damage's smoke (smoke_wound_flesh, idEntity::AddDamageEffect, 0x10023523)
 		if ( type == "flesh" && hit is { } wound && description.Damage?.Wounds.GetValueOrDefault( "smoke_wound_flesh" ) is { } smoke )
-			BroadcastWound( Mount, smoke, wound.HitPosition, Rotation.LookAt( wound.Normal ) );
+			BroadcastWound( Mount, smoke, wound.GameObject, wound.HitPosition, Rotation.LookAt( wound.Normal ) );
 		if ( !GameObject.Network.Active )
 		{
 			// Only the host has it: everyone hears and sees it through the weapon's mount.
@@ -285,14 +297,16 @@ public sealed class Doom3Projectile : Component
 		Invoke( MathF.Max( description.ExplodeLightFadeTime, 0.1f ) + 0.1f, GameObject.Destroy );
 	}
 
-	/// <summary>The smoke of a wound, let go once where it was made (the smoke system started now), for everyone.</summary>
+	/// <summary>
+	/// The smoke of a wound, for everyone: started now and let go over its course on what was hit
+	/// (<see cref="Doom3ParticleSystem.AddWound"/>); where that object isn't known on a machine, it stays where it was made.
+	/// </summary>
 	[Rpc.Broadcast]
-	static void BroadcastWound( string mount, string particle, Vector3 position, Rotation axis )
+	static void BroadcastWound( string mount, string particle, GameObject target, Vector3 position, Rotation axis )
 	{
 		if ( Application.IsDedicatedServer || Sandbox.Mounting.Directory.Get( mount ) is not IdTech4Mount game )
 			return;
-		var system = Doom3ParticleSystem.Get( Sandbox.Game.ActiveScene );
-		system?.EmitSmoke( game, particle, Doom3ParticleSystem.SmokeNow, System.Random.Shared.Float( 0, 1 ), position, axis );
+		Doom3ParticleSystem.Get( Sandbox.Game.ActiveScene )?.AddWound( game, particle, target, position, axis );
 	}
 
 	[Rpc.Broadcast]
@@ -427,6 +441,10 @@ static class Doom3Surfaces
 		for ( int depth = 0; surface is not null && depth < 8; depth++, surface = surface.GetBaseSurface() )
 		{
 			var name = surface.ResourceName?.ToLowerInvariant() ?? "";
+			// The engine's default surface says nothing of what a character is made of (players' capsules have it): a thing
+			// that bleeds is flesh, as an actor is in the game whose material doesn't say (SurfaceTypes.FromDeclared)
+			if ( name is "default" && Bleeds( hit ) )
+				return "flesh";
 			string type = name switch
 			{
 				_ when name.Contains( "flesh" ) || name.Contains( "player" ) || name.Contains( "meat" ) => "flesh",
@@ -446,7 +464,8 @@ static class Doom3Surfaces
 		return Bleeds( hit ) ? "flesh" : null;
 	}
 
-	/// <summary>Whether something bleeds (the game's <c>bleed</c>), which characters, things that can be hurt and aren't loose, are taken to do.</summary>
+	/// <summary>Whether something bleeds (the game's <c>bleed</c>), which characters, things that can be hurt and aren't loose, are taken to do. A player's controller moves by a rigidbody of its own, which doesn't make it loose.</summary>
 	public static bool Bleeds( GameObject hit ) =>
-		hit?.GetComponentInParent<Component.IDamageable>() is not null && hit.GetComponentInParent<Rigidbody>() is null;
+		hit?.GetComponentInParent<Component.IDamageable>() is not null
+		&& (hit.GetComponentInParent<Rigidbody>() is null || hit.GetComponentInParent<PlayerController>() is not null);
 }

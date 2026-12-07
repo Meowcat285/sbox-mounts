@@ -496,8 +496,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		// Those with "hide" are built like the rest and start hidden on every machine (Doom3Entity.StartHidden), so that
 		// scripts can show them.
-		bool hidden = entity.Bool( "hide" );
 		var spawnClass = Value( "spawnclass" ) ?? "";
+		// func_explosion (idExplodable) hides itself when it spawns (its Spawn, gamex86.dll 0x1004fe00, is a call to Hide) and
+		// is shown when it's triggered (Doom3Particles.Activate).
+		bool hidden = entity.Bool( "hide" ) || spawnClass == "idExplodable";
 
 		// Weapons and ammo that can be picked up, as the mount's prefabs of them.
 		if ( mount.FindItemPrefab( className ) is { } itemPath && PrefabFile.Load( $"mount://{mount.Ident}/{itemPath}" ) is { } prefab )

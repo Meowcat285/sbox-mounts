@@ -17,7 +17,16 @@ public sealed partial class Doom3Weapon
 {
 	/// <summary>When the muzzle smoke started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 for none.</summary>
 	int smokeStartMs;
+	/// <summary>When the smoke system was last asked to let go (see <see cref="Formats.ParticleSmoke.Emit"/>).</summary>
+	int smokePreviousMs;
 	bool smokeStarted;
+
+	/// <summary>Starts the muzzle smoke now (the end of launchProjectiles, 0x100a74c1; continuous smoke at GetWeaponDef).</summary>
+	void StartSmoke()
+	{
+		smokeStartMs = Doom3ParticleSystem.SmokeNow;
+		smokePreviousMs = Doom3ParticleSystem.StartSmoke( smokeStartMs );
+	}
 
 	void UpdateSmoke()
 	{
@@ -28,15 +37,19 @@ public sealed partial class Doom3Weapon
 			// GetWeaponDef (0x100a3e79): continuous smoke starts with the weapon
 			smokeStarted = true;
 			if ( weapon.ContinuousSmoke )
-				smokeStartMs = Doom3ParticleSystem.SmokeNow;
+				StartSmoke();
 		}
-		if ( smokeStartMs == 0 || !IsHeld || Doom3ParticleSystem.Get( Scene ) is not { } system )
+		// A frame that lets nothing go moves the last call on, so the next one doesn't let go what came due meanwhile all at
+		// once (the game only ever looks back one tic, 0x10095835)
+		if ( smokeStartMs == 0 || !IsHeld || Doom3ParticleSystem.Get( Scene ) is not { } system || !Muzzle( out var origin, out var axis ) )
+		{
+			smokePreviousMs = Doom3ParticleSystem.SmokeNow;
 			return;
-		if ( !Muzzle( out var origin, out var axis ) )
-			return;
+		}
 		// The game's diversity is a new random number each frame (0x100a6667); it seeds the particles let go in that frame.
 		float diversity = System.Random.Shared.Float( 0, 1 );
-		if ( !system.EmitSmoke( game, smoke, smokeStartMs, diversity, origin, axis ) )
+		// Done: cleared, or continuous smoke started again at the current time (whose particle 0 isn't let go, as in the game)
+		if ( !system.EmitSmoke( game, smoke, smokeStartMs, ref smokePreviousMs, diversity, origin, axis ) )
 			smokeStartMs = weapon.ContinuousSmoke ? Doom3ParticleSystem.SmokeNow : 0;
 	}
 

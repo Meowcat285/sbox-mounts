@@ -136,6 +136,11 @@ float g_flBlendsAlpha < Default( 0.0 ); UiGroup( "Doom 3,10/71" ); >;
 float3 ToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ), 1.0 / GAMMA ); }
 float3 ToLinear( float3 gammaColor ) { return pow( max( gammaColor, 0.0 ), GAMMA ); }
 
+// What a translucent draw's colour is raised to on its way out, GAMMA unless the draw sets it: the mount's particle quads
+// whose material only adds set the same power as the engine's sprites drawing added particle stages
+// (Doom3ParticleDraw.AddExponent), so the two ways agree. Nothing else sets it.
+float g_flDoom3AddExponent < Attribute( "Doom3AddExponent" ); Default( 2.2 ); >;
+
 //-------------------------------------------------------------------------------------------------------------------------
 // Inputs
 //-------------------------------------------------------------------------------------------------------------------------
@@ -940,7 +945,7 @@ struct Doom3Output
 	o.vColor = float4( ToLinear( B.rgb ) * tint, 1.0 );
 #elif ( S_BLEND == 1 )
 	float keep = saturate( dot( B.rgb, 1.0 / 3.0 ) );
-	o.vColor = float4( ToLinear( saturate( A.rgb ) ) * tint, 1.0 - keep );
+	o.vColor = float4( pow( saturate( A.rgb ), g_flDoom3AddExponent ) * tint, 1.0 - keep );
 #else
 	float3 color = ToLinear( saturate( A.rgb ) ) * tint;
 	if ( g_bFogEnabled && !ToolsVis::WantsToolsVis() )

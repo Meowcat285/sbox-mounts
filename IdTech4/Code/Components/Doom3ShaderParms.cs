@@ -66,8 +66,22 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 		for ( int i = 3; i < Count; i++ )
 			result[i] = Doom3EntityEvents.Value( entity, $"shaderParm{i}" ) is { } value ? Doom3EntityEvents.LeadingNumber( value, false ) : i == 3 ? 1 : 0;
 		// idFuncEmitter::Spawn (0x10053160): start_off sets parm 8, the particles' stop time, to 0.001 s (none are let go).
-		if ( entity.SpawnClass == "idFuncEmitter" && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "start_off" ), false ) != 0 )
+		// idFuncSplat derives from it (its type info, 0x101a2500, names idFuncEmitter as the superclass) with no spawn of its
+		// own (0x100f3a90 returns), so it does the same.
+		if ( entity.SpawnClass is "idFuncEmitter" or "idFuncSplat" && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "start_off" ), false ) != 0 )
 			result[8] = 0.001f;
+		// idStaticEntity::Spawn (0x10052d4a..0x10052d87), which func_static, func_emitter and func_splat run first: a model
+		// whose name has ".prt" (case-sensitive) gets parm 4 set to a random whole number of seconds, (rand & 0x7fff) % 32767,
+		// over any shaderParm4, so that systems of the same decl aren't in step (dhewm3 traced: alphalabs1's func_emitter_15
+		// 22169, func_emitter_31 19430). The game draws it from its shared random sequence, which depends on everything
+		// spawned before; here it's a fixed function of the entity's number, the same on every machine.
+		if ( entity.SpawnClass is "idStaticEntity" or "idFuncEmitter" or "idFuncSplat" && (Doom3EntityEvents.Value( entity, "model" )?.Contains( ".prt", StringComparison.Ordinal ) ?? false) )
+		{
+			// The game's generator (seed * 69069 + 1, low 15 bits) stepped twice from the number: no per-process hashing
+			int seed = entity.Number;
+			IdTech4.Formats.ParticleSim.Next( ref seed );
+			result[4] = IdTech4.Formats.ParticleSim.Next( ref seed ) % 32767;
+		}
 		return result;
 	}
 

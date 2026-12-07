@@ -439,6 +439,9 @@ public sealed class Decls
 				if ( type == "model" && !Has( models, name ) ) { models[name] = ModelDecl.Parse( name, lexer ); modelSources[name] = path; }
 				else if ( type == "entitydef" && !Has( entities, name ) ) { entities[name] = EntityDecl.Parse( name, lexer ); entitySources[name] = path; }
 				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
+				// Particle systems in def files, after those of particles/: def/weapon_plasmagun.def's plasmaimpact (the plasma
+				// gun's model_detonate, which dhewm3 draws where a bolt hits) and def/johnc.def's
+				else if ( type == "particle" && !Has( particles, name ) ) { particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ); particleSources[name] = path; }
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "sound", ".sndshd" ) )

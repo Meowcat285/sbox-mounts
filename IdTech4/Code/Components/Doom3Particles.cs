@@ -94,8 +94,8 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 			draws.Add( new Doom3ParticleDraw( game, GameObject, stage ) );
 	}
 
-	/// <summary>Tests only: draw at this time (milliseconds) rather than the clock's, so that two ways of drawing can be compared on the same particles.</summary>
-	public int? FixedTimeMs { get; set; }
+	/// <summary>Tests only (set by reflection): draw at this time (milliseconds) rather than the clock's, so that two ways of drawing can be compared on the same particles.</summary>
+	internal int? FixedTimeMs { get; set; }
 
 	internal int Now => FixedTimeMs ?? Clock?.Invoke() ?? (Entity is not null ? GameTime : (int)(Time.NowDouble * 1000));
 
@@ -117,9 +117,28 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// </summary>
 	void IDoom3Activatable.Activate( GameObject activator )
 	{
-		if ( Entity is not { SpawnClass: "idFuncEmitter" or "idFuncSplat" } entity || Doom3ShaderParms.For( entity ) is not { } parms )
+		if ( Entity is not { SpawnClass: "idFuncEmitter" or "idFuncSplat" or "idExplodable" } entity || Doom3ShaderParms.For( entity ) is not { } parms )
 			return;
 		int time = Doom3ScriptSystem.Get( Scene )?.EventTime ?? 0;
+		if ( entity.SpawnClass == "idExplodable" )
+		{
+			// idExplodable's Event_Activate (0x10051530): parms 0-3 to 1, parm 4 to minus the time in seconds, parm 5 to 0,
+			// shown, and removed 2 s later (EV_Remove posted for 2000 ms, 0x100515cc); hidden again here. Its def_damage
+			// radius damage, snd_explode and its targets' activation aren't done.
+			for ( int i = 0; i < 4; i++ )
+				parms.SetParm( i, 1 );
+			parms.SetParm( 4, -time * 0.001f );
+			parms.SetParm( 5, 0 );
+			Doom3EntitySync.Hide( entity, false );
+			Invoke( 2, () =>
+			{
+				if ( entity.IsValid() )
+					Doom3EntitySync.Hide( entity, true );
+			} );
+			return;
+		}
+		// idFuncSplat's Event_Activate (0x10053460) is idFuncEmitter's (0x100531c0) followed by its splat decals
+		// (EV_Splat after splatDelay) and snd_spurt, which aren't done.
 		bool off = parms.Parm( 8 ) != 0;
 		bool cycleTrigger = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "cycleTrigger" ), false ) != 0;
 		if ( !off && !cycleTrigger )
@@ -258,18 +277,72 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// <summary>
 	/// The smoke system's EmitSmoke (gamex86.dll 0x10095720) for a decl: lets go its particles due by now for a system
 	/// started at <paramref name="startMs"/> (in <see cref="SmokeNow"/>'s milliseconds), from <paramref name="origin"/>
-	/// along <paramref name="axis"/>. Gives whether it has more to let go; false when it's done, or the decl isn't there.
+	/// along <paramref name="axis"/>. <paramref name="previousMs"/> is the time of this system's last call, kept by the
+	/// caller (see <see cref="ParticleSmoke.Emit"/>; <see cref="StartSmoke"/> gives the value for a new system). Gives
+	/// whether it has more to let go; false when it's done, or the decl isn't there.
 	/// </summary>
-	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, float diversity, Vector3 origin, Rotation axis )
+	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, ref int previousMs, float diversity, Vector3 origin, Rotation axis )
 	{
 		if ( mount is null || string.IsNullOrEmpty( particle ) || Application.IsDedicatedServer )
 			return false;
+		if ( FindSmoke( mount, particle ) is not { } entry )
+			return false;
+		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axis.Forward, axis.Left, axis.Up, SmokeNow );
+	}
+
+	/// <summary>The <c>previousMs</c> of a smoke system started at <paramref name="startMs"/>: as if called a tic before.</summary>
+	internal static int StartSmoke( int startMs ) => startMs - ParticleSmoke.TicMs;
+
+	/// <summary>
+	/// A wound's smoke (gamex86.dll idEntity::AddDamageEffect 0x10023523 keeps the damage's <c>smoke_wound_*</c> system,
+	/// its place on the joint and the time; idEntity::UpdateDamageEffects 0x1001ff90 lets go what's due of it every frame
+	/// while <c>g_bloodEffects</c> is on (its default, 0x1001ffc6), from where that place is now and with a new random
+	/// diversity, until EmitSmoke says it's done, then drops it). Here
+	/// the place follows <paramref name="target"/> (the object that was hit) rather than a joint; with none it stays put.
+	/// </summary>
+	internal void AddWound( IdTech4Mount mount, string particle, GameObject target, Vector3 position, Rotation axis )
+	{
+		if ( mount is null || string.IsNullOrEmpty( particle ) || Application.IsDedicatedServer || FindSmoke( mount, particle ) is null )
+			return;
+		int now = SmokeNow;
+		var local = target.IsValid() ? target.WorldTransform.WithScale( 1 ).ToLocal( new Transform( position, axis ) ) : new Transform( position, axis );
+		wounds.Add( new Wound { Mount = mount, Particle = particle, Target = target, Local = local, World = new Transform( position, axis ), StartMs = now, PreviousMs = StartSmoke( now ) } );
+	}
+
+	sealed class Wound
+	{
+		public IdTech4Mount Mount;
+		public string Particle;
+		public GameObject Target;
+		public Transform Local, World;
+		public int StartMs, PreviousMs;
+	}
+
+	readonly List<Wound> wounds = [];
+
+	void UpdateWounds()
+	{
+		for ( int i = wounds.Count - 1; i >= 0; i-- )
+		{
+			var wound = wounds[i];
+			// Where it was last if what it's on is gone
+			if ( wound.Target.IsValid() )
+				wound.World = wound.Target.WorldTransform.WithScale( 1 ).ToWorld( wound.Local );
+			var at = wound.World;
+			// The diversity is crandom here (0x100201c8..0x100201e6: (rand / 32768 - 0.5) * 2), not 0..1 as for trails
+			if ( !EmitSmoke( wound.Mount, wound.Particle, wound.StartMs, ref wound.PreviousMs, System.Random.Shared.Float( -1, 1 ), at.Position, at.Rotation ) )
+				wounds.RemoveAt( i );
+		}
+	}
+
+	SmokeEntry FindSmoke( IdTech4Mount mount, string particle )
+	{
 		var key = (mount.Ident, GameFiles.WithoutExtension( GameFiles.Normalize( particle ) ));
 		if ( !smokes.TryGetValue( key, out var entry ) )
 		{
 			var decl = mount.Decls.FindParticle( particle );
 			if ( decl is null )
-				return false;
+				return null;
 			var holder = new GameObject( true, $"doom3 smoke {decl.Name}" );
 			holder.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.Hidden;
 			holder.NetworkMode = NetworkMode.Never;
@@ -278,19 +351,20 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 				entry.Draws.Add( new Doom3ParticleDraw( mount, holder, stage ) );
 			smokes[key] = entry;
 		}
-		return entry.Smoke.Emit( startMs, diversity, origin, axis.Forward, axis.Left, axis.Up, SmokeNow );
+		return entry;
 	}
 
-	/// <summary>The decl a name gives, if the smoke system has drawn it.</summary>
-	public int SmokeCount => smokes.Values.Sum( x => x.Smoke.Singles.Count );
+	/// <summary>How many smoke particles are alive or waiting (tests).</summary>
+	internal int SmokeCount => smokes.Values.Sum( x => x.Smoke.Singles.Count );
 
-	readonly List<ParticleGen>[] perStage = Enumerable.Range( 0, 16 ).Select( _ => new List<ParticleGen>() ).ToArray();
+	/// <summary>A smoke decl's particles by stage this frame, as many lists as the most stages seen.</summary>
+	readonly List<List<ParticleGen>> perStage = [];
 
-	/// <summary>Tests only (frame time with and without): nothing is worked out or drawn while set.</summary>
-	public static bool Disabled { get; set; }
+	/// <summary>Tests only (frame time with and without, set by reflection): nothing is worked out or drawn while set.</summary>
+	internal static bool Disabled { get; set; }
 
-	/// <summary>How long this update took on the main thread, smoothed over about 100 frames, in milliseconds (tests).</summary>
-	public static double UpdateMs { get; private set; }
+	/// <summary>How long this update took on the main thread, smoothed over about 100 frames, in milliseconds (tests, read by reflection).</summary>
+	internal static double UpdateMs { get; private set; }
 
 	void Update()
 	{
@@ -336,20 +410,19 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 			system.Frame( visible );
 		}
 
+		UpdateWounds();
+
 		int now = SmokeNow;
 		var identity = Transform.Zero;
 		var context = Context( identity, Color.White );
 		foreach ( var entry in smokes.Values )
 		{
-			int stages = Math.Min( entry.Draws.Count, perStage.Length );
+			int stages = entry.Draws.Count;
+			while ( perStage.Count < stages )
+				perStage.Add( [] );
 			for ( int s = 0; s < stages; s++ )
 				perStage[s].Clear();
-			entry.Smoke.ForEach( now, ( stage, g ) =>
-			{
-				int index = entry.Smoke.Decl.Stages.IndexOf( stage );
-				if ( index < stages )
-					perStage[index].Add( g );
-			} );
+			entry.Smoke.ForEach( now, ( index, g ) => perStage[index].Add( g ) );
 			for ( int s = 0; s < stages; s++ )
 			{
 				if ( perStage[s].Count == 0 )
