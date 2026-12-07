@@ -193,41 +193,68 @@ public sealed partial class Doom3Weapon
 				worldSorted = sceneObject;
 			}
 			worldParms.Apply( Game );
-			AlignWorldModel( world );
 		}
 	}
 
-	/// <summary>Whether the world model has been turned to point along the hand bone (see <see cref="AlignWorldModel"/>).</summary>
-	bool worldAligned;
+	/// <summary>Each world model's turn in the hand (see <see cref="HandTurn"/>), by mount and idle animation file.</summary>
+	static readonly Dictionary<(string Mount, string Path), Rotation> handTurns = [];
 
 	/// <summary>
-	/// Turns the world model, once its idle pose is known, so that the way from its origin (the grip, the game's attach joint)
-	/// to its muzzle (its <c>flash</c> joint, else <c>barrel</c>) lies along the hand bone's forward axis, which is how the
-	/// engine's own world models are held. The game's models point every which way from their origin (pistol and machinegun
-	/// along +X, plasma gun, chaingun and rocket launcher along +Z, shotgun along −Z, in their idle base frames), because the
-	/// player's animations turn each attach joint; here there's one hand bone. Only the shortest turn is made, so how far
-	/// each is rolled about its barrel is an assumption, and a muzzle less than 8 units from the grip (the grenade) or none
-	/// (chainsaw, flashlight, BFG: no flash or barrel joint) leaves the model as it is.
+	/// How the world model is turned so that the way from its origin (the grip, the game's attach joint) to its muzzle (its
+	/// <c>flash</c> joint, else <c>barrel</c>) lies along the hand bone's forward axis, which is how the engine's own world
+	/// models are held. Worked out from the first frame of its idle animation (the pose it's drawn in), so it's in place from
+	/// the frame it's made. The game's models point every which way from their origin (pistol and machinegun along +X,
+	/// plasma gun, chaingun and rocket launcher along +Z, shotgun along −Z, in their idle base frames), because the player's
+	/// animations turn each attach joint; here there's one hand bone. Only the shortest turn is made, so how far each is
+	/// rolled about its barrel is an assumption, and a muzzle less than 8 units from the grip (the grenade) or none (chainsaw,
+	/// flashlight, BFG: no flash or barrel joint) leaves the model as it is.
 	/// </summary>
-	void AlignWorldModel( SkinnedModelRenderer renderer )
+	Rotation HandTurn( WeaponDescription weapon )
 	{
-		// A few frames in, so its bones are posed by the animation rather than the mesh's bind pose.
-		if ( worldAligned || !WorldModel.IsValid() || sinceWorldModel < 0.25f )
-			return;
-		if ( !renderer.TryGetBoneTransform( "flash", out var muzzle ) && !renderer.TryGetBoneTransform( "barrel", out muzzle ) )
-		{
-			worldAligned = renderer.Model?.Bones.GetBone( "flash" ) is null && renderer.Model?.Bones.GetBone( "barrel" ) is null;
-			return;
-		}
-		worldAligned = true;
-		var local = WorldModel.WorldTransform.WithScale( 1 ).PointToLocal( muzzle.Position );
-		if ( local.Length < 8 )
-			return;
-		WorldModel.LocalRotation = WorldModelAngles.ToRotation() * Rotation.FromToRotation( local.Normal, Vector3.Forward );
-	}
+		if ( Game is not { } game || game.Decls.Models.GetValueOrDefault( weapon.WorldModel ?? "" ) is not { } decl )
+			return Rotation.Identity;
+		var idle = game.Decls.Resolve( decl ).Animations.FirstOrDefault( x => x.Name.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ).Paths;
+		if ( idle is not { Count: > 0 } || !game.Files.Has( idle[0] ) )
+			return Rotation.Identity;
+		var key = (Mount, idle[0]);
+		if ( handTurns.TryGetValue( key, out var known ) )
+			return known;
 
-	/// <summary>How long ago the world model was made.</summary>
-	TimeSince sinceWorldModel;
+		var turn = Rotation.Identity;
+		try
+		{
+			var animation = new Md5Anim( game.Files.ReadText( idle[0] ) );
+			if ( animation.FrameCount > 0 )
+			{
+				var frame = animation.ReadFrame( 0 );
+				// As the model loader poses it: the origin stays where it is.
+				frame[0] = frame[0].WithPosition( Vector3.Zero );
+				var pose = Md5Anim.ToModel( frame, x => animation.Joints[x].Parent );
+				int muzzle = IndexOf( animation, "flash" );
+				if ( muzzle < 0 )
+					muzzle = IndexOf( animation, "barrel" );
+				// In the model's space, which is the world model's object's: the renderer adds no turn of its own.
+				if ( muzzle >= 0 && pose[muzzle].Position - pose[0].Position is { Length: >= 8 } local )
+					turn = Rotation.FromToRotation( local.Normal, Vector3.Forward );
+			}
+		}
+		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+		{
+			Log.Warning( $"Doom 3: can't read {idle[0]}: {ex.Message}" );
+		}
+		handTurns[key] = turn;
+		return turn;
+
+		static int IndexOf( Md5Anim animation, string name )
+		{
+			for ( int i = 0; i < animation.Joints.Count; i++ )
+			{
+				if ( animation.Joints[i].Name.Equals( name, StringComparison.OrdinalIgnoreCase ) )
+					return i;
+			}
+			return -1;
+		}
+	}
 
 	protected override void DestroyViewModel()
 	{
@@ -240,7 +267,6 @@ public sealed partial class Doom3Weapon
 	{
 		worldParms.Release();
 		worldSorted = null;
-		worldAligned = false;
 		base.DestroyWorldModel();
 	}
 }

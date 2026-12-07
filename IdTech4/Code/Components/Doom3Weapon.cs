@@ -268,8 +268,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// weapon is turned in the hand comes, in the game, from the player's own weapon animations moving those joints: in the
 		// marine's bind pose (spplayer.md5mesh) the pistol's, shotgun's, machinegun's, plasma gun's, grenade's, chainsaw's
 		// and flashlight's joints are one and the same. The engine's bodies have one hand bone and their own poses, so each
-		// model is turned to point along it once its idle pose is known (AlignWorldModel), then by WorldModelAngles.
-		go.LocalTransform = new Transform( 0, WorldModelAngles.ToRotation() );
+		// model is turned to point along it by its idle pose (HandTurn), then by WorldModelAngles.
+		go.LocalTransform = new Transform( 0, WorldModelAngles.ToRotation() * HandTurn( weapon ) );
 		var renderer = go.AddComponent<SkinnedModelRenderer>();
 		renderer.Model = model;
 		renderer.UseAnimGraph = false;
@@ -281,13 +281,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		{
 			renderer.Sequence.Name = idle;
 			renderer.Sequence.Looping = true;
+			// Posed now: the engine's animation pass may have run this frame already, which would draw the bind pose once.
+			if ( renderer.SceneModel.IsValid() )
+				renderer.SceneModel.Update( 0 );
 		}
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
 			UseGroup( renderer, MeshBuilder.GroupWithoutLast( null ) );
 		worldParms.Reset();
 		worldParms.Bind( renderer );
-		worldAligned = false;
-		sinceWorldModel = 0;
 		WorldModel = go;
 	}
 
