@@ -122,6 +122,9 @@ public sealed class ScriptFunction
 	/// <summary>The types of every local, the parameters first.</summary>
 	public List<ScriptType> Locals { get; } = [];
 
+	/// <summary>The names of the locals in <see cref="Locals"/>, for <see cref="ScriptDumper"/>.</summary>
+	public List<string> LocalNames { get; } = [];
+
 	public ScriptInstruction[] Code { get; internal set; } = [];
 
 	/// <summary>The source line of each instruction.</summary>
@@ -240,10 +243,20 @@ public sealed class ScriptProgram
 	public List<ScriptGlobal> Globals { get; } = [];
 	public List<ScriptValue> Constants { get; } = [];
 
+	/// <summary>The type each of <see cref="Constants"/> was made for, for <see cref="ScriptDumper"/>.</summary>
+	public List<ScriptType> ConstantTypes { get; } = [];
+
 	/// <summary>Every method name, which <see cref="ScriptOp.CallMethod"/> looks methods up by.</summary>
 	public List<string> MethodNames { get; } = [];
 
 	public Dictionary<string, ScriptObjectType> Objects { get; } = new( StringComparer.Ordinal );
+
+	/// <summary>
+	/// The path in the game of each script file, by the name without its folder that <see cref="ScriptFunction.File"/>
+	/// gives, for <see cref="ScriptDumper"/> to show source lines. Filled in by whatever compiled it, from
+	/// <see cref="ScriptPreprocessor.Paths"/>.
+	/// </summary>
+	public Dictionary<string, string> SourcePaths { get; } = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>What globals start out as.</summary>
 	public List<ScriptValue> InitialGlobals { get; } = [];

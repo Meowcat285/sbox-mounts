@@ -44,8 +44,15 @@ public sealed class ScriptPreprocessor
 		var text = readFile( path );
 		if ( text is null )
 			throw new ScriptCompileException( from?.File ?? path, from?.Line ?? 0, $"file not found: {path}" );
-		Process( ScriptLexer.Read( text, ShortName( path ) ), depth );
+		var name = ShortName( path );
+		Paths.TryAdd( name, path );
+		Process( ScriptLexer.Read( text, name ), depth );
 	}
+
+	/// <summary>
+	/// The path of each file read, by the name without its folder that its tokens carry, so its text can be found again.
+	/// </summary>
+	public Dictionary<string, string> Paths { get; } = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>The game names files in its errors without their folders.</summary>
 	static string ShortName( string path ) => path[(path.LastIndexOf( '/' ) + 1)..];
