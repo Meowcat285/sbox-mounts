@@ -270,6 +270,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		renderer.UseAnimGraph = false;
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
 			UseGroup( renderer, MeshBuilder.GroupWithoutLast( null ) );
+		HideFlashes( renderer );
 		WorldModel = go;
 	}
 
@@ -300,6 +301,32 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			group = "default";
 		var withoutFlashes = MeshBuilder.GroupWithoutLast( group );
 		UseGroup( renderer, HasGroup( renderer.Model, withoutFlashes ) ? withoutFlashes : group );
+		HideFlashes( renderer );
+	}
+
+	/// <summary>
+	/// Leave out the muzzle flashes, by per-index overrides (never by choosing a material group, see <see cref="UseGroup"/>).
+	/// They're the surfaces whose every stage is shown only by a condition on the entity's shader parms: the pistol's
+	/// <c>pistol_mflash</c> is <c>if ( time + parm4 ) * 8 &lt; 1.0</c>, so the game draws it only in the moment after a shot
+	/// sets parm4. The mount doesn't set the view model's parms, so they're hidden always. They aren't drawn last (sort
+	/// <c>nearest</c>, not post process), so no <see cref="MeshBuilder.GroupWithoutLast"/> group leaves them out: view models
+	/// have none, and the flashes were drawn as screen-facing quads (deform sprite/tube) at the muzzle.
+	/// </summary>
+	void HideFlashes( ModelRenderer renderer )
+	{
+		if ( renderer?.Model is not { } model || Game is not { } game )
+			return;
+		var all = model.Materials;
+		var prefix = $"mount://{Mount}/";
+		for ( int i = 0; i < all.Length; i++ )
+		{
+			var name = (renderer.Materials.GetOverride( i ) ?? all[i])?.Name;
+			if ( name is null || !name.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) || !name.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			// As declared: the bound copy has parm4 folded to 0 already.
+			if ( game.Decls.FindDeclaredMaterial( name[prefix.Length..^".vmat".Length] ) is { Stages.Count: > 0 } decl && decl.Stages.All( x => x.Condition.HasParms ) )
+				renderer.Materials.SetOverride( i, game.Invisible );
+		}
 	}
 
 	internal static bool HasGroup( Model model, string group ) =>
