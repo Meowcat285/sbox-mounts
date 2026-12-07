@@ -1017,6 +1017,7 @@ No Doom 3 particle is drawn anywhere today; an earlier attempt (2026-12-03) was 
   - Muzzle smoke against the view model, which is drawn in the overlay pass: where the smoke is drawn has to be decided and shown in game-view shots against ground and sky (the engine's `screenshot`; `camera_screenshot` missed this kind of defect twice).
   - Cost: frame time in Mars City 1 before and after, and emitters that aren't visible not being built.
 - **Multiplayer (landing condition):** every machine builds emitters itself; their on/off state follows the host by entity number, and a late joiner sees an emitter a script already switched; weapon effects go by broadcast.
+- **Draw path (user, 2026-12-07):** ideally s&box's native particle system. The agent evaluates it first, feature by feature against what Doom 3's particles need, uses it wherever it reproduces the game's look, and reports what can't be done natively; if it is unsuitable overall it stops and reports before building an alternative.
 - **Left for later:** `fx` decls (P2), monster effects (Phase 5), brass.
 
 **Package 2e (planned): third-person holds from Doom 3's own animations (2026-12-07; not started):**
