@@ -1,0 +1,386 @@
+using IdTech4.Formats;
+
+namespace IdTech4;
+
+/// <summary>
+/// Draws the particles of one stage of a Doom 3 particle system, which <see cref="ParticleSim"/> works out each frame.
+/// Two ways, chosen per stage by its material:
+/// <list type="bullet">
+/// <item>The engine's own particles (a <see cref="ParticleEffect"/> with a <see cref="ParticleSpriteRenderer"/>), for
+/// stages that face the camera and whose material is one plain image, added or blended by its alpha, with a vertex
+/// colour or none: the mount emits a particle for each of the game's and sets its place, size, angle and colour every
+/// frame; the effect itself moves nothing (no speed, no forces, nothing applied, a life that doesn't end).</item>
+/// <item>The mount's own quads, drawn with the stage's material through the mount's shader (a scene object of its own,
+/// translucent), for everything the sprite renderer can't do: aimed strips, flat (x/y/z) orientations, animation
+/// frames, materials with several stages, moving texture coordinates, heat haze, lit materials, and blends other than
+/// added or alpha (the darkening smoke).</item>
+/// </list>
+/// </summary>
+public sealed class Doom3ParticleDraw : IDisposable
+{
+	public ParticleStage Stage { get; }
+	public bool IsNative => effect is not null;
+
+	readonly IdTech4Mount mount;
+	readonly GameObject owner;
+
+	// The engine's particles
+	GameObject holder;
+	ParticleEffect effect;
+	ParticleSpriteRenderer sprite;
+	bool additive;
+	Vector4 stageColor = Vector4.One;
+	bool usesVertexColor = true;
+
+	// The mount's quads
+	Doom3ParticleMesh mesh;
+
+	/// <summary>
+	/// For checking one way against the other (tests only, set from <c>run_csharp</c>): 0 as chosen, 1 every stage drawn by
+	/// the mount's quads; draws made before a change keep their way.
+	/// </summary>
+	public static int DebugWay { get; set; }
+
+	/// <summary>Tests only: 1 hides the stages drawn by the engine's particles, 2 those drawn by the mount's quads.</summary>
+	public static int DebugHide { get; set; }
+
+	/// <summary>
+	/// Whether added stages' colours go into the engine's linear blending as they are, rather than turned linear as the
+	/// mount's shader turns its stages (<c>ToLinear</c>). See the remarks on <see cref="Linear"/>.
+	/// </summary>
+	public static bool GammaAdd { get => AddExponent < 2.2f; set => AddExponent = value ? 1 : 2.2f; }
+
+	/// <summary>
+	/// The power the game's colours of added stages are raised to for the engine's linear blending. The game adds in its
+	/// 8-bit framebuffer (gamma space), so many faint overlapping particles add up to a bright puff; turned linear one by
+	/// one as the mount's shader turns its stages (2.2), Mars City 1's exhaust vents all but vanished, and taken as they
+	/// are (1) they came out twice as bright as dhewm3's. 1.5 matched dhewm3's at the same camera (P1's sheet_exp): an
+	/// empirical setting, not the game's maths, which linear blending can't reproduce.
+	/// </summary>
+	public static float AddExponent { get; set; } = 1.5f;
+
+	internal Doom3ParticleDraw( IdTech4Mount mount, GameObject owner, ParticleStage stage )
+	{
+		this.mount = mount;
+		this.owner = owner;
+		Stage = stage;
+		var decl = mount.Decls.FindMaterial( stage.Material );
+		if ( decl is null || decl.IsInvisible )
+			return;
+		if ( DebugWay != 1 && NativeStage( stage, decl ) is { } drawn && mount.FindParticleTexture( drawn.Image, drawn.Source == BlendFactor.One, drawn.Source == BlendFactor.One ? AddExponent : 2.2f ) is { } texture )
+			MakeNative( drawn, texture );
+		else if ( mount.FindMaterial( decl.Name ) is { } material )
+			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0 );
+	}
+
+	/// <summary>
+	/// The one stage of a material the engine's sprites can draw as the game does, or null: not lit, no program, no
+	/// texture matrix, no alpha test, always on, colours that don't change, and added (<c>gl_one, gl_one</c>) or blended by
+	/// its alpha (<c>gl_src_alpha, gl_one_minus_src_alpha</c>), for a stage that faces the camera without animation frames.
+	/// </summary>
+	internal static MaterialStage NativeStage( ParticleStage stage, MaterialDecl decl )
+	{
+		if ( stage.Orientation != ParticleOrientation.View || stage.AnimationFrames > 1 )
+			return null;
+		if ( decl.IsLit || decl.Deform != DeformKind.None || decl.ReadsScreen )
+			return null;
+		var drawn = decl.Stages.Where( x => !x.IsOff ).ToList();
+		if ( drawn.Count != 1 )
+			return null;
+		var s = drawn[0];
+		if ( s.Kind != StageKind.Ambient || s.Program is not null || s.Image is null || s.Image.IsBuiltIn || !s.Matrix.IsIdentity || s.AlphaTest is not null
+			|| !s.Condition.Is( 1 ) || s.TexGen != TexGen.Explicit || s.Cube is not null || s.IsVideo || s.Color.Any( x => !x.IsConstant ) )
+			return null;
+		bool add = s.Source == BlendFactor.One && s.Dest == BlendFactor.One;
+		bool blend = s.Source == BlendFactor.SourceAlpha && s.Dest == BlendFactor.InverseSourceAlpha;
+		return add || blend ? s : null;
+	}
+
+	float addExponent = 2.2f;
+
+	void MakeNative( MaterialStage drawn, Texture texture )
+	{
+		additive = drawn.Source == BlendFactor.One;
+		addExponent = additive ? AddExponent : 2.2f;
+		usesVertexColor = drawn.VertexColor == VertexColorMode.Modulate;
+		stageColor = new Vector4( drawn.Color[0].Initial, drawn.Color[1].Initial, drawn.Color[2].Initial, drawn.Color[3].Initial );
+		if ( drawn.VertexColor == VertexColorMode.Inverse )
+		{
+			// Not a case any particle material has (survey): leave it to the quads
+			return;
+		}
+
+		holder = new GameObject( owner, false, $"stage {Stage.Material}" );
+		holder.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.Hidden;
+		holder.NetworkMode = NetworkMode.Never;
+		// The engine batches every sprite renderer with the same flags and tags into one scene object, sorted among what's
+		// translucent by the box around all of them, and keeps each batch for good once made. A tag per stage and 1024-unit
+		// cell of the world keeps batches local enough to sort, and their number bounded (a tag per draw made a new batch per
+		// detonation, which never went away).
+		var cell = owner.WorldPosition / 1024;
+		holder.Tags.Add( "particles", $"doom3prt_{(uint)HashCode.Combine( Stage.Material, mount.Decls.Particles.Count, (int)MathF.Floor( cell.x ), (int)MathF.Floor( cell.y ), (int)MathF.Floor( cell.z ), Stage.GetHashCode() ):x}" );
+		effect = holder.AddComponent<ParticleEffect>();
+		effect.MaxParticles = Math.Max( Stage.Count * 2, 16 );
+		effect.Lifetime = 1e9f;
+		effect.ApplyColor = false;
+		effect.ApplyAlpha = false;
+		effect.ApplyShape = false;
+		effect.ApplyRotation = false;
+		effect.StartVelocity = 0;
+		effect.Damping = 0;
+		effect.Collision = false;
+		effect.Force = false;
+		effect.LocalSpace = 0;
+
+		sprite = holder.AddComponent<ParticleSpriteRenderer>();
+		sprite.Sprite = Sprite.FromTexture( texture );
+		sprite.Additive = additive;
+		sprite.Opaque = false;
+		sprite.Lighting = false;
+		sprite.Shadows = false;
+		sprite.Scale = 1;
+		sprite.FogStrength = 0;
+		sprite.Alignment = ParticleSpriteRenderer.BillboardAlignment.LookAtCamera;
+		sprite.SortMode = ParticleSpriteRenderer.ParticleSortMode.ByDistance;
+		holder.Enabled = true;
+	}
+
+	/// <summary>What one of the game's colour bytes is in the engine's linear blending, as the mount's shader turns them (<c>ToLinear</c>).</summary>
+	static float Linear( float gamma ) => MathF.Pow( Math.Max( gamma, 0 ), 2.2f );
+
+	readonly List<ParticleBillboard> billboards = [];
+
+	/// <summary>
+	/// The decl's <c>depthHack</c> as Doom3.exe uses it (0x4c8bc6): a model with one gets
+	/// <c>modelDepthHack = depthHack * (1 - z)</c>, z being its origin's depth on screen, which the back end subtracts from
+	/// the projection's depth term. With the game's infinite far plane that draws the model as deep as if it were nearer by
+	/// a factor of <c>d / (d + depthHack)</c>, d being its origin's distance along the view: about <c>depthHack</c> units
+	/// nearer, so particles that poke into walls and grates aren't cut by them. Done here by moving every particle toward
+	/// the camera by that factor and shrinking it by the same, which looks the same from the camera but sorts nearer.
+	/// Gives the factor, 1 for none.
+	/// </summary>
+	static readonly Dictionary<ParticleStage, BBox> bounds = [];
+
+	/// <summary>A stage's box around its emitter (<see cref="ParticleSim.Bounds"/>), worked out once per stage.</summary>
+	internal static BBox BoundsOf( ParticleStage stage )
+	{
+		lock ( bounds )
+		{
+			if ( !bounds.TryGetValue( stage, out var box ) )
+				bounds[stage] = box = ParticleSim.Bounds( stage );
+			return box;
+		}
+	}
+
+	internal static float DepthHackScale( float depthHack, Vector3 origin, Vector3 eye, Vector3 forward )
+	{
+		if ( depthHack <= 0 )
+			return 1;
+		float d = Vector3.Dot( origin - eye, forward );
+		return d > 1 ? d / (d + depthHack) : 1;
+	}
+
+	/// <summary>Take this frame's particles, in the space of <paramref name="entity"/>; <paramref name="depthHack"/> is the decl's.</summary>
+	internal void Set( List<ParticleGen> particles, Transform entity, in ParticleContext context, float depthHack = 0 )
+	{
+		if ( mesh is not null )
+		{
+			if ( DebugHide == 2 )
+				mesh.Clear();
+			else
+				mesh.Set( particles, entity, context, depthHack );
+			return;
+		}
+		if ( effect is null )
+			return;
+		if ( DebugHide == 1 )
+		{
+			Clear();
+			return;
+		}
+		if ( !holder.Enabled )
+			holder.Enabled = true;
+
+		billboards.Clear();
+		foreach ( var g in particles )
+		{
+			if ( ParticleSim.Billboard( Stage, g, context, out var b ) )
+				billboards.Add( b );
+		}
+		var list = effect.Particles;
+		while ( list.Count > billboards.Count )
+			effect.Terminate( list[^1] );
+		while ( list.Count < billboards.Count )
+			effect.Emit( entity.Position, 0 );
+
+		float hack = 1;
+		var eye = Vector3.Zero;
+		if ( depthHack > 0 && owner.Scene.Camera is { } camera )
+		{
+			eye = camera.WorldPosition;
+			hack = DepthHackScale( depthHack, entity.Position, eye, camera.WorldRotation.Forward );
+		}
+		for ( int i = 0; i < billboards.Count; i++ )
+		{
+			var b = billboards[i];
+			var p = list[i];
+			var position = entity.PointToWorld( b.Origin );
+			p.Position = hack == 1 ? position : eye + (position - eye) * hack;
+			p.Velocity = Vector3.Zero;
+			// The engine's quad is Size across; the game's is twice its size (the corners are size away from the middle).
+			p.Size = new Vector3( b.Width * 2 * hack, b.Height * 2 * hack, 1 );
+			p.Angles = new Angles( 0, 0, b.Angle );
+			float r = b.Color.r / 255f, gr = b.Color.g / 255f, bl = b.Color.b / 255f, a = b.Color.a / 255f;
+			if ( !usesVertexColor )
+				(r, gr, bl, a) = (1, 1, 1, 1);
+			r *= stageColor.x; gr *= stageColor.y; bl *= stageColor.z; a *= stageColor.w;
+			p.Color = additive
+				? new Color( MathF.Pow( r, addExponent ), MathF.Pow( gr, addExponent ), MathF.Pow( bl, addExponent ), 1 )
+				: new Color( Linear( r ), Linear( gr ), Linear( bl ), a );
+			p.Alpha = 1;
+		}
+	}
+
+	/// <summary>Nothing of it is drawn (it's out of sight or done).</summary>
+	public void Clear()
+	{
+		if ( mesh is not null )
+			mesh.Clear();
+		if ( effect is not null )
+		{
+			var list = effect.Particles;
+			while ( list.Count > 0 )
+				effect.Terminate( list[^1] );
+			// Not stepped by the engine while there's nothing of it
+			if ( holder.IsValid() && holder.Enabled )
+				holder.Enabled = false;
+		}
+	}
+
+	public void Dispose()
+	{
+		mesh?.Delete();
+		mesh = null;
+		holder?.Destroy();
+		holder = null;
+		effect = null;
+	}
+}
+
+/// <summary>
+/// One stage's quads, made each time it's drawn for the camera drawing it (so they face whichever camera that is) with the
+/// stage's material, through the mount's shader. Translucent by its flags, so the engine sorts it among what's
+/// translucent and keeps it out of the depth prepass (the mount's materials aren't seen as translucent by themselves;
+/// see <see cref="Doom3TranslucentDraws"/>).
+/// </summary>
+internal sealed class Doom3ParticleMesh : SceneCustomObject
+{
+	readonly Material material;
+	readonly ParticleStage stage;
+	ParticleGen[] particles = [];
+	int count;
+	Transform entity;
+	ParticleContext context;
+	readonly List<ParticleVertex> quads = [];
+	readonly List<Vertex> vertices = [];
+	BBox localBounds;
+
+	public Doom3ParticleMesh( SceneWorld world, Material material, ParticleStage stage, bool translucent ) : base( world )
+	{
+		this.material = material;
+		this.stage = stage;
+		localBounds = Doom3ParticleDraw.BoundsOf( stage );
+		Flags.IsTranslucent = translucent;
+		Flags.IsOpaque = !translucent;
+		Flags.CastShadows = false;
+		RenderingEnabled = false;
+	}
+
+	float depthHack;
+
+	public void Set( List<ParticleGen> list, Transform transform, in ParticleContext ctx, float hack )
+	{
+		depthHack = hack;
+		if ( particles.Length < list.Count )
+			particles = new ParticleGen[Math.Max( list.Count, particles.Length * 2 )];
+		list.CopyTo( particles );
+		count = list.Count;
+		entity = transform;
+		context = ctx;
+		RenderingEnabled = count > 0;
+		if ( count > 0 )
+		{
+			// Smoke's particles each keep the place they were let go from (in the world, the entity being none)
+			// Turned with the emitter's axes, so as far as the box reaches every way
+			float reach = MathF.Max( localBounds.Mins.Length, localBounds.Maxs.Length );
+			var last = particles[0].Origin;
+			var box = BBox.FromPositionAndSize( last, reach * 2 );
+			for ( int i = 1; i < count; i++ )
+			{
+				var origin = particles[i].Origin;
+				if ( origin == last )
+					continue;
+				last = origin;
+				box = box.AddBBox( BBox.FromPositionAndSize( origin, reach * 2 ) );
+			}
+			Bounds = Transformed( box, transform );
+		}
+	}
+
+	static BBox Transformed( BBox box, Transform transform )
+	{
+		var result = BBox.FromPositionAndSize( transform.PointToWorld( box.Center ), 0 );
+		foreach ( var corner in box.Corners )
+			result = result.AddPoint( transform.PointToWorld( corner ) );
+		return result;
+	}
+
+	public void Clear()
+	{
+		count = 0;
+		RenderingEnabled = false;
+	}
+
+	public override void RenderSceneObject()
+	{
+		if ( count == 0 || material is null )
+			return;
+		var ctx = context;
+		var inverse = entity.Rotation.Inverse;
+		var camera = Graphics.CameraRotation;
+		ctx.ViewForward = inverse * camera.Forward;
+		ctx.ViewLeft = inverse * camera.Left;
+		ctx.ViewUp = inverse * camera.Up;
+		ctx.ViewOrigin = entity.PointToLocal( Graphics.CameraPosition );
+
+		quads.Clear();
+		for ( int i = 0; i < count; i++ )
+			ParticleSim.Create( stage, particles[i], ctx, quads );
+		if ( quads.Count == 0 )
+			return;
+
+		vertices.Clear();
+		var normal = -camera.Forward;
+		var tangent = new Vector4( camera.Left, 1 );
+		var eye = Graphics.CameraPosition;
+		float hack = Doom3ParticleDraw.DepthHackScale( depthHack, entity.Position, eye, camera.Forward );
+		for ( int q = 0; q + 3 < quads.Count; q += 4 )
+		{
+			var v0 = ToVertex( quads[q], normal, tangent, eye, hack );
+			var v1 = ToVertex( quads[q + 1], normal, tangent, eye, hack );
+			var v2 = ToVertex( quads[q + 2], normal, tangent, eye, hack );
+			var v3 = ToVertex( quads[q + 3], normal, tangent, eye, hack );
+			vertices.Add( v0 ); vertices.Add( v1 ); vertices.Add( v2 );
+			vertices.Add( v1 ); vertices.Add( v3 ); vertices.Add( v2 );
+		}
+		Graphics.Draw( vertices, vertices.Count, material );
+	}
+
+	Vertex ToVertex( in ParticleVertex v, Vector3 normal, Vector4 tangent, Vector3 eye, float hack ) => new( eye + (entity.PointToWorld( v.Position ) - eye) * hack )
+	{
+		Normal = normal,
+		Tangent = tangent,
+		TexCoord0 = new Vector4( v.St.x, v.St.y, 0, 0 ),
+		Color = v.Color,
+	};
+}
