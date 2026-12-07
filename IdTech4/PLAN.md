@@ -903,6 +903,7 @@ The user played Doom 3 content on Sandbox's flatgrass (`scenes/sandbox.scene`) a
 - See-through square still on the plasma gun (always) and on the BFG (while firing); the other weapons are clean. `HideFlashes` only hides surfaces whose every stage has a parm condition, so it misses these. Candidates from the game's files, not confirmed:
   - The GUI screen quads: `textures/common/entityGui` on `viewplasmagun.md5mesh`, and `models/weapons/bfg/bfg_screen` (`guiSurf entity`, no stages) on `viewbfg.md5mesh`. The mount puts no GUI on view models yet (2d).
   - On the BFG, the additive 4-vertex quads `models/weapons/bfg/bfg_flare1` and `bfgblast2`, which have no parm condition.
+  - The user says the BFG's is its muzzle flash, not the GUI, which points at `bfg_flare1` / `bfgblast2` there. The plasma gun's is still open.
   - This also means the agent's "no square on any of the 11 weapons" was wrong for these two.
 - Third person: the weapon's world model floats in the air some metres ahead of the player instead of sitting in the hand (flatgrass). Its lighting is fine. Whether 2a changed this is unknown; the third-person view was already broken before it.
 
