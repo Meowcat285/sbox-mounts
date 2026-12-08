@@ -1479,7 +1479,7 @@ Open / differs
 **Package M1, stage 1: the camera mirror, mount side (2026-12-08; committed). Connects, follows and saves pairs; no form yet.**
 
 - **Reviewed by the main session:** both source files read; `dotnet build` 0 errors on net11.0; `landmarks.md`, the sheets of pairs 2 and 4 (packaged) and the marked image of pair 20 looked at: edges of lit surfaces coincide. Everything else below is the agent's word. `Sandbox.WebSocket` raises `OnMessageReceived` from its receive loop without leaving the caller's context (no `ConfigureAwait`/`Task.Run` in `Utility/WebSocket.cs`), so the unguarded queue is taken to be main-thread only; not tested under load.
-- **Not tested:** port 8080; a map change inside one dhewm3 process; the user's F8/F4 keys end to end; the live window's picture (hidden desktop); whether the off-screen render's exposure equals the live window's; multiplayer (the mirror moves only the local camera).
+- **Not tested:** a capture while the camera moves (every measured spot had a still camera; by the engine's code it is right: `CameraComponent.UpdateCameraProjection` draws from the camera's own values once they differ from what was composed, and `SaveCapture` sets them to the capture's view); port 8080; a map change inside one dhewm3 process; the user's F8/F4 keys end to end; the live window's picture (hidden desktop); whether the off-screen render's exposure equals the live window's; multiplayer (the mirror moves only the local camera).
 - **What's there.** `IdTech4/Code/Mirror/` only: `Doom3Mirror.cs` (a GameObjectSystem: connection, map check, follow state, captures, plus `Doom3MirrorCamera`, the camera modifier it makes) and `MirrorMessages.cs` (`hello`, `view`/`capture` parsed). No hook in shared code: the engine makes the system for every scene, and the system makes its own NotSaved, NotNetworked object for the modifier. Removing the folder removes it.
 - **Switches.**
   - `doom3_mirror 1` turns it on; `doom3_mirror_port` sets the port (default 8080, the user's dhewm3; tests used 8443). Default off: seen as False in a fresh editor session.
@@ -1511,6 +1511,9 @@ Open / differs
 
 **Package M1, stage 2 (next): the form and the pair record.**
 - The form: a ScreenPanel the mirror opens on each capture (summary, description, tick boxes read from `KNOWN_DEFICIENCIES.md`'s labels, "differs" and "differs because not done"), written into the pair's JSON. The mirror must spare it from its own panel hiding. Open question for the user: the form needs keyboard focus in s&box while they play in dhewm3, so either they switch windows after a capture, or notes are filled in later from a list of unnoted pairs.
+- First test of the stage: a capture while the camera moves.
+- The tick-box labels: mount code can't read `KNOWN_DEFICIENCIES.md` from the repo (only `FileSystem.Data` and the mount's own files), so the list has to ship with the mount (an asset or embedded text) or be copied into the data folder; decide in the brief.
+- The form opens on capture and also from a list of pairs without a note, so it works whether or not the user switches windows.
 - Both pictures side by side in the form when dhewm3's `mirror_dir` is inside the data folder.
 - Pair names that can't collide: the mount's own running number or a timestamp, with dhewm3's pair number as a field.
 - Stage 3 after it: time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names).
