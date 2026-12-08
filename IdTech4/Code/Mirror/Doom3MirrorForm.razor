@@ -1,0 +1,244 @@
+@namespace IdTech4.Mirror
+@using Sandbox;
+@using Sandbox.UI;
+@inherits PanelComponent
+
+<root>
+	@if ( Showing == Mode.Pair && record is not null )
+	{
+		<div class="header">
+			<label class="title">@Title</label>
+			<div class="grow"></div>
+			@if ( message is not null )
+			{
+				<label class="warn">@message</label>
+			}
+			<div class="btn" onclick=@ShowList>Pairs without a note (@unnoted.Count(x => x != pairId))</div>
+			<div class="btn quiet" onclick=@Close>Close without saving</div>
+		</div>
+
+		<div class="body">
+			<div class="pictures">
+				<div class="row">
+					<div class="toggle @(!flip && !stacked ? "on" : "")" onclick=@(() => SetView( false, false ))>Side by side</div>
+					<div class="toggle @(!flip && stacked ? "on" : "")" onclick=@(() => SetView( false, true ))>Above each other</div>
+					<div class="toggle @(flip ? "on" : "")" onclick=@(() => SetView( true, stacked ))>Flip</div>
+					@if ( flip )
+					{
+						<div class="btn" onclick=@FlipPicture>Show @(flipShowsSbox ? "dhewm3" : "s&box")</div>
+					}
+					<div class="toggle @(sboxWithoutPost ? "on" : "")" onclick=@TogglePost>@("s&box without post-processing")</div>
+					<div class="grow"></div>
+					<label class="dim">dhewm3's picture @Dhewm3Status</label>
+				</div>
+
+				@if ( flip )
+				{
+					<div class="pair">
+						<div class="picture">
+							<label>@(flipShowsSbox ? SboxLabel : "dhewm3") (the Show button flips; drag on the picture to draw a box)</label>
+							<div class="frame">
+								@if ( (flipShowsSbox ? SboxShown : dhewm3Picture) is { } shown )
+								{
+									<MirrorPictureView Form=@this Picture=@shown />
+								}
+								else
+								{
+									<div class="missing">no picture: @(flipShowsSbox ? "the mount's wasn't saved" : Dhewm3Status)</div>
+								}
+							</div>
+						</div>
+					</div>
+				}
+				else
+				{
+					<div class="pair @(stacked ? "stacked" : "")">
+						<div class="picture">
+							<label>dhewm3</label>
+							<div class="frame">
+								@if ( dhewm3Picture is not null )
+								{
+									<MirrorPictureView Form=@this Picture=@dhewm3Picture />
+								}
+								else
+								{
+									<div class="missing">@Dhewm3Status</div>
+								}
+							</div>
+						</div>
+						<div class="picture">
+							<label>@SboxLabel</label>
+							<div class="frame">
+								@if ( SboxShown is not null )
+								{
+									<MirrorPictureView Form=@this Picture=@SboxShown />
+								}
+								else
+								{
+									<div class="missing">the mount's picture wasn't saved</div>
+								}
+							</div>
+						</div>
+					</div>
+				}
+			</div>
+
+			<div class="fields">
+				<div class="section">
+					<label class="head">Summary</label>
+					<TextEntry Value:bind=@Summary Placeholder="one line: what differs, or that it looks the same" />
+				</div>
+
+				<div class="section verdict">
+					<label class="head">Verdict</label>
+					<div class="wrap">
+						<div class="toggle @(verdict == "same" ? "on" : "")" onclick=@(() => SetVerdict( "same" ))>Looks the same</div>
+						<div class="toggle @(verdict == "only known" ? "on" : "")" onclick=@(() => SetVerdict( "only known" ))>Differs only by known deficiencies</div>
+						<div class="toggle @(verdict == "new" ? "on" : "")" onclick=@(() => SetVerdict( "new" ))>Differs, and something is new</div>
+					</div>
+				</div>
+
+				<div class="section">
+					<label class="head">Differs only because of a known deficiency</label>
+					@if ( known is null || known.Items.Count == 0 )
+					{
+						<label class="warn">@(known?.Problem ?? "the list has no lines")</label>
+					}
+					else
+					{
+						<label class="dim">from @known.Source@(known.Updated is null ? "" : $", last updated {known.Updated}")</label>
+						@foreach ( var group in known.Groups )
+						{
+							var items = known.Items.Where( x => x.Group == group ).ToList();
+							if ( items.Count == 0 ) continue;
+							<label class="group">@group</label>
+							<div class="wrap">
+								@foreach ( var item in items )
+								{
+									var key = Key( item.Group, item.Label );
+									<div class="toggle @(ticked.Contains( key ) ? "on" : "")" title=@item.Text onclick=@(() => Toggle( ticked, key ))>@item.Label</div>
+								}
+							</div>
+						}
+					}
+				</div>
+
+				<div class="section">
+					<label class="head">Differs and is new (one per line)</label>
+					<TextEntry class="tall" Multiline=@true Value:bind=@NewDifferences Placeholder="e.g. the door's frame is brighter than the game's" />
+				</div>
+
+				<div class="section">
+					<label class="head">Kind</label>
+					<div class="wrap">
+						@foreach ( var kind in Kinds )
+						{
+							<div class="toggle @(kinds.Contains( kind ) ? "on" : "")" onclick=@(() => Toggle( kinds, kind ))>@kind</div>
+						}
+					</div>
+					<label class="head">How much</label>
+					<div class="wrap">
+						@foreach ( var s in Severities )
+						{
+							<div class="toggle @(severity == s ? "on" : "")" onclick=@(() => SetSeverity( s ))>@s</div>
+						}
+					</div>
+					<label class="head">Where in the picture</label>
+					<div class="area">
+						@foreach ( var line in AreaGrid )
+						{
+							<div class="row">
+								@foreach ( var a in line )
+								{
+									<div class="toggle @(areas.Contains( a ) ? "on" : "")" title=@a onclick=@(() => Toggle( areas, a ))></div>
+								}
+							</div>
+						}
+					</div>
+				</div>
+
+				<div class="section">
+					<label class="head">Boxes (@Regions.Count): drag on a picture to draw one; drag a box to move it, its lower right corner to resize</label>
+					@for ( int n = 0; n < Regions.Count; n++ )
+					{
+						var index = n;
+						var region = Regions[index];
+						<div class="regionrow @(Selected == index ? "selected" : "")" onclick=@(() => Select( index ))>
+							<div class="row">
+								<label class="num">@(index + 1)</label>
+								<TextEntry class="grow" Value=@region.Comment OnTextEdited=@(( string t ) => SetRegionComment( index, t )) Placeholder="what's in this box" />
+								<div class="btn quiet" onclick=@(() => DeleteRegion( index ))>Delete</div>
+							</div>
+							<div class="row">
+								<label class="dim">about</label>
+								@foreach ( var about in new[] { "dhewm3", "mount", "both" } )
+								{
+									<div class="toggle @(region.About == about ? "on" : "")" onclick=@(() => SetRegionAbout( index, about ))>@about</div>
+								}
+								<label class="dim">@($"{region.X:0},{region.Y:0}  {region.Width:0}x{region.Height:0} px")</label>
+							</div>
+							@if ( region.KnownLabel is not null && Selected != index )
+							{
+								<label class="dim">known deficiency: @region.KnownLabel</label>
+							}
+							@if ( Selected == index && known is not null && known.Items.Count > 0 )
+							{
+								<label class="dim">known deficiency for this box (optional)</label>
+								<div class="wrap">
+									@foreach ( var item in known.Items )
+									{
+										<div class="toggle @(region.KnownLabel == item.Label && region.KnownGroup == item.Group ? "on" : "")" title=@item.Text onclick=@(() => SetRegionKnown( index, item ))>@item.Label</div>
+									}
+								</div>
+							}
+						</div>
+					}
+				</div>
+
+				<div class="section">
+					<label class="head">Description</label>
+					<TextEntry class="taller" Multiline=@true Value:bind=@Description Placeholder="anything else: where to look, what you think it is" />
+				</div>
+			</div>
+		</div>
+
+		<div class="footer">
+			<div class="btn primary" onclick=@(() => Save( false ))>Save</div>
+			<div class="btn primary" onclick=@(() => Save( true ))>Save and open the next without a note</div>
+			<div class="grow"></div>
+			<label class="dim">The note goes into @MirrorPairs.FullPathOf( pairId, MirrorPairs.RecordFile )</label>
+		</div>
+	}
+	else if ( Showing == Mode.List )
+	{
+		<div class="header">
+			<label class="title">Camera mirror pairs @(listAll ? "" : "without a note")</label>
+			<div class="grow"></div>
+			@if ( message is not null )
+			{
+				<label class="warn">@message</label>
+			}
+			<div class="toggle @(listAll ? "on" : "")" onclick=@ToggleListAll>Show noted pairs too</div>
+			<div class="btn quiet" onclick=@Close>Close</div>
+		</div>
+		<label class="dim">Newest first. @unnoted.Count without a note. Click one to open it. F7 (or doom3_mirror_notes) opens this.</label>
+		<div class="list">
+			@if ( listed.Count == 0 )
+			{
+				<label class="dim">none</label>
+			}
+			@foreach ( var (id, r) in listed )
+			{
+				var noted = MirrorPairs.HasNote( r );
+				<div class="item @(noted ? "noted" : "")" onclick=@(() => ShowPair( id ))>
+					<label>@id</label>
+					<label>@Describe( id, r )</label>
+					@if ( noted )
+					{
+						<label>note: @((string)r["note"]?["summary"])</label>
+					}
+				</div>
+			}
+		</div>
+	}
+</root>

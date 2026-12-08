@@ -4,7 +4,29 @@ using IdTech4.Formats;
 namespace IdTech4.Mirror;
 
 /// <summary>
-/// dhewm3's <c>hello</c> (camera mirror protocol 1, see the doom3-camera-mirror skill): which game and map it runs and
+/// dhewm3's <c>image</c> (protocol 2): its PNG of capture <see cref="Pair"/> follows as <see cref="Chunks"/> binary
+/// messages, <see cref="Bytes"/> in all, then <c>image_end</c>. Only <c>view</c>s come in between.
+/// </summary>
+sealed class MirrorImageStart
+{
+	public int Pair, Bytes, Chunks;
+	public string Format;
+
+	public static MirrorImageStart Parse( string text )
+	{
+		var json = JsonNode.Parse( text );
+		return new MirrorImageStart
+		{
+			Pair = (int?)json["pair"] ?? 0,
+			Bytes = (int?)json["bytes"] ?? 0,
+			Chunks = (int?)json["chunks"] ?? 0,
+			Format = (string)json["format"],
+		};
+	}
+}
+
+/// <summary>
+/// dhewm3's <c>hello</c> (camera mirror protocol 1 or 2, see the doom3-camera-mirror skill): which game and map it runs and
 /// the size of its window, which is also the size of its captures.
 /// </summary>
 sealed class MirrorHello
@@ -15,8 +37,13 @@ sealed class MirrorHello
 	public string Map;
 	public int Width, Height;
 	public float? FovX, FovY;
+	/// <summary>Protocol 2: whether dhewm3 sends each capture's PNG over the socket (<c>mirror_sendImage</c>).</summary>
+	public bool SendImage;
 	/// <summary>The message as it came, kept so that a pair's record has its exact text.</summary>
 	public string Raw;
+
+	/// <summary>Whether a <c>capture</c> will be followed by its picture (<c>image</c>, binary chunks, <c>image_end</c>).</summary>
+	public bool ImagesFollow => Protocol >= 2 && SendImage;
 
 	public static MirrorHello Parse( string text )
 	{
@@ -30,6 +57,7 @@ sealed class MirrorHello
 			Height = (int?)json["height"] ?? 0,
 			FovX = (float?)json["fov_x"],
 			FovY = (float?)json["fov_y"],
+			SendImage = (bool?)json["send_image"] ?? false,
 			Raw = text,
 		};
 	}

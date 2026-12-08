@@ -1,6 +1,6 @@
 # Doom 3 mount: known deficiencies
 
-One screen, one line each. For judging a comparison pair: a difference that is only one of these is "known", anything else is new. The capture form's tick boxes read this list (the text before the colon is the box's label). Details are in `PLAN.md`. Last updated 2026-12-08.
+One screen, one line each. For judging a comparison pair: a difference that is only one of these is "known", anything else is new. The capture form's tick boxes read this list (the text before the colon is the box's label; `##` headings group them). It lives in the mirror's folder because that's the only place the mount can read it from in the editor; a packaged game reads the copy the editor leaves in the data folder. Details are in `IdTech4/PLAN.md`. Last updated 2026-12-08.
 
 ## Missing (not in the mount at all)
 - NPCs and monsters: nobody is there, so no characters, their lights, shadows, sounds or scripted scenes
