@@ -1222,6 +1222,12 @@ Scratch: `bolts2\` (survey `survey.py` / `survey.txt`, LWO reader `lwopts.py`, g
 - Monster projectiles against dhewm3: not attempted (only the reflection launch above). Client-fired shots: not run.
 - Item D (numbers only): plasma trail particles from the eye, one shot level along +X. dhewm3 test map 37.4, 95.5, 141.5, 200.2, 246.4, 305.2 (particle 0 at the bolt's launch-tic position; muzzle smoke 24.7). Mount, MP host editor on flatgrass: 36.7, 75.9, 130.2, 184.5, 231.2, 285.6 (muzzle smoke 23.4; launch 25.9 from the eye). Particles 1+ are 15–20 units nearer than the game's. The frame-change haze metric wasn't re-measured.
 
+**Reported by the user during P2 (2026-12-07), flatgrass in daylight; not fixed:**
+
+- **Muzzle flashes** of every weapon show two lobes with a wedge missing. Read from the files, not run: the flash is a `deform sprite` quad whose texcoords don't go around the quad (viewchaingun.md5mesh: (0,1), (0,0), (1,1), (1,0)); the mount places the corners and uses the game's triangles but keeps the model's texcoords. Whether Doom3.exe (0x4C2460) writes the texcoords, and which, is to be read. Given to the P2 round 2 agent.
+- **Muzzle smoke** (chaingun) is near black over sunlit grass. Smoke against a bright background was never compared with dhewm3. Candidates: the material's blend darkens by design (then the game looks the same), or the mount's shader draws it unlit where there are no Doom 3 light records. Given to the P2 round 2 agent.
+- **Specular highlights show triangles** on Doom 3 models lit by s&box's own lights (sun): the highlight breaks along triangle edges on flat panels. Not looked into beyond the shader's text: the sun's term (`surface.shader`, after the Doom 3 lights' loop) uses the same interpolated tangent frame as Doom 3's lights, so either the frame itself is discontinuous across triangles (`Surface3D.BuildFrames`, mirrored texcoords, the tangent's sign) and the brighter sun only shows it, or the game does the same. To do after P2: reproduce with one model and one light, compare with dhewm3 under a bright light at the same angle, look at the tangent frames in the tools view.
+
 **Package P3 (planned): brass (asked for by the user 2026-12-07; not started, after P2):**
 
 - **State:** the `ejectBrass` script call is accepted and does nothing (`Weapons/WeaponScript.cs`, dll 0x100a3140). The weapon keys `def_ejectbrass` and `ejectBrassDelay` are not read.
