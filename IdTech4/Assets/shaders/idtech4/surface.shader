@@ -606,9 +606,16 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			if ( q <= 0.0 )
 				continue;
 
+			// Outside its box (a point light's) or its pyramid between start and end (a projected one's) the game lights
+			// nothing (LightPlanes.TryProject; dhewm3 draws Mars City 1's hangar light_5253 nowhere in the start room, which
+			// is outside its box). The images are sampled clamped, so without this a light whose image isn't black at its
+			// edges lit everything in the engine light's sphere around it, which is far bigger than the box.
+			float2 st = float2( s, t ) / q;
+			if ( any( st < 0.0 ) || any( st > 1.0 ) || f < 0.0 || f > 1.0 )
+				continue;
+
 			float3 dsx = float3( dot( vPositionDdx, planeS.xyz ), dot( vPositionDdx, planeT.xyz ), dot( vPositionDdx, planeQ.xyz ) );
 			float3 dsy = float3( dot( vPositionDdy, planeS.xyz ), dot( vPositionDdy, planeT.xyz ), dot( vPositionDdy, planeQ.xyz ) );
-			float2 st = float2( s, t ) / q;
 			float2 stDdx = ( dsx.xy - st * dsx.z ) / q;
 			float2 stDdy = ( dsy.xy - st * dsy.z ) / q;
 			float3 projected = LightImage( (int)images.x, st, stDdx, stDdy );
