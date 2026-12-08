@@ -1433,7 +1433,13 @@ Open / differs
   restarts on clients (each machine rolls its own); RoE behaviour; the shared changes (Doom3Entity.Activate filter, aimed order,
   the frame loop's fx step) against other maps' content beyond what's above.
 
-**Reported by the user during P2 (2026-12-07), flatgrass in daylight; not fixed:**
+**Next, first thing (set by the user 2026-12-07 night): environment and GUIs near pixel-identical to Doom 3.**
+
+- **Goal:** a screenshot taken at the exact same position is near identical to the game's, for the environment and for GUIs. It comes before finishing P2, because it belongs to earlier packages (lighting, the surface shader, GUIs).
+- **Constraint to balance:** don't re-create what s&box already has in a slightly different form (shaders, code); the more of that, the less likely the mount is accepted upstream.
+- **How (proposed, not yet agreed in detail):** same-camera pairs first (doom3-reference-shots and doom3-gui-reference against the mount, lit and fullbright), compared by numbers per region. Each difference is then sorted: a mount defect, fixed; something the engine already provides, configured or used as it is (post-processing, exposure, probes) instead of a parallel implementation; or something only mount-specific code could match, brought to the user as a trade-off before it's built. Starting points: the user's three pairs and the GUI pair in the list below (light reaching surfaces the game leaves dark, colour casts on metal, saturation and contrast, glass haze, GUI layers drawn too strongly, the hand cursor).
+
+**Reported by the user during P2 (2026-12-07), flatgrass in daylight unless said; not fixed:**
 
 - **Muzzle flashes** of every weapon show two lobes with a wedge missing. Read from the files, not run: the flash is a `deform sprite` quad whose texcoords don't go around the quad (viewchaingun.md5mesh: (0,1), (0,0), (1,1), (1,0)); the mount places the corners and uses the game's triangles but keeps the model's texcoords. Whether Doom3.exe (0x4C2460) writes the texcoords, and which, is to be read. Given to the P2 round 2 agent.
 - **Muzzle smoke** (chaingun) is near black over sunlit grass. Smoke against a bright background was never compared with dhewm3. Candidates: the material's blend darkens by design (then the game looks the same), or the mount's shader draws it unlit where there are no Doom 3 light records. Given to the P2 round 2 agent.
