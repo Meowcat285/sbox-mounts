@@ -1555,7 +1555,7 @@ Open / differs
 
 **Package M1, stage 3 (next):** time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names). Re-shooting without dhewm3 now exists (`doom3_mirror_reshoot`, package F1).
 
-**Fidelity work from the user's first notes (2026-12-08, 22 pairs on Mars City 1), in order:** F1 scene darkness; F2 brightness of the same lights (start room) and faceted shading (0003, 0006, 0018, 0019, 0022); GUI animations running backwards (0009, 0012, 0020) and cursor blink (0011); light shape (0013 ceiling lit, 0002 fan shadow), light-image scrolling, `parallel` lights; GUI outlines, cut-off and misplaced text (0004, 0007, 0016, 0023); the video disk's missing disk (0010).
+**Fidelity work from the user's first notes (2026-12-08, 22 pairs on Mars City 1), in order:** F1 scene darkness; F2 brightness of the same lights (start room) and faceted shading (0003, 0006, 0018, 0019, 0022); GUI animations running backwards (0009, 0012, 0020) and cursor blink (0011); light shape (0013 ceiling lit, 0002 fan shadow), light-image scrolling, `parallel` lights; GUI outlines, cut-off and misplaced text (0004, 0007, 0016, 0023); the video disk's missing disk (0010). Added by the user after F1: 0001's fog lacks the game's slight orange tint (hangar fog light_5254 is `start_off`, black in the mount; F2 traced it: the intro cinematic camera turns it on at 51.5 s with colour (0.1, 0.03, 0), and the mount has no cinematic cameras, so this waits for Phase 6).
 
 **Package F1: scenes far darker (and in places brighter) than Doom 3 (2026-12-08; committed). Root cause: point lights lit from their origin instead of origin + `light_center`. Plus `doom3_mirror_reshoot`.**
 
@@ -1581,6 +1581,91 @@ Open / differs
 - **Regression checks:** 0005 and 0012 moved toward the game. Bound lights' records read (origin + centre, planes about the origin); not rendered on a swinging lamp. Flatgrass not run (the change only touches Doom 3 light records). Fog pass unchanged.
 - **Untested:** the reshoot command typed in a console, in a packaged game, and whether the 3-frame hold brings GUIs and particles along.
 - **Traps.** `run_csharp` must take the reshoot type from the play scene's own assembly after a hotload. `GetAllComponents` skips disabled components; walk `GetAllObjects(false)` with `FindMode.EverythingInSelf` to toggle them. After a shader edit the editor may log "Resource header version 7, expected 12"; combos still compiled at run time.
+
+**Package F2: the same lights too dim, and faceted models (2026-12-08; committed). Partly solved.**
+
+- **Fixed:** ASE models without vertex normals now get smooth normals, as the game draws them (the cones in 0006 and the toilets in 0018/0019).
+- **Found, not fixed:**
+  - 0003's dark bioscanner: its LightWave vertex normals differ from the game's. No smoothing rule found fits all the models tested, so `Lwo.cs` is unchanged.
+  - 0001's missing orange fog: script state, because the mount has no cinematic cameras.
+  - `noselfshadow` isn't honoured.
+- **Not diagnosed:** Part A on 0002, 0017, 0019's floor, 0022 and 0003's left half. The light maths is unproven either way: it was cleared only for the one light on the bioscanner.
+- **Reviewed by the main session:** the diff of `Ase.cs` and `Geometry.cs` read; the 0019 sheet looked at (toilet smoother, bowl still dark). The zero normal reaching `MapLoader`'s area probe only makes that last-resort probe test the vertex itself. Every other number below is the agent's.
+
+- **Method: one light at a time, on both sides.**
+  - dhewm3: `+set r_singleLight <light_def> +set r_shadows 0` (and `r_skipBump 1` for flat bump maps), passed on the command line. These are the engine's own cvars. Light_def numbers come from the `lights=1` dump.
+  - Mount: every other engine light off, and the kept light's shadows off.
+  - Pair 0003, light_4767 (`squareishlight`) alone: game 15.0, mount 9.5 mean.
+  - The loss sat in sharp-edged black bands. Hiding func_static_5105 showed every band is on `bioscanner.lwo`: its pole and ribbed panel are model texture, not wall.
+  - With the bump map flattened on both sides, the game still lit the pole and the mount didn't. So the vertex normals differ. The light, its images and the colour maths are not the cause on this model.
+  - `r_showTangentSpace` works in the capture build. Its colours carry the texture, so it wasn't used for numbers.
+
+- **LightWave normals: the open question.** Offline ray casts of the LWO at its entity's origin and rotation, against the game's flat-bump single-light picture (`tools/lworay.py` in the F2 scratch: correlation of N·L × projection × falloff with game lit/fullbright).
+
+  | model (pair, SMAN) | mount's rule (split at texture seams) | smoothed by position across seams | other results |
+  |---|---|---|---|
+  | bioscanner (0003, 0) | 0.47 | 0.69 | flat 0.46; creases at 30-89° 0.47-0.57; crease at 120° 0.69 |
+  | comrack (0022, 80; light_4959 alone) | 0.96 | 0.77-0.88 | flat and every crease up to 89° also 0.96 |
+  | compcart (0012, 89.5; light_4791) | 0.677 | 0.680 | crease at SMAN+1° 0.681; flat 0.45 |
+
+  - The bioscanner needs smoothing across texture seams and creases of over 90°. The comrack must keep its 90° box edges.
+  - Tried in the mount, then reverted:
+    - Smoothing every LWO by position: fixed 0003 (cell 15.6 → 13.5), broke 0022's comrack (5.1 → 8.8).
+    - A crease at SMAN: flattened 0012's rail.
+    - Smoothing only SMAN-0 surfaces across seams: fixed 0003 (→ 13.3), but darkened the door frames, which are also SMAN 0. In the pixels it changed, the error went from 21.9 to 37.4 on 0015 and from 8.4 to 18.5 on 0001.
+  - Cross-seam smoothing also helped in places: 0017's changed pixels went from 16.0 to 7.5, and 0012's cell from 9.5 to 5.2 with every LWO smoothed. The door frames were judged from bump-mapped pictures only, so tangents are confounded there. Only the bioscanner and the comrack had flat-bump tests.
+  - Both the bioscanner and mcdoor2frame have UVs only in `VMAD` maps named per surface; the comrack and compcart also have a `VMAP`. That doesn't separate the bioscanner from the door frames either.
+  - Real seams, not float noise: 206 of the bioscanner's positions keep several UVs even at a 0.05 tolerance.
+  - The method is weak on the bioscanner itself: the mount's own normals predict the mount's picture at only 0.39.
+  - Next: the same flat-bump test on `mcdoor2frame.lwo`, plus the tangent frames. The bioscanner is renderbumped, so its look depends on the game's tangents too. Or read Doom3.exe's LWO-to-surface code (allowed) instead of fitting rules.
+  - 340 of the game's 716 LWO files have a SMAN-0 surface. Don't change the rule on three samples.
+- **ASE (the fix).**
+  - cone.ASE, toilet.ase, tippy_toilet.ase, turinal.ASE and urinal2.ase are among the 22 of 168 ASE files with no `*MESH_VERTEXNORMAL`.
+  - The mount gave each triangle its own normal (faceted). Now their normals come from the triangles, smoothed by position (the path `Surface3D.BuildFrames` already had).
+  - Seen: the cones (0006) now look like the game's. The toilet (0019) is far smoother; its bowl is still dark (not looked into), and the game keeps a crease at the toilet's front that the mount now smooths. Smoothing groups aren't read.
+  - Code: `Formats/Ase.cs` gives a corner without a file normal zero; `Formats/Geometry.cs` `BuildFrames` uses the position-welded normal where the normal is zero.
+- **Before/after** (no post-processing; mean luminance; cell = mean |mount − game| over 4x3). Before is a fresh play session on the old code (engine 26.12.08-36070c4); after is a fresh editor on the ASE-only code. Steam updated the engine to 26.12.08-ace0d88 in between. The pairs the change can't touch moved by 0.1 at most.
+
+  | pair | game | before | after | cell before | cell after | changed pixels: error to game before → after |
+  |---|---|---|---|---|---|---|
+  | 0001 | 14.9 | 7.3 | 7.3 | 7.7 | 7.7 | 284 px, 17.3 → 8.9 |
+  | 0002 | 17.5 | 8.2 | 8.5 | 9.4 | 9.1 | GUI screens and fan (time), not ASE |
+  | 0003 | 28.8 | 14.0 | 14.0 | 15.6 | 15.6 | 438 px |
+  | 0005 | 50.1 | 57.9 | 58.0 | 10.4 | 10.3 | 13851 px, 23.2 → 29.9 (not attributed; GUIs and particles run on the mount's clock) |
+  | 0006 | 20.2 | 16.6 | 16.9 | 4.8 | 4.5 | cones: 36.3 → 14.3 |
+  | 0012 | 70.6 | 68.6 | 68.6 | 9.5 | 9.5 | 38.5 → 37.0 |
+  | 0014 | 32.4 | 29.0 | 29.3 | 3.5 | 3.2 | 5.7 → 5.0 |
+  | 0015 | 44.2 | 48.2 | 48.2 | 8.8 | 8.8 | 42 px |
+  | 0017 | 20.7 | 16.0 | 16.0 | 4.7 | 4.7 | none |
+  | 0018 | 18.6 | 12.8 | 13.3 | 5.9 | 5.3 | washroom models: 33.6 → 5.4 |
+  | 0019 | 6.0 | 2.3 | 2.6 | 3.7 | 3.5 | toilets: 18.2 → 6.8 |
+  | 0021 | 22.7 | 23.7 | 23.7 | 4.4 | 4.4 | 222 px |
+  | 0022 | 25.0 | 19.9 | 19.9 | 5.1 | 5.1 | 1423 px, 24.3 → 13.1 |
+
+  F1's gains on 0014 and 0021 hold. The 22 ASE files without normals: washroom bsink, clamp, dryer, soap, tippy_bsink, tippy_toilet, toilet, tp, trashcan01, turinal, urinal2; filler cone, monitor, pc1, phone; base/misc emerlight, fireext; camera01, cannister, morgue/mlight; seneca reactorspinner and reactortube. The boxy ones (monitor, pc1, phone, dryer, soap, emerlight, camera01) may now be over-smoothed if the game reads smoothing groups. Only the cones and toilets were compared.
+- **Shadows: the largest Part A lead, sized, not diagnosed.** All engine lights' shadows off:
+
+  | pair | game | after | no shadows | cell after | cell no shadows |
+  |---|---|---|---|---|---|
+  | 0002 | 17.5 | 8.5 | 17.1 | 9.1 | 7.8 |
+  | 0003 | 28.8 | 14.0 | 24.3 | 15.6 | 11.0 |
+  | 0017 | 20.7 | 16.0 | 17.0 | 4.7 | 3.7 |
+  | 0019 | 6.0 | 2.6 | 2.6 | 3.5 | 3.4 |
+  | 0022 | 25.0 | 19.9 | 20.9 | 5.1 | 5.1 |
+
+  - In 0002 and 0003, the mount casts far more shadow than the game. Some of 0002 overshoots without shadows: the fan corner goes to 19.7 against the game's 3.0, because the game's fan shadow is the light's rotating image.
+  - Next: compare per light the dhewm3 dump's `shadow`/`shadow_local` casters with what casts in the mount: `noshadows` / `noselfshadow` materials, the entity key `noshadows`, models around their own light.
+- **Measured, not fixed:**
+  - **0001's orange fog: script state.** doom3-entity-trace (maplogic 1): hangar fog light_5254 goes on at 51.5 s with colour (0.1, 0.03, 0), distance 6000; its mover lifts it from z −1072 to −752 between 93 and 98 s. It is `target2` of the intro camera `marscity_cinematic_cam_6`. The mount has no cinematic cameras (Phase 6), so the fog stays black. With `Doom3Light.On()` called by hand, 0001 went from 7.3 to 10.8 mean, cell 7.7 to 4.3: the largest share of 0001's gap measured.
+  - **`noselfshadow`** (the bioscanner's material) isn't read, so the model shadows itself. With the bioscanner casting no shadows (on the smoothed-normals build), 0003's cell went from 13.3 to 11.3. The engine's shadow maps can't exclude a model's own shadow: turning the model's shadows off loses its shadow on the wall; the other way is a parallel shadow path. For the user.
+  - **0019's floor** is black in the mount and visibly lit in the game. Its only light, light_5364, hangs on a swinging lamp's joint, and re-shoots aren't synced in time, so this may be the lamp's phase. Not looked into.
+  - **Light-stage texture matrices:** not implemented, not measured.
+- **Not done:** a Doom 3 model on flatgrass under an s&box light (the user's original report; the "specular highlights show triangles" item below is unchanged); tangent frames against the game's.
+- **Traps:**
+  - `r_singleLight` takes the `light_def` index from the dump.
+  - Model caches may survive a play restart (untested: the editor was restarted every time after loader changes).
+  - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
+  - Bioscanner texture looks like wall: hide the models before blaming a wall.
 
 **Reported by the user during P2 (2026-12-07), flatgrass in daylight unless said; not fixed:**
 

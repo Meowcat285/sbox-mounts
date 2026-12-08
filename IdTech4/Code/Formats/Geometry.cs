@@ -13,7 +13,8 @@ public sealed class Surface3D
 	/// <summary>Null for those without any.</summary>
 	public Color32[] Colors { get; init; }
 
-	/// <summary>Null for those that are worked out from the triangles.</summary>
+	/// <summary>Null (or zero at a vertex) for those that are worked out from the triangles: smoothed with every triangle
+	/// of the surface in the same place, each counting the same.</summary>
 	public Vector3[] Normals { get; init; }
 
 	/// <summary>Up to four joints for each vertex and how much they move it, or null if there's no skeleton.</summary>
@@ -67,7 +68,7 @@ public sealed class Surface3D
 		var tangents = new Vector4[count];
 		for ( int i = 0; i < count; i++ )
 		{
-			var normal = isUnsmoothed ? normals[i] : Normals is not null ? Normals[i] : welded.GetValueOrDefault( Positions[i] );
+			var normal = isUnsmoothed ? normals[i] : Normals is not null && !Normals[i].IsNearlyZero() ? Normals[i] : welded.GetValueOrDefault( Positions[i] );
 			normal = normal.Normal;
 			if ( normal.IsNearlyZero() )
 				normal = Vector3.Up;
