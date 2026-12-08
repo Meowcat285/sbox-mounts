@@ -119,14 +119,16 @@ public static class Ase
 				if ( points.Any( x => !part.Positions.ContainsKey( x ) ) )
 					continue;
 				var corners = new SurfaceBuilder.Corner[3];
-				var flat = Vector3.Cross( part.Positions[points[1]] - part.Positions[points[0]], part.Positions[points[2]] - part.Positions[points[0]] ).Normal;
+				// A file without normals (cone.ASE, toilet.ase: 22 of the game's 168) leaves them to be worked out from the
+				// triangles, smoothed in each place (Surface3D.BuildFrames): the game draws those models smooth, where each
+				// triangle's own normal drew them faceted (package F2, pairs 0006, 0018, 0019).
 				var normals = part.Normals.GetValueOrDefault( index );
 				for ( int i = 0; i < 3; i++ )
 				{
 					var uv = part.TexCoordFaces.TryGetValue( index, out var uvs ) ? part.TexCoords.GetValueOrDefault( uvs[i] ) : default;
 					var color = part.ColorFaces.TryGetValue( index, out var colors ) && part.Colors.TryGetValue( colors[i], out var found ) ? found : Color32.White;
 					uv = info.Apply( uv );
-					corners[i] = new SurfaceBuilder.Corner( part.Positions[points[i]], normals is { Count: 3 } ? normals[i] : flat, new Vector2( uv.x, 1 - uv.y ), color );
+					corners[i] = new SurfaceBuilder.Corner( part.Positions[points[i]], normals is { Count: 3 } ? normals[i] : Vector3.Zero, new Vector2( uv.x, 1 - uv.y ), color );
 				}
 				builder.Add( info.Name, corners[0], corners[1], corners[2], part.Colors.Count > 0 );
 			}
