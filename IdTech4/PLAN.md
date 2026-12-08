@@ -1553,7 +1553,34 @@ Open / differs
 - **Left behind by the tests.** 14 test pairs in the live `data/facepunch/sandbox/doom3_mirror/pairs/`.
 - **For the user to decide:** where `KNOWN_DEFICIENCIES.md` lives (here, read live in the editor, or back in `IdTech4/` with no live read); whether the form opens on every capture by default; side by side or above each other as the default.
 
-**Package M1, stage 3 (next):** time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names).
+**Package M1, stage 3 (next):** time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names). Re-shooting without dhewm3 now exists (`doom3_mirror_reshoot`, package F1).
+
+**Fidelity work from the user's first notes (2026-12-08, 22 pairs on Mars City 1), in order:** F1 scene darkness; F2 brightness of the same lights (start room) and faceted shading (0003, 0006, 0018, 0019, 0022); GUI animations running backwards (0009, 0012, 0020) and cursor blink (0011); light shape (0013 ceiling lit, 0002 fan shadow), light-image scrolling, `parallel` lights; GUI outlines, cut-off and misplaced text (0004, 0007, 0016, 0023); the video disk's missing disk (0010).
+
+**Package F1: scenes far darker (and in places brighter) than Doom 3 (2026-12-08; committed). Root cause: point lights lit from their origin instead of origin + `light_center`. Plus `doom3_mirror_reshoot`.**
+
+- **Reviewed by the main session:** the diff of `Doom3LightRecord.cs` and `MapLoader.cs` read (the shader takes its light direction from the point the engine light sits at); build 0 errors; sheets of 0001 and 0014 looked at (0014's panel now close to the game; 0001's floor and stairs lit, still darker than the game). The rest is the agent's word.
+- **Cause.** Since 75e6b1e5 (2026-12-03) the light record's last texel, which the surface shader takes the light direction from, held the entity's `origin`; the engine light (shadows) sat at `origin + rotation * light_center`. The game lights from the moved point too: dhewm3's light dump (`doom3-reference-shots`, `lights=1`, pair 0001's camera) gives every point light's `global_light_origin` as `origin + center`, turned by the light's rotation (light_5258, yaw 90: center (-84,0,124) → offset (0,-84,124)); parallel lights get `origin + center * 100000`. Mars City 1's hangar fill light_5253 has its origin at z −172, under the walkway, and its centre at z 696: lit from the origin, every up-facing surface was black. Elsewhere the same mistake lit faces the game leaves dark (0014's panel hotspot, 0015's and 0021's walls). The older note "lighting comes from the origin; light_center doesn't move it" (2026-12-02, from Doom3.exe) was wrong; the disassembly wasn't redone.
+- **Not the fog lights.** The origin texel predates the fog pass by three days. The pass does darken 0001 a little (hangar fog light_5254 is `start_off`: black fog, distance 6000, as in dhewm3's dump): mean 7.3 → 9.0 with it off after the fix, game 14.9. Whether the game's fog had faded in by the capture time wasn't traced.
+- **Code.** `Doom3LightRecord.cs`: `Data(…, lightOrigin)` writes the point the light lights from; `WorldData` passes the object's `WorldPosition` (origin + turned centre for point lights, the origin for projected ones); the planes stay about the entity's origin. `MapLoader.AddLight`: static records get `go.WorldPosition`. `surface.shader`: comment only. `Mirror/MirrorReshoot.cs` (new): `doom3_mirror_reshoot <pair number or folder> [label]` checks the scene's map against the record, holds the main camera at the capture's view for 3 frames, hides the player's tags and ScreenPanels, renders with and without post-processing at the record's size, and writes `data/doom3_mirror/reshoots/<pair>_<label>.png`, `_nopost.png` and `.json`; never touches the pair folder. Game time isn't synced. Re-shooting 0001 reproduced the saved `sbox_nopost.png` to 0.1 per grid cell.
+- **Before/after** (no post-processing, mean luminance; "cell" = mean |mount − game| over a 4x3 grid; each set in a fresh editor session):
+
+  | pair | game | before | after | cell before | cell after |
+  |---|---|---|---|---|---|
+  | 0001 hangar | 14.9 | 5.9 | 7.3 | 9.1 | 7.6 |
+  | 0014 panel | 32.4 | 51.3 | 29.2 | 23.0 | 3.3 |
+  | 0015 | 44.2 | 57.1 | 48.2 | 14.6 | 8.8 |
+  | 0021 lounge | 22.7 | 37.8 | 23.7 | 16.7 | 4.4 |
+  | 0005 | 50.1 | 64.6 | 57.8 | 15.1 | 10.2 |
+  | 0012 | 70.6 | 75.4 | 68.4 | 20.5 | 9.4 |
+
+  0001's floor cells went from 0.8/1.3 to 11.4/15.3 (game 16.1/33.4 at 97.7 s; 10.6/21.6 in a scriptless dhewm3 shot at 1.45 s, when the light image's scroll has barely moved).
+- **Worse after the fix, a separate cause (next package):** start-room and other pairs, game / saved / after: 0002 17.5 / 11.9 / 8.5; 0003 28.8 / 17.6 / 13.8; 0017 20.7 / 16.3 / 16.0; 0019 6.0 / 2.4 / 2.3; 0022 25.0 / 21.6 / 19.9. dhewm3's dump at 0003's camera lists the same lights as the mount, at the same points: nothing is missing, so the same lights come out too dim: the shading maths (colour as pow(2c, 2.2), the shader's gamma handling, the falloff images).
+- **Still different, not fixed:** light-stage texture matrices ignored (`lights/cloudscroll2`'s scroll doesn't move); light_5262 and light_5351 are `parallel` in the game, point lights in the mount; normal lights ignore `light_origin`/`light_rotation` (known); 0021's shadow shapes differ; Sandbox's post-processing halves dark scenes (0001: 5.9 without, 2.8 with), for the user to decide.
+- **Seen, unexplained:** one contaminated shot of 0001 (after a hotload, lights toggled, an older engine build) came out at mean 15.1, close to the game; not reproduced.
+- **Regression checks:** 0005 and 0012 moved toward the game. Bound lights' records read (origin + centre, planes about the origin); not rendered on a swinging lamp. Flatgrass not run (the change only touches Doom 3 light records). Fog pass unchanged.
+- **Untested:** the reshoot command typed in a console, in a packaged game, and whether the 3-frame hold brings GUIs and particles along.
+- **Traps.** `run_csharp` must take the reshoot type from the play scene's own assembly after a hotload. `GetAllComponents` skips disabled components; walk `GetAllObjects(false)` with `FindMode.EverythingInSelf` to toggle them. After a shader edit the editor may log "Resource header version 7, expected 12"; combos still compiled at run time.
 
 **Reported by the user during P2 (2026-12-07), flatgrass in daylight unless said; not fixed:**
 

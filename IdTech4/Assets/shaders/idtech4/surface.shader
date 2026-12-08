@@ -596,7 +596,8 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			float4 planeQ = data.Load( int3( 2, 0, 0 ) );
 			float4 planeFalloff = data.Load( int3( 3, 0, 0 ) );
 			float4 images = data.Load( int3( 4, 0, 0 ) );
-			// The game lights from the light's origin; the engine's light is at its center, where shadows come from
+			// Where the game lights from: a point light's origin moved by light_center (where the engine's light is, and
+			// shadows come from too), a projected light's origin
 			vToLightWs = data.Load( int3( 5, 0, 0 ) ).xyz - vPositionWs;
 
 			// The projection divides by q (TXP); behind it the game has nothing to light
