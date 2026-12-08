@@ -90,6 +90,11 @@ public sealed class GameFiles : IDisposable
 	public IEnumerable<string> In( string folder, string extension ) =>
 		folders.TryGetValue( folder, out var contents ) ? contents.Where( x => x.EndsWith( extension ) ).Order( StringComparer.Ordinal ) : [];
 
+	/// <summary>The files in a folder and the folders under it, in order of their paths (RoE's fx decls are in fx/hunter/...).</summary>
+	public IEnumerable<string> InTree( string folder, string extension ) =>
+		folders.Where( x => x.Key == folder || x.Key.StartsWith( folder + "/", StringComparison.Ordinal ) )
+			.SelectMany( x => x.Value ).Where( x => x.EndsWith( extension ) ).Order( StringComparer.Ordinal );
+
 	public static string Normalize( string path ) => path.Trim().Replace( '\\', '/' ).TrimStart( '/' ).ToLowerInvariant();
 
 	public static string WithoutExtension( string path )

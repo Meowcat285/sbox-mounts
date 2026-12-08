@@ -678,6 +678,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				behavior = speaker;
 				break;
 			}
+			case "idEntityFx" or "idTeleporter":
+			{
+				// func_fx and func_teleporter (idTeleporter derives from idEntityFx; its teleport isn't done): its fx decl run
+				// as the game runs it (Doom3Fx), on every machine from the host's state.
+				go ??= Place( entity, false );
+				var fx = go.AddComponent<Doom3Fx>();
+				fx.Fx = value( "fx" );
+				behavior = fx;
+				break;
+			}
 			case "idActivator":
 			{
 				// Spawn 0x10051050: stay_on, start_off.

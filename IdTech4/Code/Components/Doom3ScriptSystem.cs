@@ -340,7 +340,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		droppedSinceUpdate = 0;
 		if ( !Scene.IsEditor )
 			UpdateDropShare( Time.Delta );
-		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && !globalsDirty || Scene.IsEditor )
+		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null || Scene.IsEditor )
 			return;
 		bool runs = Runs;
 		// Movers back where the last frame had them (they're drawn behind it, see DrawTime), for the frames' events and scripts.
@@ -360,6 +360,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			// that move by game time alone; the host's position of the rest reaches it through Doom3EntitySync.
 			int now = GameTime;
 			inFrame = true;
+			FrameTrace?.Invoke( frame, now );
+			RunFx( now );
 			if ( runs )
 				ServicePosted( now );
 			foreach ( var mover in physics.ToArray() )
@@ -883,6 +885,48 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	}
 
 	internal void RemovePhysics( IDoom3Physics mover ) => physics.Remove( mover );
+
+	/// <summary>Fx entities, which run their fx in every game frame on every machine (see <see cref="Doom3Fx"/>).</summary>
+	readonly List<Doom3Fx> fxs = [];
+
+	internal void AddFx( Doom3Fx fx )
+	{
+		if ( !fxs.Contains( fx ) )
+			fxs.Add( fx );
+	}
+
+	internal void RemoveFx( Doom3Fx fx ) => fxs.Remove( fx );
+
+	/// <summary>Tests only: called at the start of each game frame with the frame count and its game time, before anything runs in it.</summary>
+	internal static Action<long, int> FrameTrace { get; set; }
+
+	/// <summary>
+	/// The fx of a game frame: every fx entity's think (its Run), then their own posted events (kill, re-activation,
+	/// removal), as the game runs every entity's think before it services events. Before the frame's other events and
+	/// scripts, so an fx they activate first runs in the next frame (dhewm3: age 17 for an activation posted at spawn).
+	/// </summary>
+	void RunFx( int now )
+	{
+		if ( fxs.Count == 0 )
+			return;
+		long started = System.Diagnostics.Stopwatch.GetTimestamp();
+		var all = fxs.ToArray();
+		foreach ( var fx in all )
+			if ( fx.IsValid() )
+				fx.Think( now );
+		foreach ( var fx in all )
+			if ( fx.IsValid() )
+				fx.Service( now );
+		FxTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
+		FxFrames++;
+	}
+
+	/// <summary>For measuring: Stopwatch ticks spent running fx frames, and how many frames ran them, since the scene started.</summary>
+	internal long FxTicks { get; private set; }
+	internal long FxFrames { get; private set; }
+
+	/// <summary>How many fx entities are registered.</summary>
+	internal int FxCount => fxs.Count;
 
 	internal void Register( Doom3Entity entity )
 	{

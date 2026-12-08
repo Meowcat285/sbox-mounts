@@ -200,6 +200,9 @@ public sealed class MaterialDecl
 
 	MaterialDecl( string name ) => Name = name;
 
+	/// <summary>The <c>spectrum</c> keyword's number, 0 by default: lights only light surfaces of their own spectrum.</summary>
+	public int Spectrum { get; private set; }
+
 	/// <summary>Whether anything of it reads the parms of what it's drawn on.</summary>
 	public bool HasParms => Stages.Any( x => x.HasParms ) || DeformValues.Any( x => x.HasParms );
 
@@ -218,7 +221,7 @@ public sealed class MaterialDecl
 			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
 			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
 			HasUnsmoothedTangents = HasUnsmoothedTangents, CastsShadows = CastsShadows, Repeat = Repeat, Deform = Deform,
-			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage,
+			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage, Spectrum = Spectrum,
 		};
 		material.Stages = Stages.Select( x => x.Bind( parms, timeOffset ) ).ToList();
 		material.DeformValues = DeformValues.Select( x => x.Bind( parms, timeOffset ) ).ToArray();
@@ -288,10 +291,20 @@ public sealed class MaterialDecl
 			case "sort": Sort = lexer.Next().Text.ToLowerInvariant(); lexer.SkipLine(); break;
 			case "deform": ParseDeform( lexer, findTable ); break;
 			case "qer_editorimage": EditorImage = lexer.IsSameLine ? lexer.Next().Text : null; lexer.SkipLine(); break;
+			// A light and a surface light each other only with the same spectrum (dhewm3's light dump of fx/teleporter: its
+			// lights/spectrumlight, spectrum 1, lit 0 surfaces where lights/squareblast lit the floor). Read for fx lights.
+			case "spectrum":
+				if ( lexer.IsSameLine && Lexer.TryParse( lexer.Peek.Text, out float spectrum ) )
+				{
+					Spectrum = (int)spectrum;
+					lexer.Next();
+				}
+				lexer.SkipLine();
+				break;
 			default:
 				if ( SurfaceTypes.Declared.Contains( keyword ) ) SurfaceType = keyword;
 				// Nothing else makes a difference to how it looks.
-				else if ( !token.Is( "{" ) && keyword is "renderbump" or "description" or "decalinfo" or "spectrum" ) lexer.SkipLine();
+				else if ( !token.Is( "{" ) && keyword is "renderbump" or "description" or "decalinfo" ) lexer.SkipLine();
 				break;
 		}
 	}

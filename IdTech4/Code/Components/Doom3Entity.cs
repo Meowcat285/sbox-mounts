@@ -405,8 +405,11 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				}
 				break;
 		}
-		foreach ( var activatable in Components.GetAll<IDoom3Activatable>() )
-			activatable.Activate( activator );
+		// Its own, not those of entities bound to it, which are its children here (GetAll looks in descendants by default:
+		// activating func_door_161 activated an fx a script had bound to it, which the game doesn't).
+		foreach ( var activatable in Components.GetAll<IDoom3Activatable>().ToArray() )
+			if ( activatable is not Component c || c.Components.GetInAncestorsOrSelf<Doom3Entity>() == this )
+				activatable.Activate( activator );
 	}
 
 	/// <summary>

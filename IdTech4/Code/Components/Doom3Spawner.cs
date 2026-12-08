@@ -81,6 +81,33 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		return entity;
 	}
 
+	/// <summary>
+	/// The game's own spawns (idGameLocal::SpawnEntityDef from C++, such as idEntityFx::StartFx's), on the host: an entity
+	/// made from keys that have its <c>classname</c>, in the map that <paramref name="near"/> is in, sent to clients as
+	/// <c>sys.spawn</c>'s are. Gives null with a warning for an unknown class.
+	/// </summary>
+	internal Doom3Entity SpawnKeys( Doom3Entity near, Dictionary<string, string> args, IdTech4Mount mountOutside = null )
+	{
+		if ( !Doom3EntitySync.IsAuthority )
+			return null;
+		var className = args.GetValueOrDefault( "classname" ) ?? "";
+		var world = (near.IsValid() ? Doom3ScriptSystem.Get( Scene )?.WorldOf( near.GameObject ) : null) ?? OnlyWorld();
+		var mount = world?.Game ?? near?.Game ?? mountOutside;
+		if ( mount?.Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is null )
+		{
+			Log.Warning( $"Doom 3: Unknown classname '{className}'." );
+			return null;
+		}
+		int number = NextNumber( world );
+		var keys = new Dictionary<string, string>( args, StringComparer.OrdinalIgnoreCase );
+		var entity = Build( mount, world, number, keys );
+		if ( entity is null )
+			return null;
+		Doom3EntitySync.Get( Scene )?.Spawned( entity, keys );
+		entity.ConstructScriptObject();
+		return entity;
+	}
+
 	/// <summary>The only map's worldspawn in the scene, or null if there's none or several.</summary>
 	Doom3Entity OnlyWorld()
 	{
