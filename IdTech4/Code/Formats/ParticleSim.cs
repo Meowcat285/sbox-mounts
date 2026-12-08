@@ -377,23 +377,24 @@ public static class ParticleSim
 			g.Frac = g.Age / stage.Time;
 			var point = Origin( stage, ref g, context );
 
-			// Across the piece, facing the camera
+			// Across the piece (0x43cc3b..0x43cdf1): along = previous − point; n = along less its part along the view's forward
+			// axis V (the renderView's viewaxis[0], +0x28, turned into the entity's space), made unit; right = n × V, size long.
+			// V is the view's axis, not the direction to the camera: with the direction to the camera (as this read before) the
+			// cross product points the other way, every piece faced away and was culled with the quads' winding, and no aimed
+			// stage was drawn (seen 2026-12-07: sparks.prt worked out 64 particles and 256 vertices, nothing on screen).
 			var along = previous - point;
-			var toView = context.ViewOrigin - point;
-			var right = Vector3.Cross( along, toView );
-			float length = right.Length;
-			right = length > 0 ? right / length * size : Vector3.Zero;
+			var view = context.ViewForward;
+			var n = along - view * Vector3.Dot( view, along );
+			float length = n.Length;
+			var right = length > 0 ? Vector3.Cross( n / length, view ) * size : Vector3.Zero;
 			if ( i == 0 )
 				previousRight = right;
 
-			// The same corners and texture coordinates in the order that faces the camera as a view-oriented quad's do (the
-			// quads are drawn one-sided as (0,1,2)(1,3,2)): in the order previous − right, previous + right, ... every aimed
-			// piece faced away from the camera and was culled, so no aimed stage (sparks.prt and 243 others) was ever drawn
-			// (seen 2026-12-07, package P2: 64 particles and 256 vertices worked out, nothing on screen; drawn after this).
-			output.Add( new ParticleVertex { Position = previous + previousRight, St = new Vector2( s + width, t ), Color = color } );
+			// The exe's corners (0x43ce29..0x43cf56): previous − right, previous + right, point − right, point + right.
 			output.Add( new ParticleVertex { Position = previous - previousRight, St = new Vector2( s, t ), Color = color } );
-			output.Add( new ParticleVertex { Position = point + right, St = new Vector2( s + width, t + tStep ), Color = color } );
+			output.Add( new ParticleVertex { Position = previous + previousRight, St = new Vector2( s + width, t ), Color = color } );
 			output.Add( new ParticleVertex { Position = point - right, St = new Vector2( s, t + tStep ), Color = color } );
+			output.Add( new ParticleVertex { Position = point + right, St = new Vector2( s + width, t + tStep ), Color = color } );
 			t += tStep;
 			previous = point;
 			previousRight = right;

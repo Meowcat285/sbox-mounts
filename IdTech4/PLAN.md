@@ -1222,6 +1222,217 @@ Scratch: `bolts2\` (survey `survey.py` / `survey.txt`, LWO reader `lwopts.py`, g
 - Monster projectiles against dhewm3: not attempted (only the reflection launch above). Client-fired shots: not run.
 - Item D (numbers only): plasma trail particles from the eye, one shot level along +X. dhewm3 test map 37.4, 95.5, 141.5, 200.2, 246.4, 305.2 (particle 0 at the bolt's launch-tic position; muzzle smoke 24.7). Mount, MP host editor on flatgrass: 36.7, 75.9, 130.2, 184.5, 231.2, 285.6 (muzzle smoke 23.4; launch 25.9 from the eye). Particles 1+ are 15–20 units nearer than the game's. The frame-change haze metric wasn't re-measured.
 
+**Package P2: fx decls, state after two rounds (2026-12-07; committed, NOT finished)**
+
+Review (main session). Round 1 is commit bc9d3404, round 2 the commit after it. Stopped for the night at the user's wish with round 2 partway; nothing below is pushed.
+
+- Seen by me: both rounds' diffs read; build 0 errors, 66 warnings after each; `fx\shots\sheet_look600_al1.png` (sparks at the same place as dhewm3's, no warm light patch in the mount's frame); the client's teleporter shot `sbox.2026.12.07.21.13.59.png` (bolt and ring, no see-through square, broad diagonal stripes over the room); the chaingun's flash round after round 2 (`sbox.2026.12.07.21.59.54.png`), with a black smoke blob over it.
+- The agent's word: everything else, including all dll/exe addresses, the timeline diffs, the multiplayer snapshots, the sparks light analysis and the cost numbers.
+- Round 2 outcome: the sparks light is reported as no defect (the game has the same 93 ms sound lead; dhewm3's earlier light came from its trace running at 54% of real time while its sound clock ran in real time; the light is off at ages 87 to 144 ms in both by the material's table). The aimed strips now follow the exe (the view's forward axis, the exe's corner order), replacing round 1's winding swap. Muzzle flashes: skinned sprite and tube surfaces keep their own vertices and triangles, because the engine's compute skinning drops what the deform reads.
+- **Owed before P2 lands** (round 2 items not done): multiplayer for sparks (the sound-driven light colour and the sound on a client and a late joiner); the regression diffs for the shared changes (`Doom3Entity.Activate` filter, `RunFx` before the posted events) on alphalabs1's doors and movers; the teleporter's stripes against a dhewm3 pair; two other aimed effects from both sides and whether particle materials are two-sided in the exe; an editor timeline with the final code; a package build with round 2's code (the last package is round 1's); the pistol's flash, the sprite projectiles again and a world weapon's flash on a client.
+- **Smoke darkness: open, and the agent's finding disagrees with the user's.** The agent: the particle colours and alpha match the game within 0.012, the game's own particles layer is black at the core on a 0.8 background (stacked impact smoke), and a linear blend comes out lighter than the game's, not darker. The user: smoke is too dark and not transparent enough against the game, on Doom 3 maps too. No same-camera, same-background pair of the mount exists yet, so neither is shown. The agent stopped before the last two messages about this (particles in general; Doom 3 maps too) could be acted on.
+- `Doom3Fx.LightLog` is a debugging hook left in (null unless set by reflection).
+- Rules broken by the agent in both rounds: shell redirects, sed/cat/cp and inline Python for scratch files, two dhewm3 instances at once in round 1, a dhewm3 run overlapping one that wasn't its own in round 2. No project file was affected.
+
+The agent's section, as written (round 1 with round 2's additions):
+
+**Package P2: fx decls, func_fx and idEntityFx (2026-12-07, an Opus agent; round 1 committed as work in progress bc9d3404, round 2's changes not committed)**
+
+Round 2 changed: `Formats/ParticleSim.cs` (aimed strips as Doom3.exe builds them), `Resource/ModelLoader.cs` (skinned sprite/tube
+surfaces keep their own geometry), `Components/Doom3Fx.cs` (a debugging log hook, `Doom3Fx.LightLog`, null unless set by
+reflection). Round 2 scratch: `fx\round2\` (dhewm3 traces `d3\l1..l4`, `s1`, `s2`; the mount's light logs `mount\lightlog_*.txt`;
+`lightcurve.py`, `wavamp.py`; `cmp_look*.txt`, `cmp_cg2500.txt` from `harness cmpdump`).
+
+Scratch: `fx\` (survey `survey.txt`, `survey_raw.txt`, `survey_parser.txt`, `survey.py`; offline harness `harness\`; dhewm3 traces
+`d3\t1..t7*.trace.txt` and outputs `d3\*_out\`; the mount's timelines `mine\` (offline harness) and `mount\` (editor); editor
+scripts `cs\` (`fxtrace.cs`, `fxshot.cs`, `lookfg.cs`, `probe*.cs`, `kick.cs`, `cost.cs`); multiplayer `mp\` (`mprec.cs`,
+`snap.cs`, `hostload.cs`, traces, timelines, `snap_*.txt`); tools `events.py` (readable fx events), `mpcmp.py` (two machines'
+timelines by game time), `rename.py`, `sheet.py`, `strs.py`/`dwords.py` (PE strings and data); pictures `shots\`).
+
+What it is
+- `Formats/FxDecl.cs`: the decl parser, as Doom3.exe's (idDeclFX::Parse 0x431a00, ParseSingleFXAction 0x4308a0). Every key and
+  default, the types (light 0 incl. uselight, particle 1, decal 2, model 3 incl. useModel, sound 4, shake 5, attachlight 6,
+  attachentity 7, launch 8, shockwave 9), siblings (last earlier action of that name; uselight copies colour and radius),
+  `random` clearing the delay, `axis`/`angle` to axes. Decls registered in `Decls.Fxs`/`FindFx` from fx/** (RoE's subfolders),
+  names without their extension on both sides (dhewm3: `fx/sparks.fx` is the decl `fx/sparks`).
+- `Formats/FxRun.cs`: idEntityFx's Setup/Start/Run/CleanUp (gamex86.dll 0x10031b80, 0x10030200, 0x100306c0, 0x100301a0) and
+  the fade (0x1002fe30), engine-free, driving an `IFxWorld`. Single-precision timing as dhewm3 (0.2 s delays start on the
+  200 ms frame there; the original's x87 code would carry more precision).
+- `Formats/FxEntity.cs`: the entity around it: Spawn (0x10031da0), Activate (0x10031ee0), the kill and what follows it
+  (0x100302d0), as posted events; client-side Follow/ServiceClient.
+- `Formats/FxTimeline.cs`: the doom3-fx-trace schema writer (fx_start, fx_action start/end/free, fx_stop, fx samples).
+- `Components/Doom3Fx.cs`: the component (MapLoader gives it to idEntityFx and idTeleporter entities; StartFx spawns
+  func_fx through `Doom3Spawner.SpawnKeys`). Lights: PointLight + Doom3LightRecord, colour from the material's light stage
+  with parms (colour, 1, −time) and the fx entity's sound amplitude (lights/sparks_sound reads `sound`). Models: `.prt` by
+  Doom3Particles (parm 4 −time, fades on parms 0..2 via EntityColor), other files by ModelRenderer + Doom3ModelParms +
+  Reclassify. Sound on the entity's emitter (host). Shake: `Doom3ViewKick` (ICameraModifier). Launch: Doom3Projectile.Launch.
+- `Components/Doom3ScriptSystem.cs`: fx run in every game frame on every machine, before the frame's posted events and
+  scripts (`RunFx`: all thinks, then the fx entities' own events), `FrameTrace` hook, `FxTicks`/`FxFrames` counters.
+- `Components/Doom3EntitySync.cs`: record 16, an fx entity's state (start, kill time, delays) by number, kept for joiners.
+- `Doom3EntityEvents`: script event `startFx` (idEntity::Event_StartFx 0x1001ce00).
+- `Components/Doom3FxTrace.cs` (debugging): plays a trace file's spawn/trigger/startFx lines and writes the mount's
+  timeline; run from run_csharp by reflection (`fx\cs\fxtrace.cs`).
+
+Game facts (base gamex86.dll unless Doom3.exe is said)
+- Parser defaults (Doom3.exe 0x4308e8..0x430a50): all numbers 0, name/fire/data "<none>", axis identity, type and sibling −1.
+  Shake: time, amplitude, distance, falloff (bool), impulse; ignoreMaster; offset is a vector; light: material, r, g, b,
+  radius. A bad token prints "FX File: bad token" and goes on. Top level: `bindto` and `{`; anything else skipped.
+- Run, per action: skipped until start + delay·1000 ≤ time; ends when (time − actual start)/(duration·1000) ≥ 1 (start −1;
+  nothing freed); a non-zero restart starts it again from that time with a new (random if `random`) delay, keeping what it
+  made. While it runs, every action named as its `fire` loses its delay; both default to "<none>", so any action without
+  `fire` clears the delay of every unnamed action (dhewm3: fx/plasma's second action, delay 0.2, started at age 17).
+- Slot: the sibling's state for uselight/useModel. Light/attachlight: a light made only for type light (attachlight makes
+  nothing, dhewm3 fx/dimlights: start/end events, no light); at origin + offset (offset not turned: 0x10030963), entity axis,
+  radius each way, parms (colour, 1, −time·0.001), reference sound the entity's, noshadows also marks the fx's models
+  no-shadow. Sound, decal, shake once per Start. Particle/model/attachentity: model made (origin + offset, explicit axis or
+  the entity's, parms 1,1,1,1,−time,0), moved only with trackorigin. Launch on the server only. Shockwave isn't in the switch
+  (0x100311fc covers types 0..8).
+- Fade: fadeIn wins over fadeOut; frac from the action's actual start, at most 1; model parms 0..2 = frac or 1−frac, light
+  colour = that × the action's colour.
+- CleanUp frees each action's own light and model (not a sibling's, not attachlight's/attachentity's) and stops them.
+- Duration = max (delay + duration)·1000 truncated; Activate posts the kill after it; a second activation posts another
+  kill without cancelling the first (dhewm3: triggered at 2.0 and 3.0, stopped at 2.0 + 2.5).
+- func_fx: `triggered` spawns idle; else Setup, and `test`/`start`/non-zero `restart` post an activate for now (first Run a
+  frame later, age 17). An activation before the frame's think (a trigger) runs the same frame (age 0). Kill: test →
+  activate now; restart → activate after round(1000 · random × restart) ms (PostEventSec 0x100dd1a0 rounds); else, not
+  triggered, EV_ImmediateRemove (0x104dda08 "<immediateremove>") after 0.1 s. So a func_fx with no keys plays once when
+  targeted and is removed (dhewm3: removed at +0.1 s); triggered ones stay; restart ones loop forever. `fxActionDelay`
+  limits re-activation; EV_Fx_Action (handled only by idTeleporter, 0x100304c0) isn't done. No `fx` key: activation does
+  nothing (alphalabs1 func_fx_48 keeps its model).
+- StartFx (0x100313a0): spawns idEntityFx with `start 1` and `fx`, at the bindto joint (bound, origin 0) or the entity's
+  origin/axis, bound to it unless the world; it plays once and is removed after its kill.
+- Shake (0x10030ba6): every client nearer than shake_distance (strict, squares) gets idPlayerView::DamageImpulse (0x10087b10)
+  with kick_time/kick_amplitude and the offset as direction: pitch = x + z, yaw = 0.5 y, roll = y, × amplitude (if not 0),
+  over g_kickTime × time ms; AngleOffset (0x10088070) = angles × (end − now)² × g_kickAmplitude, clamped ±70°. dhewm3:
+  teleporter −3.9062, −2.916, −2.0703, −1.4062, −0.841, −0.4202, −0.1562, −0.016; earthquake and hkwalk (distance 0) kick
+  nobody. Then RadiusPush with the impulse (not done).
+- Networking in the game: decl index + started in the snapshot (0x10030450); a client skips an fx older than effect_lapse
+  (1000 ms default, 0x10032010).
+
+Verified (seen)
+- Offline harness (`fx\harness`, replaying the trace files): fx/sparks once, plasma, explosion1, dimlights, triggered twice,
+  untriggered-then-targeted, teleporter, earthquake, hkwalk: "No differences" against dhewm3 in the skill's diff
+  (fx_start/fx_action/fx_stop and every fx sample). fx_loop and smallsparks differ only by their random delays (the game's
+  shared generator can't be matched).
+- Editor, flatgrass (`fx\mount\t1.jsonl`, `t2.jsonl`): the same nine runs, every event at the same tic; only parm 4 and ages
+  before activation differ (the absolute game clock).
+- Editor, alphalabs1: triggered func_fx_50 (no differences but parm 4); startFx on func_door_161 then the door opening: same
+  events and ages; the fx's origin follows the door as in dhewm3 (z 183.62 ... 248.78 at the same tics), 0.0326 off on the
+  first tics (the door's first move a tic apart). alphalabs2 func_fx_52 (bound to a swing light, joint bone2): no differences
+  but absolute times.
+- Offsets: dhewm3 t8 (fx/plasma on a func_fx turned 90°): the second action's offset (0, 32, 32) put its model at
+  (300, 32, 32), not turned, as the dll reads.
+- Look: alphalabs1 sparks at the same age as dhewm3's shot, at the same place on screen (`fx\shots\sheet_look600_al1.png`).
+  Round 2: sparks.prt worked out by ParticleSim against dhewm3's particle dumps (`harness cmpdump`, `round2\cmp_look600.txt`,
+  `cmp_look1200.txt`): 45/45 and 64/64 particles, position within 0.16 / 0.50, size 0.0015, colour 0.02. "Larger": the
+  player's camera is 58.7° vertical at 1138x630, 90.9° horizontal; dhewm3's player view is 106.3° horizontal at 16:9 (its
+  dumps' fov_x), so everything is about 1.3 times larger on the mount's player view. With a 90° camera on both, the sparks
+  cluster is the same fraction of the picture (`sbox.2026.12.07.22.06.54.png` against `d3\t7_out\look600_particles.png`).
+  "Paler": the colours are the same numbers, so it's the additive exponent 1.5 (the user's decision).
+- Sparks light (round 2). The game's facts: a light's `sound` is the emitter's CurrentAmplitude (Doom3.exe 0x4eec80): the sound
+  clock (0x4f1320) and 0x4f51f0, which sums the slots' 512 samples at (clock − slot start), with no volume or distance when
+  called this way, and gives atan(peak to peak / 32767) / (π/4). A sound starts at the sound clock + 0x1000 samples
+  (0x4ef0a8/0x4ef0be), 93 ms: the mount's `MixAhead`. So its amplitude is 0 for the first 93 ms of the light, in the game as
+  in the mount. The peaks path (0x4f54ba..0x4f54d2) doesn't test for a negative offset; the decode path (0x4eda20) fills
+  zeros before the start. What the exe gives during the lead on a file with a peaks table isn't established.
+  dhewm3 (`round2\d3\l3`: a fresh one-shot fx/sparks every 2.5 s, one light dump each at another age; `lightcurve.py`):
+  the colours and the sample each fx played give the amplitude the game used. It fits the sample's peaks at
+  (1.86 × age − 93 ms) at all 11 ages where the light shows or is off with a non-zero table (e.g. age 133: 1.035 against
+  1.073; 200: 0.056 against 0.052; 450: 0.0075 against 0.0075). The factor is the trace running at 54% of real time (dump
+  files 4.66 s apart for 2.5 s of game) while the sound clock runs in real time. So the light dhewm3 shows at 67-83 ms is its
+  sound clock running ahead, not a shorter lead: the 93 ms lead is in dhewm3 too.
+  The mount (`round2\mount\lightlog_before3.txt`, `lightlog_cold.txt`; every DrawLight logged): MakeLight and Animate get
+  the same clock (t equals the game time in every row; SetLightColor wasn't exercised: sparks has no fade). Amplitude 0 up to
+  age 93, then the sample's peaks (spark_02 at offset 7 ms: 1.4097, the same as the exe's formula on the file). Colour 0 with
+  amplitude 1.2-1.4 at ages 87-144: spark_neontable1 is 0 at entries 6-9 (the mount's age 100: amplitude 1.395, colour 0;
+  dhewm3 at 100 and 116 off too). On after the light action's end at 0.5 s until its free at 2.5 s: so is dhewm3's
+  (`round2\d3\l4`: at age 700 with spark_01, colour 0.0051). Decoding: after a remount, the first cycle's sample was decoded
+  within the 93 ms lead (`lightlog_cold.txt`); not guaranteed for slower decodes. Conclusion: no defect found; no change.
+- Sparks light, mount curve (spark_01, host, flatgrass), age ms: amplitude / colour r: 0-83: 0 / 0; 100: 1.395 / 0; 150:
+  1.273 / 2.152; 200: 0.603 / 0.338; 250: 1.058 / 2.752; 300: 0.578 / 1.013; 350: 0.551 / 0.916; 400: 0.490 / 0.392;
+  450: 0.032 / 0.018; 483: 0.074 / 0. dhewm3 curve (one fx per age, the sample named), age: colour r (implied amplitude):
+  0 spark_02 off (0); 17-50 off (table 0); 67 spark_08 1.060 (0.654); 83 spark_04 0.203 (0.285); 100-117 off (table 0); 133
+  spark_08 0.476 (1.035); 150 spark_04 off (0, sample over); 200 spark_02 0.032 (0.056); 250 spark_02 0.050 (0.019); 300
+  spark_01 0.740 (0.422); 350 spark_08 off; 400 spark_02 off; 450 spark_03 0.0043 (0.0075); 483 off (table 0).
+- View kick: the mount's offsets for the teleporter equal dhewm3's view_kick to 4 decimals (`fx\cs\kick.cs`). The camera turn
+  itself wasn't looked at.
+- Multiplayer, all with packages of this package's code (the last, 21:11, is the final code; the timeline comparisons are from
+  the 20:51 package, which lacks the light-image, spectrum and client catch-up changes): mounttestingmap host editor + client
+  (+ late joiner), alphalabs1. Every func_fx run (7 entities, 6-9 runs each) has the same start times on host and client, and
+  samples at equal (start, age) are equal; the startFx teleporter: 25 events at the same ages, 598 samples equal
+  (`fx\mp\host_final.jsonl`, `client_final.jsonl`, `fx\mpcmp.py`). Snapshots of what each machine made (`fx\mp\snap_*.txt`,
+  final package): host, client and a joiner hold the same lights and models for the same runs, with the same parm 4 (the
+  frame each was made at); fades consistent with each one's time; the spectrum light kept off on the joiner. Before the last
+  change a joiner made the running sparks' models at its join time and missed their 0.5 s lights (`snap_47508.txt`): fixed by
+  running the frames it missed at its first think (`Doom3Fx.CatchUp`); seen fixed on the final package (`snap_39736.txt`
+  against `snap_44644.txt`): three sparks runs that had started 0.7-1.2 s before the joiner synced have their lights and
+  models with the host's parm 4. Final-package timelines (`hostg.jsonl`, `clientg.jsonl`): same starts for every run; the
+  only differing sample per run is the client's first frame at age 0 where the host's is at 17 (and kills a frame early at
+  times): the client can't tell an activation at the end of a frame from one before its think. Pictures on a client, no see-through square:
+  `sbox.2026.12.07.21.13.59.png` (teleporter bolt and ring in the open), `20.45.49.png` (teleporter at a door). The joiner's
+  pictures caught nothing running.
+- Cost (editor, flatgrass): 200 looping fx/sparks: fx frames 0.43 ms per game frame; 50 teleporters: 0.04 ms; particle
+  update (smoothed) ~0.57 ms; frame 19.9 ms with the 200 sparks (200 shadowed point lights) against 11.2 ms.
+- Found and fixed on the way: (1) sparks.prt (aimed) drew nothing: 64 particles and 256 vertices worked out, nothing on screen.
+  Round 1 swapped the winding; round 2 read Doom3.exe instead (0x43cb4a, corners 0x43ce29..0x43cf56): right = cross(n, V)
+  with V the view axis forward (renderView viewaxis[0], in entity space) and n the strip's direction with its V part taken
+  out, normalised; corners previous − right, previous + right, point − right, point + right. ParticleSim used the direction
+  to the eye the other way round, so its strips faced away and were culled. Now as the exe (the round 1 swap is gone); the
+  quad mesh's index order and culling aren't changed (its view quads already draw right). Seen: sparks draw on flatgrass with
+  this code (`sbox.2026.12.07.22.06.54.png`). Not done: the two other aimed effects from both sides against dhewm3, whether
+  particle materials are two-sided in the exe, and whether the BFG's close-up streaks are aimed (inferred not: model
+  tubes). (2) Activating an entity activated everything bound under it
+  (Components.GetAll looks in descendants): triggering a door activated a script's fx bound to it. (3) Spectrum: a light only
+  lights surfaces of its spectrum (dhewm3's dump: lights/spectrumlight lit 0 surfaces); MaterialDecl reads `spectrum`, fx
+  lights of a non-zero spectrum stay off (they lit the whole room in stripes before).
+
+- (4, round 2) Muzzle flashes drew as two lobes with a wedge missing. Doom3.exe's sprite deform (0x4C2460) writes each
+  corner's st: (0,0), (1,0), (1,1), (0,1) at 0x4c26ee..0x4c27b5 (positions middle + left + up, − left + up, − left − up,
+  + left − up; nothing else of the vertex), which the shader's SpriteCorner already gives. The cause is elsewhere: a skinned
+  model goes through the engine's compute skinning, which packs normals and tangents as octahedral unit directions
+  (`core/shaders/passes/frame/skinning_cs.shader`, EncodeTangentSpace), and the surface shader skips its deform under
+  D_CS_VERTEX_ANIMATION. So a view weapon's flash was drawn with its own unturned corners, which don't go around
+  ((0,1), (0,0), (1,1), (1,0) for the chaingun's), and the game's triangles (0,1,2)(0,2,3): the bow tie. Now a skinned
+  sprite or tube surface keeps its own vertices, frames and triangles (ModelLoader). Seen: chaingun and shotgun flashes round
+  on flatgrass (`sbox.2026.12.07.21.59.54.png`, `21.59.56.png`, `22.06.24.png`; dhewm3 `round2\d3\s1_out\cg2500.png`),
+  machinegun partly hidden by the gun (`22.06.20.png`). Left: a skinned sprite doesn't turn to face the viewer (a view
+  weapon's flash is modelled facing the eye); a skinned tube is drawn as modelled. Not seen: pistol, plasma bolt and BFG ball
+  again (static models, path unchanged), a world weapon's flash on a client.
+- (5, round 2, not fixed) Smoke too dark. cgmuzzlesmoke and cgsmokeandspark stage 0 are textures/particles/barrelpoof,
+  `blend blend` (src alpha, 1 − src alpha), vertexColor; the image has alpha (mean 84/255, rgb mean 59). ParticleSim against
+  dhewm3's dump at the same tic (`round2\cmp_cg2500.txt`): cgsmokeandspark colour and alpha within 0.012 (positions up to
+  1.46 units off on the oldest). dhewm3's muzzle smoke particles: rgb 0.02-0.06, alpha 0.15-0.35 (all four channels fade);
+  its impact smoke: rgb 0.15-0.18, alpha up to 1.0. Both stages take the native sprite path: rgb raised to 2.2, alpha as is,
+  texture sampled sRGB, blended in linear light. For black smoke the linear blend makes the mount lighter, not darker, than the
+  game's gamma-space blend (background 0.8, alpha 0.5: game 0.40, mount 0.59 before tonemapping). dhewm3's own particles layer
+  on a 0.8 background (`round2\d3\s1_out\cg2500_particles.png`) shows the chaingun's smoke black at the core (the impact smoke,
+  about 15 bullets × 3 particles at alpha up to 1), much as the mount on flatgrass (`sbox.2026.12.07.21.59.56.png`). Not
+  established: a same-camera, same-background comparison of the mount; the effect of s&box's tonemapping and exposure on dark
+  translucent tones; the additive and quad-path effects the coordinator listed; the shotgun's large dark smoke
+  (`22.06.25.png`) wasn't looked into. No change made.
+
+Not done (draws/does nothing)
+- Decals (assumed not to show on the mount's surface shader with the engine's Decal; not tried; teleporters and RoE only),
+  RadiusPush of shakes, idTeleporter's teleport (hell1), shockwave (RoE's dll not read), fx_collide on moveables (22
+  entities), anim frame command `fx` (monsters, cinematics, two map defs), monster fx keys (fx_teleport*, fx_spawn: Phase 5,
+  through the startFx native), surfaces with a spectrum (map lights with one not changed), binding to joints of a map's
+  animated entities (the whole entity is taken), the DamageImpulse 150 ms throttle, the light radius as a box (a sphere
+  here), models named .particle/.ips (not in the paks; what dhewm3 draws for them not looked at).
+- attachlight makes no light (as the game); attachentity goes through the model case as in the game and draws nothing (its data
+  names an entity). The ModelRenderer path for non-.prt models (Reclassify, model parms) is reached by no fx in base or RoE
+  (every such model named is missing from the paks): never run.
+
+Open / differs
+- A client's start events can come a frame late or early by its clock (seen: ±17 ms on some runs; samples match).
+- Round 2 items not done: multiplayer for sparks (emitter, amplitude, light on a client and a joiner); the regression diffs
+  for the shared changes (alphalabs1 doors/movers entity and script traces); the teleporter stripes (dhewm3 pair, whether the
+  Doom3LightRecord stays enabled while only the PointLight is off); one editor timeline with the final code; the package
+  wasn't rebuilt with round 2's code. Offline harness replays t1-t3 with the final code: byte-identical to round 1's.
+- x87: whether the original's extended precision would start 0.2 s delays a frame later than dhewm3 isn't determined.
+- Not verified: an fx sound heard or synced on a client; the camera turning from the kick; smallsparks' per-action random
+  restarts on clients (each machine rolls its own); RoE behaviour; the shared changes (Doom3Entity.Activate filter, aimed order,
+  the frame loop's fx step) against other maps' content beyond what's above.
+
 **Reported by the user during P2 (2026-12-07), flatgrass in daylight; not fixed:**
 
 - **Muzzle flashes** of every weapon show two lobes with a wedge missing. Read from the files, not run: the flash is a `deform sprite` quad whose texcoords don't go around the quad (viewchaingun.md5mesh: (0,1), (0,0), (1,1), (1,0)); the mount places the corners and uses the game's triangles but keeps the model's texcoords. Whether Doom3.exe (0x4C2460) writes the texcoords, and which, is to be read. Given to the P2 round 2 agent.
