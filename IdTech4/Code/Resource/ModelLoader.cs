@@ -94,8 +94,14 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 		if ( surface.Indices.Length == 0 )
 			return;
 
-		var vertices = BuildVertices( surface, decl );
-		var indices = FacingIndices( surface, decl );
+		// A skinned model is skinned by the engine's compute pass, which packs normals and tangents as unit directions (the
+		// corner, size and middle the shader's sprite and tube deforms read don't survive), and the surface shader's vertex
+		// deform doesn't run on it (D_CS_VERTEX_ANIMATION). So a skinned sprite or tube keeps its own vertices, frames and
+		// triangles: the game's own triangles on unturned corners that don't go around (a view weapon's muzzle flash: texture
+		// coordinates (0,1), (0,0), (1,1), (1,0)) draw two lobes with a wedge missing.
+		bool deformed = surface.Weights is null;
+		var vertices = BuildVertices( surface, decl, deformed );
+		var indices = FacingIndices( surface, decl, deformed );
 
 		var meshBounds = BBox.FromPoints( surface.Positions );
 		if ( decl?.Deform is DeformKind.Sprite or DeformKind.Tube )
@@ -122,11 +128,11 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 	/// A surface's triangles, turned around for what's only seen from behind. A sprite's are the game's own (see
 	/// <see cref="Deform.SpriteIndices"/>); sprites are drawn from both sides, so which way they wind doesn't matter.
 	/// </summary>
-	internal static int[] FacingIndices( Surface3D surface, MaterialDecl decl ) =>
-		decl?.Deform == DeformKind.Sprite ? Deform.SpriteIndices( surface )
+	internal static int[] FacingIndices( Surface3D surface, MaterialDecl decl, bool deformed = true ) =>
+		deformed && decl?.Deform == DeformKind.Sprite ? Deform.SpriteIndices( surface )
 		: decl?.IsBackSided == true && !decl.IsTwoSided ? surface.Indices.Chunk( 3 ).SelectMany( x => new[] { x[0], x[2], x[1] } ).ToArray() : surface.Indices;
 
-	internal static Vertex[] BuildVertices( Surface3D surface, MaterialDecl decl )
+	internal static Vertex[] BuildVertices( Surface3D surface, MaterialDecl decl, bool deformed = true )
 	{
 		var (normals, tangents) = surface.BuildFrames( decl?.HasUnsmoothedTangents == true );
 		var vertices = new Vertex[surface.Positions.Length];
@@ -143,6 +149,8 @@ sealed class MeshBuilder( IdTech4Mount mount, ModelBuilder builder, bool hasTrac
 		}
 
 		// The shader takes these from where the normals and tangents are, as it has no use for those.
+		if ( !deformed )
+			return vertices;
 		if ( decl?.Deform == DeformKind.Sprite )
 		{
 			var sprites = Deform.Sprites( surface );

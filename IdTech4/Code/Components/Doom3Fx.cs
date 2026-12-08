@@ -358,11 +358,14 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		record.Enabled = true;
 		slot.LightObject = go;
 		slot.Light = light;
-		DrawLight( slot, timeMs );
+		DrawLight( slot, timeMs, "MakeLight" );
 		Scripts?.Animate( this );
 	}
 
-	void DrawLight( Slot slot, int time )
+	/// <summary>Debugging: when set, every light worked out is written here (who asked, time, sound amplitude, colour, on).</summary>
+	public static List<string> LightLog { get; set; }
+
+	void DrawLight( Slot slot, int time, string caller )
 	{
 		if ( !slot.Light.IsValid() )
 			return;
@@ -372,6 +375,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		var color = Doom3Light.StageColor( slot.Stage, time * 0.001f, p, Scripts?.GlobalParms, sound );
 		slot.Light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		slot.Light.Enabled = !slot.LightsNothing && (color.x > 0 || color.y > 0 || color.z > 0);
+		LightLog?.Add( $"{Entity?.EntityName} {caller} t={time} game={Scripts?.GameTime ?? -1} parm4={slot.Parm4:0.000} sound={sound:0.0000} color={color.x:0.0000},{color.y:0.0000},{color.z:0.0000} enabled={slot.Light.Enabled}" );
 	}
 
 	/// <summary>
@@ -431,7 +435,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		if ( SlotOf( index ) is not { } slot )
 			return;
 		slot.Color = color;
-		DrawLight( slot, Scripts?.GameTime ?? 0 );
+		DrawLight( slot, Scripts?.GameTime ?? 0, "SetLightColor" );
 	}
 
 	void IFxWorld.SetModelColor( int index, float value )
@@ -534,7 +538,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 				continue;
 			if ( slot.Light.IsValid() && (slot.ReadsTime || slot.ReadsSound) )
 			{
-				DrawLight( slot, time );
+				DrawLight( slot, time, "Animate" );
 				keep = true;
 			}
 			if ( slot.Renderer.IsValid() && !slot.Sorted )
@@ -545,6 +549,8 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 				slot.Parms?.Apply( Game );
 			}
 		}
+		if ( !keep )
+			LightLog?.Add( $"{Entity?.EntityName} Animate t={time} unregistered" );
 		return keep;
 	}
 
