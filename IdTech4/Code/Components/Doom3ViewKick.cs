@@ -1,0 +1,77 @@
+namespace IdTech4;
+
+/// <summary>
+/// The view kick that Doom 3's idPlayerView gives the local player's camera (an fx <c>shake</c> action calls its
+/// DamageImpulse). From base gamex86.dll:
+/// <list type="bullet">
+/// <item>DamageImpulse (0x10087b10), from a damage dict with <c>kick_time</c> and <c>kick_amplitude</c> (an fx shake makes
+/// one from its time and amplitude, 0x10030cc5..0x10030d10) and a direction in the player's space (the shake's
+/// <c>offset</c>): the kick ends at time + g_kickTime × kick_time ms; its angles are pitch = dir.x + dir.z, yaw = dir.y ×
+/// 0.5, roll = dir.y, times kick_amplitude unless that's 0 (0x10087c45..0x10087cdc).</item>
+/// <item>AngleOffset (0x10088070): while it lasts, the view turns by those angles × (end − time)² × g_kickAmplitude,
+/// each clamped to ±70°.</item>
+/// </list>
+/// g_kickTime 1 and g_kickAmplitude 0.0001 are the values dhewm3's view_kick shows (fx/teleporter, kick_time 125,
+/// amplitude 2.5, offset (−1, 0, 0): pitch −3.9062 at its first tic, −2.916 a tic later). The game also skips a
+/// DamageImpulse within 150 ms of the last one (0x10087b17..0x10087b53, its lastDamageTime, set by real damage too),
+/// which isn't done. Each machine kicks its own player's camera; times are game milliseconds.
+/// </summary>
+[Title( "Doom 3 View Kick" ), Category( "Doom 3" ), Icon( "vibration" )]
+public sealed class Doom3ViewKick : Component, ICameraModifier
+{
+	const float KickTime = 1, KickAmplitude = 0.0001f, Clamp = 70;
+
+	int finishMs;
+	Angles kick;
+
+	int ICameraModifier.CameraOrder => 50;
+
+	/// <summary>The scene's kick, made the first time it's needed (on an object that's neither saved nor networked).</summary>
+	static Doom3ViewKick For( Scene scene )
+	{
+		if ( scene is null )
+			return null;
+		var found = scene.GetAllComponents<Doom3ViewKick>().FirstOrDefault();
+		if ( found.IsValid() )
+			return found;
+		using ( scene.Push() )
+		{
+			var go = new GameObject( true, "Doom 3 view kick" ) { NetworkMode = NetworkMode.Never };
+			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			return go.AddComponent<Doom3ViewKick>();
+		}
+	}
+
+	/// <summary>DamageImpulse's kick, for this machine's player.</summary>
+	public static void Impulse( Scene scene, Vector3 localDirection, float kickTime, float kickAmplitude )
+	{
+		if ( kickTime == 0 || For( scene ) is not { } view || Doom3ScriptSystem.Get( scene ) is not { } scripts )
+			return;
+		int now = scripts.GameTime;
+		view.finishMs = now + (int)(KickTime * kickTime);
+		var angles = new Angles( localDirection.x + localDirection.z, localDirection.y * 0.5f, localDirection.y );
+		if ( kickAmplitude != 0 )
+			angles *= kickAmplitude;
+		view.kick = angles;
+	}
+
+	/// <summary>The kick's angles at a game time (AngleOffset).</summary>
+	public Angles OffsetAt( float timeMs )
+	{
+		if ( timeMs >= finishMs )
+			return Angles.Zero;
+		float d = finishMs - timeMs;
+		float scale = d * d * KickAmplitude;
+		return new Angles( Math.Clamp( kick.pitch * scale, -Clamp, Clamp ), Math.Clamp( kick.yaw * scale, -Clamp, Clamp ), Math.Clamp( kick.roll * scale, -Clamp, Clamp ) );
+	}
+
+	void ICameraModifier.ModifyCamera( CameraComponent camera, ref CameraView view )
+	{
+		if ( camera != Scene.Camera || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
+			return;
+		var offset = OffsetAt( scripts.GameTimeAt( Time.NowDouble ) );
+		if ( offset == Angles.Zero )
+			return;
+		view.Rotation *= Rotation.From( offset );
+	}
+}

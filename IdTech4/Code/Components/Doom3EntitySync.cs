@@ -42,7 +42,8 @@ namespace IdTech4;
 /// MapInstance's object id (a Guid, empty without one); first in a whole state, in the first message after the host's map
 /// started or went, and with every game clock. An empty name says the host holds no Doom 3 map now (it left it), the path
 /// being what its MapInstance loads instead. 15, a key set while the game runs (<see cref="SetKey"/>): number, key and
-/// value (strings); a joiner gets every such key's last value, after the entity's place.
+/// value (strings); a joiner gets every such key's last value, after the entity's place. 16, an fx entity's state: number,
+/// then its state as bytes (see <see cref="Doom3Fx.Write(ref ByteStream)"/>), sent whole whenever the host starts or stops it.
 /// </para>
 /// <para>
 /// The host's map can change while clients are connected (its MapInstance given another map). The engine doesn't tell
@@ -66,7 +67,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
 	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11,
-		SpawnTag = 12, ModelTag = 13, MapTag = 14, KeyTag = 15;
+		SpawnTag = 12, ModelTag = 13, MapTag = 14, KeyTag = 15, FxTag = 16;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -182,8 +183,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public float Turned;
 		public long TurnedAt;
 
-		/// <summary>On a client: the host's last shader parms, light state and sound state for it, given to it whenever it's there.</summary>
-		public byte[] Parms, Light, Sound;
+		/// <summary>On a client: the host's last shader parms, light state, sound state and fx state for it, given to it whenever it's there.</summary>
+		public byte[] Parms, Light, Sound, Fx;
 
 		/// <summary>On a client: for a worldspawn, when the host's map spawned.</summary>
 		public int? SpawnTime;
@@ -747,6 +748,28 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		Queue( new Change( SoundTag, entity.Number, false, 0, data: StateOf( emitter ) ) );
 	}
 
+	/// <summary>An fx entity started or stopped on the host (see <see cref="Doom3Fx"/>).</summary>
+	internal void FxChanged( Doom3Fx fx )
+	{
+		if ( !IsAuthority || fx.Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
+			return;
+		Queue( new Change( FxTag, entity.Number, false, 0, data: StateOf( fx ) ) );
+	}
+
+	static byte[] StateOf( Doom3Fx fx )
+	{
+		var stream = ByteStream.Create( 64 );
+		try
+		{
+			fx.Write( ref stream );
+			return stream.ToArray();
+		}
+		finally
+		{
+			stream.Dispose();
+		}
+	}
+
 	static byte[] StateOf( Doom3SoundEmitter emitter )
 	{
 		var stream = ByteStream.Create( 128 );
@@ -954,6 +977,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 					WriteChange( ref stream, new Change( SpawnTimeTag, t.Number, false, 0, spawnTime ) );
 				if ( entity.Components.Get<Doom3SoundEmitter>() is { Changed: true } emitter )
 					WriteChange( ref stream, new Change( SoundTag, t.Number, false, 0, data: StateOf( emitter ) ) );
+				// After its sound, whose amplitude its lights may read.
+				if ( entity.Components.Get<Doom3Fx>() is { Changed: true } fx )
+					WriteChange( ref stream, new Change( FxTag, t.Number, false, 0, data: StateOf( fx ) ) );
 			}
 			if ( Doom3ScriptSystem.Get( Scene ) is { HasGlobals: true } withGlobals )
 				WriteGlobals( ref stream, withGlobals );
@@ -1016,7 +1042,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			case SpawnTimeTag:
 				stream.Write( (int)change.Frame );
 				break;
-			case ParmsTag or LightTag or SoundTag:
+			case ParmsTag or LightTag or SoundTag or FxTag:
 				stream.WriteArray( change.Data ?? [] );
 				break;
 			case ModelTag:
@@ -1193,6 +1219,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						if ( t.Entity.IsValid() )
 							ApplySound( t );
 						break;
+					case FxTag:
+						t.Fx = stream.ReadArray<byte>();
+						if ( t.Entity.IsValid() )
+							ApplyFx( t );
+						break;
 					case KeyTag:
 					{
 						var key = stream.Read<string>() ?? "";
@@ -1339,6 +1370,27 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			ApplySound( t );
 		if ( t.Model is not null )
 			Doom3Spawner.Get( Scene )?.ApplyModel( t.Entity, t.Model );
+		if ( t.Fx is not null )
+			ApplyFx( t );
+	}
+
+	void ApplyFx( Tracked t )
+	{
+		if ( t.Entity.Components.Get<Doom3Fx>() is not { } fx )
+			return;
+		var stream = ByteStream.CreateReader( t.Fx );
+		try
+		{
+			fx.Read( ref stream );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3 entity sync: bad fx state for entity {t.Number}: {ex.Message}" );
+		}
+		finally
+		{
+			stream.Dispose();
+		}
 	}
 
 	/// <summary>

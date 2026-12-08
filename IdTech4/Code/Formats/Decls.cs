@@ -337,6 +337,7 @@ public sealed class Decls
 	readonly Dictionary<string, EntityDecl> maps = [];
 	readonly Dictionary<string, SoundShaderDecl> sounds = [];
 	readonly Dictionary<string, ParticleDecl> particles = [];
+	readonly Dictionary<string, FxDecl> fxs = [];
 	readonly List<string> errors = [];
 	readonly Dictionary<string, string> materialSources = [], modelSources = [], entitySources = [], soundSources = [], particleSources = [];
 
@@ -349,6 +350,17 @@ public sealed class Decls
 	/// <summary>A particle system by a name as entities give it (with or without <c>.prt</c>), or null.</summary>
 	public ParticleDecl FindParticle( string name ) =>
 		string.IsNullOrEmpty( name ) ? null : particles.GetValueOrDefault( GameFiles.WithoutExtension( GameFiles.Normalize( name ) ) );
+
+	/// <summary>Fx decls (<c>fx/**/*.fx</c>) by name, lower case and without an extension.</summary>
+	public IReadOnlyDictionary<string, FxDecl> Fxs => fxs;
+
+	/// <summary>
+	/// An fx decl by a name as entities and scripts give it, or null. Names are taken without their extension on both sides:
+	/// dhewm3 gave a func_fx with <c>fx/sparks.fx</c> the decl <c>fx/sparks</c>, and fx/teleporter3.fx declares
+	/// <c>fx/teleporter3.fx</c>.
+	/// </summary>
+	public FxDecl FindFx( string name ) =>
+		string.IsNullOrWhiteSpace( name ) ? null : fxs.GetValueOrDefault( DeclName.Normalize( name ) );
 
 	/// <summary>The file each material's definition that's kept (the first) is in, by the material's name.</summary>
 	public IReadOnlyDictionary<string, string> MaterialSources => materialSources;
@@ -448,6 +460,13 @@ public sealed class Decls
 			ReadFile( path, "sound", ( type, name, lexer ) =>
 			{
 				if ( type == "sound" && !Has( sounds, name ) ) { sounds[name] = SoundShaderDecl.Parse( name, lexer ); soundSources[name] = path; }
+				else Skip( lexer );
+			} );
+		foreach ( var path in files.InTree( "fx", ".fx" ) )
+			ReadFile( path, "fx", ( type, name, lexer ) =>
+			{
+				var key = DeclName.Normalize( name );
+				if ( type == "fx" && !Has( fxs, key ) ) fxs[key] = FxDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "af", ".af" ) )

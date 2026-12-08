@@ -156,6 +156,10 @@ static class Doom3EntityEvents
 						go.Components.Get<Doom3BindPosition>()?.Destroy();
 				}
 				return true;
+			// idEntity::Event_StartFx (0x1001ce00): idEntityFx::StartFx( fx, no origin, no axis, this, bind ), see Doom3Fx.StartFx.
+			case "startFx":
+				Doom3Fx.StartFx( entity, c.String( 0 ) );
+				return true;
 			// Not one of idEntity's events: each class answers EV_Activate itself (ProcessEvent, at once).
 			case "activate":
 				entity.Activate( (c.Entity( 0 )?.Handler as Doom3Entity)?.GameObject );
