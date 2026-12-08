@@ -1555,7 +1555,7 @@ Open / differs
 
 **Package M1, stage 3 (next):** time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names). Re-shooting without dhewm3 now exists (`doom3_mirror_reshoot`, package F1).
 
-**Fidelity work from the user's first notes (2026-12-08, 22 pairs on Mars City 1), in order:** F1 scene darkness; F2 brightness of the same lights (start room) and faceted shading (0003, 0006, 0018, 0019, 0022); GUI animations running backwards (0009, 0012, 0020) and cursor blink (0011); light shape (0013 ceiling lit, 0002 fan shadow), light-image scrolling, `parallel` lights; GUI outlines, cut-off and misplaced text (0004, 0007, 0016, 0023); the video disk's missing disk (0010). Added by the user after F1: 0001's fog lacks the game's slight orange tint (hangar fog light_5254 is `start_off`, black in the mount; F2 traced it: the intro cinematic camera turns it on at 51.5 s with colour (0.1, 0.03, 0), and the mount has no cinematic cameras, so this waits for Phase 6).
+**Fidelity work from the user's first notes (2026-12-08, 22 pairs on Mars City 1), in order:** F1 scene darkness; F2 brightness of the same lights (start room) and faceted shading (0003, 0006, 0018, 0019, 0022); GUI animations running backwards (0009, 0012, 0020) and cursor blink (0011); light shape (0013 ceiling lit, 0002 fan shadow), light-image scrolling, `parallel` lights; GUI outlines, cut-off and misplaced text (0004, 0007, 0016, 0023); the video disk's missing disk (0010). Added by the user after F1: 0001's fog lacks the game's slight orange tint (hangar fog light_5254 is `start_off`, black in the mount; F2 traced it: the intro cinematic camera turns it on at 51.5 s with colour (0.1, 0.03, 0), and the mount has no cinematic cameras, so this waits for Phase 6). **Scope set by the user during F3 (2026-12-08):** finish F3 (shadows), the backwards GUI animations and cursor blink (0009, 0011, 0012, 0020), and the GUI layout items (0004 white outline, 0005 dots, 0007 cut-off text, 0016/0023 text position and squish), the video disk missing its disk (0010), light shape (0013's lit ceiling, 0002's rotating fan shadow, light-stage texture matrices), `parallel` lights and the LightWave normal rule, then go back to Phase 2. Nothing from the notes is parked. Added by the user during F3: some surfaces let light through from behind (through the backface) where the game shadows them; no locations given; passed to F3.
 
 **Package F1: scenes far darker (and in places brighter) than Doom 3 (2026-12-08; committed). Root cause: point lights lit from their origin instead of origin + `light_center`. Plus `doom3_mirror_reshoot`.**
 
@@ -1666,6 +1666,65 @@ Open / differs
   - Model caches may survive a play restart (untested: the editor was restarted every time after loader changes).
   - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
   - Bioscanner texture looks like wall: hide the models before blaming a wall.
+
+**Package F3: the mount casts far more shadow than Doom 3 (2026-12-08; committed). The premise was mostly wrong: the extra "shadow" was light leaking out of light boxes, which shadows partly hid. Fixed the leak; shadows made hard. The lounge item continues in F6.**
+
+- **Reviewed by the main session:** the shader and `MapLoader.cs` diff read; the 0015 sheet looked at (the ceiling panel the leak lit is dark again, as in the game). Every other number below is the agent's. Flatgrass not run (by construction untouched: s&box's lights take the record-less branch, hardness only on map lights).
+- **What changed:**
+  - `Assets/shaders/idtech4/surface.shader`: a game light lights nothing outside 0..1 in s, t (after the divide by q) and falloff, that is outside a point light's box or a projected light's pyramid between start and end. `LightPlanes.TryProject` already said "outside of 0 to 1 it isn't lit"; the shader never tested it.
+  - `Code/Resource/MapLoader.cs` `AddLight`: `light.ShadowHardness = 1` (the engine's default 0 is its softest).
+  - Both run the same on host and clients (shader; light built by every machine's map build), no networked state.
+- **Root cause, seen: light outside its box.** The shader samples light images clamped. An image that isn't black at its edges (`lights/cloudscroll2`, …) lit everything inside the engine light's sphere (`|light_radius| + |light_center|`, far bigger than the box).
+  - Mars City 1's hangar fill light_5253: box x 167..1657, engine sphere radius 3039 around (944,-1384,696). The start room (x ≈ -110..170) is outside the box.
+  - dhewm3 never draws light_5253 at pairs 0002, 0003, 0017 (light dumps). With `r_singleLight 356` and shadows off, the start room is black apart from self-lit stages. The mount lit its floor with it: 0003's floor cell 47.7 → 26.3 with light_5253 disabled. After the fix, light_5253 alone in the mount at 0003 is black apart from the same stages.
+  - Walls block part of the leak while shadows are on. That is why "all shadows off" brightened the mount so much in F2 (+10.1 on 0003, where the game's own share is +0.8).
+- **Hard shadows, a separate fidelity change.** The game's are stencil-sharp (lounge floor: window-frame and table shadows). Hardness alone: changed pixels moved toward the game on 11 of 13 pairs (0014 33.8 → 6.9, 0017 17.6 → 5.9, 0018 31.1 → 14.5, 0021 27.9 → 19.5, 0022 31.6 → 21.0, 0003 30.8 → 18.5). Worse on 0006 (12.7 → 15.5) and 0019 (9.8 → 19.2; that floor's lamp swings, so possibly phase). Kept.
+- **Clip alone:** 0015 36.4 → 5.5 (cell 8.8 → 3.7), 0017 17.9 → 6.2, 0021 65.5 → 14.9 (286 px), 0002 34.6 → 26.5, 0003 41.6 → 27.0, 0005 27.6 → 22.8. Worse: 0018, 18,766 px in the top-right door frame, 2.2 → 10.5, light not named; suspects F1's "normal lights ignore `light_origin`/`light_rotation`" or a bound lamp. Fix that light's box, don't loosen the clip.
+- **Game's own shadow share** (dhewm3, `r_shadows 1` vs `0`, maplogic 0):
+
+  | pair | game shadows | game no shadows | mount HEAD gain (F2) | mount after gain |
+  |---|---|---|---|---|
+  | 0002 | 13.7 | 16.8 (+3.1, nearly all the fan corner) | +8.6 | +4.9 |
+  | 0003 | 22.8 | 23.6 (+0.8) | +10.1 | +3.2 |
+  | 0017 | 20.7 | 21.1 (+0.4) | +1.0 | +0.2 |
+
+  The 0003 remainder is mostly the bioscanners' `noselfshadow`.
+- **Before/after** (no post-processing; mean luminance; cell = mean |mount − game| over 4x3; fresh editors; changed pixels = |before − after| > 8, error to the game there):
+
+  | pair | game | before | after | cell before | cell after | changed pixels: error before → after |
+  |---|---|---|---|---|---|---|
+  | 0001 | 14.9 | 7.3 | 7.2 | 7.7 | 7.7 | 4335 px, 18.2 → 12.9 |
+  | 0002 | 17.5 | 8.4 | 8.4 | 9.1 | 9.2 | 14763 px, 30.5 → 14.4 |
+  | 0003 | 28.8 | 14.2 | 13.8 | 15.8 | 15.4 | 51275 px, 38.7 → 22.8 |
+  | 0005 | 50.1 | 58.0 | 57.9 | 10.4 | 10.4 | 16817 px, 27.0 → 22.6 |
+  | 0006 | 20.2 | 16.9 | 16.9 | 4.5 | 4.6 | 5543 px, 12.7 → 15.5 |
+  | 0012 | 70.6 | 68.6 | 68.6 | 9.5 | 9.5 | 15179 px, 31.9 → 27.6 |
+  | 0014 | 32.4 | 29.1 | 28.9 | 3.5 | 3.6 | 23954 px, 33.8 → 6.9 |
+  | 0015 | 44.2 | 48.2 | 40.5 | 8.8 | 3.7 | 400134 px, 36.5 → 5.5 (ceiling lit by the leak, now black as in the game) |
+  | 0017 | 20.7 | 16.0 | 15.3 | 4.7 | 5.4 | 19637 px, 17.9 → 6.1 |
+  | 0018 | 18.6 | 13.3 | 13.2 | 5.3 | 5.5 | 38868 px, 17.1 → 12.4 |
+  | 0019 | 6.0 | 2.6 | 2.6 | 3.5 | 3.5 | 1000 px, 9.8 → 19.2 |
+  | 0021 | 22.7 | 23.7 | 25.4 | 4.4 | 5.7 | 204065 px, 27.9 → 19.5 (lit floor patches brighter than the game's: 70.9 vs 58.6) |
+  | 0022 | 25.0 | 19.9 | 19.9 | 5.1 | 5.1 | 6218 px, 32.8 → 11.2 |
+
+  Mean darkness is unchanged: the leak hid part of F2's "too dim" problem, it didn't cause it. The start room's floor is about 26 against the game's 41.
+- **Not the cause (checked):** the `noshadows` flares beside the start room's lights (0.2); cinematic `post process` models and hangar1b's `_rest`; the fans' shadows (right: without them the mount lights a box the game leaves dark); 0003's dark right half (stays dark with all shadows off: F2's LWO normals).
+- **Found, not fixed:**
+  - **Per-surface `noshadows` / `twosided` in mixed models.** Only aggregates honour `MaterialDecl.CastsShadows`; area `rest` models, entity `_rest` models and LWO/ASE/MD5 renderers cast whatever their materials say. s&box's material `DoNotCastShadows` counts only when every material of the object has it (`SceneObject.UpdateFlagsFromMaterials`). A fix means splitting non-casting surfaces into their own renderer. No pair measurably needed it.
+  - **`noselfshadow`** (bioscanner, mcitydoor2tex): estimated 0003 14.2 → ~16.7, 0002 8.4 → ~10.0 (proxy on HEAD with light_5253 off). Options for the user: keep self-shadowing, turn those models' shadows off entirely, or a parallel shadow path (against the upstream rule).
+  - **Casters outside the box:** 303 of 13,797 base-game point lights have `light_center` outside `light_radius`; a caster between such a light's point and its box may shadow inside the box in the mount. Not measured.
+- **Light through surfaces from behind (user, lounge 0021), unfinished; moved to F6 (light shape):**
+  - dhewm3 at three lounge cameras (`f3\ref\lounge`): the game's floor has hard window-frame and table shadows from light_4833 (point at (-4440,-1680,1072), outside its box, behind the window wall; 1024² cube map over radius ~1900 in the mount). The mount's pattern was soft and shifted; hard shadows bring the edges back, the shapes still differ.
+  - The window pillars' room faces are lit in the mount and dark in the game; lights not named.
+  - Tried and dropped: a facing test (mixed; dhewm3's light_4871 alone, `noshadows`, lights the heater panel the test blacked out) and two-sided casting (0021 26.8 → 37.9, also worse on 0003/0005/0006/0018).
+  - Still to do: `r_singleLight 261` (light_4833) at the three cameras against the mount with only that light on; screenshot 18's view (from above past the orange pillar). Also differs: the cola can's place and the window shutters' state.
+- **Inferred, not seen:** that the game clips per pixel at the box (it may light whole straddling triangles); that only `cloudscroll2` and a few images leak; fx, projectile and weapon lights go through the clip untested, their hardness unchanged.
+- **Traps:**
+  - "All shadows off" in the mount isn't the game's no-shadow picture: walls stop leaked light only through shadows. Compare with dhewm3 `r_shadows 0`.
+  - Leave-one-out (every other shadow on), not "only this light casts": with the others off their leaks flood in.
+  - PowerShell `| Select-Object -First N` after a run_csharp call stops the pipeline and kills the next scripts.
+  - The user's `dhewm.cfg` is all `seta` lines; put a changed line back with the Edit tool (keeps CRLF) and check the hash.
+  - A plain `sbox.exe` of the user's may run beside the agent's editor; tell them apart by command line and parent.
 
 **Reported by the user during P2 (2026-12-07), flatgrass in daylight unless said; not fixed:**
 
