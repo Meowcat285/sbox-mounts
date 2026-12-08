@@ -6,7 +6,8 @@ namespace IdTech4.Mirror;
 /// The camera mirror: a debugging tool that follows a running dhewm3's camera, so that the two can be compared frame
 /// for frame. dhewm3 (the doom3-camera-mirror build) serves its render view over a WebSocket on localhost; this
 /// connects to it, puts the main camera where dhewm3's eye is every frame when both run the same map, and on dhewm3's
-/// <c>capture</c> saves the mount's picture of that frame beside a record of it.
+/// <c>capture</c> saves the mount's picture of that frame, dhewm3's own picture (sent over the socket, protocol 2) and
+/// a record of both (<see cref="MirrorPairs"/>), then opens the note form (<see cref="Doom3MirrorForm"/>).
 /// <para>
 /// Off unless <c>doom3_mirror 1</c>. It only follows: it sends nothing. Everything of it is in this folder and nothing
 /// else uses it, so the folder can be removed.
@@ -20,11 +21,38 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 	[ConVar( "doom3_mirror_port", Help = "The port of dhewm3's camera mirror on localhost (s&box reaches 80, 443, 8080 and 8443 there)" )]
 	public static int Port { get; set; } = 8080;
 
-	/// <summary>Where pairs go, in <see cref="FileSystem.Data"/>.</summary>
+	[ConVar( "doom3_mirror_form", Help = "Open the note form on each capture (the list of pairs without a note opens with F7 or doom3_mirror_notes either way)" )]
+	public static bool OpenFormOnCapture { get; set; } = true;
+
+	/// <summary>Opens the note form on the oldest pair that has no note, or its list when there's none.</summary>
+	[ConCmd( "doom3_mirror_notes", Help = "Open the camera mirror's note form on the pairs that have no note yet" )]
+	public static void OpenNotes()
+	{
+		if ( Game.ActiveScene is { } scene && Get( scene ) is { } mirror )
+			mirror.ShowUnnoted();
+	}
+
+	/// <summary>Where everything of the mirror goes, in <see cref="FileSystem.Data"/>.</summary>
 	public const string Folder = "doom3_mirror";
+
+	/// <summary>The key that opens the list of pairs without a note, when s&amp;box has the keyboard.</summary>
+	public const string NotesKey = "F7";
 
 	/// <summary>Seconds between attempts to connect while dhewm3 isn't there.</summary>
 	const float RetrySeconds = 1;
+
+	/// <summary>An attempt to connect still unfinished after this long is given up.</summary>
+	const float ConnectTimeoutSeconds = 15;
+
+	/// <summary>
+	/// The largest message the socket takes. dhewm3's image chunks are at most 1 MiB; a message that fills the buffer
+	/// exactly kills the engine's receive loop (<c>Utility/WebSocket.cs</c>), so there's room above that. The engine
+	/// allows up to 4 MiB.
+	/// </summary>
+	const int MaxMessageBytes = 2 * 1024 * 1024;
+
+	/// <summary>A PNG bigger than this from dhewm3 is refused rather than allocated (a 4K window uncompressed is ~25 MB).</summary>
+	const int MaxImageBytes = 96 * 1024 * 1024;
 
 	/// <summary>
 	/// Tags that the main camera leaves out while it follows: the view weapon, the local player's body, and (by the
@@ -40,7 +68,14 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 
 	MirrorHello hello;
 	string newestView;
-	readonly Queue<string> captures = new();
+
+	/// <summary>Everything but views, in the order it came: captures, images and their chunks, errors, disconnects.</summary>
+	readonly Queue<Incoming> incoming = new();
+	readonly record struct Incoming( string Type, string Text, byte[] Data );
+
+	/// <summary>Captures saved whose picture from dhewm3 is still to come: dhewm3's pair number to the mount's pair.</summary>
+	readonly Dictionary<int, string> awaitingImage = [];
+	ImageAssembly image;
 
 	/// <summary>The newest view, put where the mount draws it; null when the camera isn't to follow.</summary>
 	internal (Vector3 Position, Rotation Rotation, float FovY)? Follow { get; private set; }
@@ -57,6 +92,10 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 	readonly List<ScreenPanel> hiddenPanels = [];
 	GameObject modifier;
 
+	// The note form: its own object, spared from the panel hiding.
+	GameObject formObject;
+	Doom3MirrorForm form;
+
 	// Counts for the log.
 	int viewsReceived, viewsApplied, mostInOneFrame, receivedThisFrame;
 	long framesSkipped;
@@ -65,20 +104,43 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 	public Doom3Mirror( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartUpdate, 100, Update, "Doom3Mirror.Update" );
-		Listen( Stage.FinishUpdate, 100, SaveCaptures, "Doom3Mirror.SaveCaptures" );
+		Listen( Stage.FinishUpdate, 100, ProcessIncoming, "Doom3Mirror.ProcessIncoming" );
 	}
 
 	bool Active => Enabled && Game.IsPlaying && Scene is { IsEditor: false } && Scene == Game.ActiveScene;
+
+	/// <summary>Whether the note form is up; while it is, the game gets no input.</summary>
+	internal bool FormOpen => form.IsValid() && form.IsOpen;
 
 	void Update()
 	{
 		if ( !Active )
 		{
-			if ( socket is not null || changedCamera is not null || modifier.IsValid() )
+			if ( socket is not null || changedCamera is not null || modifier.IsValid() || formObject.IsValid() )
 				Stop( "off" );
 			return;
 		}
 
+		if ( FormOpen )
+		{
+			// Typing in the form mustn't move the player or fire: the engine hands keys to the game whenever no panel
+			// has focus (UISystem), so the game's input is suppressed for the frame as long as the form is up.
+			Input.Suppressed = true;
+		}
+		else if ( Input.Keyboard.Pressed( NotesKey ) )
+		{
+			ShowUnnoted();
+		}
+
+		if ( connecting && sinceAttempt > ConnectTimeoutSeconds )
+		{
+			// An attempt that never finished (seen after hotloads in the editor): drop it and try again.
+			Log.Warning( $"doom3_mirror: connecting took over {ConnectTimeoutSeconds} s; trying again" );
+			var stale = socket;
+			socket = null;
+			connecting = false;
+			stale?.Dispose();
+		}
 		if ( socket is null && !connecting && sinceAttempt >= RetrySeconds )
 			Connect();
 
@@ -157,8 +219,9 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		connecting = true;
 		sinceAttempt = 0;
 		var url = $"ws://localhost:{Port}/";
-		var attempt = new WebSocket( 256 * 1024 );
+		var attempt = new WebSocket( MaxMessageBytes );
 		attempt.OnMessageReceived += OnMessage;
+		attempt.OnDataReceived += data => OnData( attempt, data );
 		attempt.OnDisconnected += ( status, reason ) => OnDisconnected( attempt, status, reason );
 		socket = attempt;
 		try
@@ -184,7 +247,9 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		}
 		finally
 		{
-			connecting = false;
+			// Not when this attempt was given up and a newer one is under way.
+			if ( socket == attempt || socket is null )
+				connecting = false;
 		}
 	}
 
@@ -198,6 +263,16 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		sinceAttempt = 0;
 		hello = null;
 		lastView = null;
+		// In order with what came before it, so a picture cut off by it is recorded as such.
+		incoming.Enqueue( new Incoming( "disconnected", $"{status} {reason}", null ) );
+	}
+
+	/// <summary>A binary message: a chunk of a capture's PNG. The span is the socket's pooled buffer, so it's copied now.</summary>
+	void OnData( WebSocket which, Span<byte> data )
+	{
+		if ( socket != which )
+			return;
+		incoming.Enqueue( new Incoming( "chunk", null, data.ToArray() ) );
 	}
 
 	void OnMessage( string text )
@@ -212,8 +287,14 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 				receivedThisFrame++;
 				break;
 			case "capture":
-				captures.Enqueue( text );
+				incoming.Enqueue( new Incoming( type, text, null ) );
 				Log.Info( $"doom3_mirror: capture: {text}" );
+				break;
+			case "image":
+			case "image_end":
+			case "error":
+				incoming.Enqueue( new Incoming( type, text, null ) );
+				Log.Info( $"doom3_mirror: {text}" );
 				break;
 			case "hello":
 				try
@@ -284,7 +365,7 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 				}
 		}
 		foreach ( var panel in Scene.GetAllComponents<ScreenPanel>() )
-			if ( panel.Enabled )
+			if ( panel.Enabled && panel.GameObject != formObject )
 			{
 				panel.Enabled = false;
 				hiddenPanels.Add( panel );
@@ -324,15 +405,32 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		socket = null;
 		connected = false;
 		old?.Dispose();
+		// Nothing is rendered while stopping (the scene may be closing): captures not yet saved are dropped, as the
+		// pictures still on their way, and pairs waiting for dhewm3's picture are recorded as cut off.
+		int dropped = incoming.Count( x => x.Type == "capture" );
+		if ( dropped > 0 )
+			Log.Warning( $"doom3_mirror: {dropped} capture(s) not saved: the mirror stopped ({why})" );
+		incoming.Clear();
+		try
+		{
+			OnCutOff( $"mirror stopped ({why})" );
+		}
+		catch ( Exception ex ) when ( ex is System.IO.IOException or InvalidOperationException or ArgumentException )
+		{
+			Log.Warning( $"doom3_mirror: while stopping: {ex.Message}" );
+		}
 		hello = null;
 		lastView = null;
 		newestView = null;
-		captures.Clear();
 		Follow = null;
 		Unhide();
 		if ( modifier.IsValid() )
 			modifier.Destroy();
 		modifier = null;
+		if ( formObject.IsValid() )
+			formObject.Destroy();
+		formObject = null;
+		form = null;
 		mismatch = null;
 	}
 
@@ -342,36 +440,239 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		base.Dispose();
 	}
 
-	/// <summary>Saves every capture that came this frame, in order, each from its own view.</summary>
-	void SaveCaptures()
+	/// <summary>Handles everything but views that came this frame, in order, each capture rendered from its own view.</summary>
+	void ProcessIncoming()
 	{
-		while ( captures.Count > 0 )
+		while ( incoming.Count > 0 )
 		{
-			var text = captures.Dequeue();
+			var message = incoming.Dequeue();
 			try
 			{
-				SaveCapture( MirrorView.Parse( text ) );
+				switch ( message.Type )
+				{
+					case "capture":
+						OnCapture( MirrorView.Parse( message.Text ) );
+						break;
+					case "image":
+						OnImageStart( MirrorImageStart.Parse( message.Text ) );
+						break;
+					case "chunk":
+						OnChunk( message.Data );
+						break;
+					case "image_end":
+						OnImageEnd( (int?)JsonNode.Parse( message.Text )?["pair"] ?? 0 );
+						break;
+					case "error":
+						OnError( JsonNode.Parse( message.Text ) as JsonObject, message.Text );
+						break;
+					case "disconnected":
+						OnCutOff( message.Text );
+						break;
+				}
 			}
-			catch ( Exception ex ) when ( ex is System.Text.Json.JsonException or InvalidOperationException or System.IO.IOException or ArgumentException )
+			catch ( Exception ex ) when ( ex is System.Text.Json.JsonException or InvalidOperationException or System.IO.IOException or ArgumentException or FormatException )
 			{
-				Log.Warning( $"doom3_mirror: capture not saved: {ex.Message}" );
+				Log.Warning( $"doom3_mirror: {message.Type} not handled: {ex.Message}" );
 			}
 		}
 	}
 
-	void SaveCapture( MirrorView view )
+	void OnCapture( MirrorView view )
+	{
+		var id = SaveCapture( view );
+		if ( id is null )
+			return;
+		if ( hello?.ImagesFollow == true )
+		{
+			awaitingImage[view.Pair] = id;
+			SetImageStatus( id, "waiting", "dhewm3 sends it over the socket after the capture" );
+		}
+		else
+		{
+			// Protocol 1, or mirror_sendImage 0: only the path, which the mount can read only inside its data folder.
+			TakeImageFromPath( id, view.Image, hello is null ? "no hello" : $"protocol {hello.Protocol}, send_image {hello.SendImage}" );
+		}
+		if ( OpenFormOnCapture )
+			ShowForm( id );
+		else
+			RefreshForm();
+	}
+
+	void OnImageStart( MirrorImageStart start )
+	{
+		if ( image is not null )
+			FinishImage( $"cut off: another image ({start.Pair}) started before image_end" );
+		awaitingImage.TryGetValue( start.Pair, out var id );
+		if ( start.Bytes <= 0 || start.Bytes > MaxImageBytes || start.Chunks <= 0 )
+		{
+			Log.Warning( $"doom3_mirror: image of dhewm3's pair {start.Pair} refused: {start.Bytes} bytes in {start.Chunks} chunks" );
+			if ( id is not null )
+				SetImageStatus( id, "refused", $"{start.Bytes} bytes in {start.Chunks} chunks" );
+			image = new ImageAssembly( start, null, null );
+			return;
+		}
+		image = new ImageAssembly( start, id, new byte[start.Bytes] );
+		if ( id is null )
+			Log.Warning( $"doom3_mirror: image of dhewm3's pair {start.Pair} comes for no saved capture; read and dropped" );
+	}
+
+	void OnChunk( byte[] data )
+	{
+		if ( image is null )
+		{
+			Log.Warning( $"doom3_mirror: a binary message of {data.Length} bytes outside image and image_end; dropped" );
+			return;
+		}
+		image.Add( data );
+	}
+
+	void OnImageEnd( int pair )
+	{
+		if ( image is null || image.Start.Pair != pair )
+		{
+			Log.Warning( $"doom3_mirror: image_end for dhewm3's pair {pair}, but the image under way is {image?.Start.Pair.ToString() ?? "none"}" );
+			return;
+		}
+		FinishImage( null );
+	}
+
+	/// <summary>Ends the image under way: saved when complete, recorded as what arrived otherwise.</summary>
+	void FinishImage( string cutOff )
+	{
+		var done = image;
+		image = null;
+		if ( done is null )
+			return;
+		awaitingImage.Remove( done.Start.Pair );
+		if ( done.Id is null || done.Buffer is null )
+			return;
+
+		var status = new JsonObject
+		{
+			["bytes_expected"] = done.Start.Bytes,
+			["bytes_received"] = done.Received,
+			["chunks_expected"] = done.Start.Chunks,
+			["chunks_received"] = done.Chunks,
+			["largest_chunk"] = done.Largest,
+			["format"] = done.Start.Format,
+		};
+		if ( cutOff is null && done.Problem is null && done.Received == done.Start.Bytes && done.Chunks == done.Start.Chunks )
+		{
+			FileSystem.Data.WriteAllBytes( MirrorPairs.PathOf( done.Id, MirrorPairs.Dhewm3Image ), done.Buffer );
+			var bitmap = Bitmap.CreateFromBytes( done.Buffer );
+			status["status"] = "received";
+			status["file"] = MirrorPairs.Dhewm3Image;
+			status["width"] = bitmap?.Width;
+			status["height"] = bitmap?.Height;
+			status["detail"] = bitmap is null ? "saved, but it didn't decode" : $"{done.Start.Bytes} bytes in {done.Chunks} chunks, {bitmap.Width}x{bitmap.Height}";
+			Log.Info( $"doom3_mirror: dhewm3's picture of its pair {done.Start.Pair} saved with pair {done.Id}: {status["detail"]}" );
+		}
+		else
+		{
+			status["status"] = "incomplete";
+			status["detail"] = cutOff ?? done.Problem ?? $"{done.Received} of {done.Start.Bytes} bytes in {done.Chunks} of {done.Start.Chunks} chunks at image_end";
+			Log.Warning( $"doom3_mirror: dhewm3's picture of its pair {done.Start.Pair} not saved with pair {done.Id}: {status["detail"]}" );
+		}
+		MirrorPairs.Update( done.Id, record => record["dhewm3_image"] = status );
+		RefreshForm();
+	}
+
+	void OnError( JsonObject error, string text )
+	{
+		if ( (string)error?["what"] != "image" )
+			return;
+		// The capture it belongs to came right before it; the error is said to carry no pair, so take its pair if it
+		// has one, else the newest capture still waiting.
+		int? pair = (int?)error["pair"];
+		string id = null;
+		if ( pair is { } p )
+			awaitingImage.Remove( p, out id );
+		else if ( awaitingImage.Count > 0 )
+		{
+			var newest = awaitingImage.MaxBy( x => x.Key );
+			id = newest.Value;
+			awaitingImage.Remove( newest.Key );
+		}
+		if ( id is null )
+			return;
+		var record = MirrorPairs.Read( id );
+		TakeImageFromPath( id, (string)record?["dhewm3_image_path"], $"dhewm3 couldn't send it: {text}" );
+		RefreshForm();
+	}
+
+	/// <summary>The connection ended (or the mirror stopped): pictures still to come won't.</summary>
+	void OnCutOff( string why )
+	{
+		if ( image is not null )
+			FinishImage( $"cut off: connection ended ({why})" );
+		foreach ( var (pair, id) in awaitingImage )
+		{
+			SetImageStatus( id, "never arrived", $"connection ended before dhewm3 sent the picture of its pair {pair} ({why})" );
+			Log.Warning( $"doom3_mirror: dhewm3's picture of its pair {pair} never arrived for pair {id} ({why})" );
+		}
+		awaitingImage.Clear();
+		RefreshForm();
+	}
+
+	static void SetImageStatus( string id, string status, string detail )
+	{
+		MirrorPairs.Update( id, record => record["dhewm3_image"] = new JsonObject { ["status"] = status, ["detail"] = detail } );
+	}
+
+	/// <summary>
+	/// dhewm3's picture from its path. Game code has no path to the disk but its data folder (<see cref="FileSystem.Data"/>),
+	/// so it can only when dhewm3's <c>mirror_dir</c> is inside that folder; otherwise the record keeps the path only.
+	/// </summary>
+	static void TakeImageFromPath( string id, string path, string why )
+	{
+		string status, detail;
+		if ( string.IsNullOrEmpty( path ) )
+			(status, detail) = ("path only", "no path");
+		else
+		{
+			var data = FileSystem.Data;
+			string root = data.GetFullPath( "" ).Replace( '\\', '/' ).TrimEnd( '/' ) + "/";
+			if ( !path.StartsWith( root, StringComparison.OrdinalIgnoreCase ) )
+				(status, detail) = ("path only", $"outside the data folder {root}, so the mount can't read it");
+			else
+			{
+				string relative = path[root.Length..];
+				try
+				{
+					var bytes = data.ReadAllBytes( relative ).ToArray();
+					var bitmap = Bitmap.CreateFromBytes( bytes );
+					data.WriteAllBytes( MirrorPairs.PathOf( id, MirrorPairs.Dhewm3Image ), bytes );
+					(status, detail) = ("copied", $"read as {relative}: {bytes.Length} bytes, {(bitmap is null ? "not decoded" : $"{bitmap.Width}x{bitmap.Height}")}");
+				}
+				catch ( Exception ex ) when ( ex is System.IO.IOException or ArgumentException or InvalidOperationException or UnauthorizedAccessException )
+				{
+					(status, detail) = ("path only", $"not readable as {relative}: {ex.Message}");
+				}
+			}
+		}
+		MirrorPairs.Update( id, record =>
+		{
+			var o = new JsonObject { ["status"] = status, ["detail"] = $"{detail} ({why})" };
+			if ( status == "copied" )
+				o["file"] = MirrorPairs.Dhewm3Image;
+			record["dhewm3_image"] = o;
+		} );
+	}
+
+	/// <summary>Renders the mount's pictures of a capture's view and saves them with the record. Returns the pair, or null.</summary>
+	string SaveCapture( MirrorView view )
 	{
 		var camera = Scene.Camera;
 		if ( !camera.IsValid() )
 		{
-			Log.Warning( $"doom3_mirror: pair {view.Pair} not saved: no camera" );
-			return;
+			Log.Warning( $"doom3_mirror: dhewm3's pair {view.Pair} not saved: no camera" );
+			return null;
 		}
 		CheckMap();
 		if ( !world.IsValid() )
 		{
-			Log.Warning( $"doom3_mirror: pair {view.Pair} not saved: {mismatch}" );
-			return;
+			Log.Warning( $"doom3_mirror: dhewm3's pair {view.Pair} not saved: {mismatch}" );
+			return null;
 		}
 		int width = hello?.Width > 0 ? hello.Width : (int)Screen.Width;
 		int height = hello?.Height > 0 ? hello.Height : (int)Screen.Height;
@@ -379,7 +680,8 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 
 		// The main camera itself draws it, so that it's drawn as the game mode draws (its post processing, and what
 		// the mount does per camera), from the capture's own view. A camera moved after the frame composed its view
-		// draws from its own values (CameraComponent.UpdateCameraProjection), which are put back after.
+		// draws from its own values (CameraComponent.UpdateCameraProjection), which are put back after. Without UI, so
+		// the note form never ends up in a picture.
 		var position = camera.WorldPosition;
 		var rotation = camera.WorldRotation;
 		float fov = camera.FieldOfView;
@@ -412,31 +714,34 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		}
 
 		var data = FileSystem.Data;
-		data.CreateDirectory( Folder );
-		string name = $"pair_{view.Pair:00000}";
-		string image = $"{Folder}/{name}_sbox.png";
-		string imageRaw = $"{Folder}/{name}_sbox_nopost.png";
-		string record = $"{Folder}/{name}.json";
-		data.WriteAllBytes( image, withPost.ToPng() );
-		data.WriteAllBytes( imageRaw, withoutPost.ToPng() );
+		var id = MirrorPairs.NewId();
+		data.WriteAllBytes( MirrorPairs.PathOf( id, MirrorPairs.SboxImage ), withPost.ToPng() );
+		data.WriteAllBytes( MirrorPairs.PathOf( id, MirrorPairs.SboxImageRaw ), withoutPost.ToPng() );
 
 		var postProcessing = new JsonArray();
 		foreach ( var component in camera.GameObject.Components.GetAll() )
 			if ( component is not CameraComponent && component.Enabled )
 				postProcessing.Add( component.GetType().Name );
-		var json = new JsonObject
+		var record = new JsonObject
 		{
-			["pair"] = view.Pair,
+			["record"] = "doom3_mirror pair",
+			["version"] = 2,
+			["id"] = id,
+			["number"] = MirrorPairs.Number( id ),
+			["folder"] = MirrorPairs.FullPathOf( id, "" ),
+			["dhewm3_pair"] = view.Pair,
+			["dhewm3_image_path"] = view.Image,
+			["dhewm3_image"] = new JsonObject { ["status"] = "pending" },
+			["sbox_image"] = MirrorPairs.SboxImage,
+			["sbox_image_without_post_processing"] = MirrorPairs.SboxImageRaw,
 			["map"] = hello?.Map,
 			["game"] = hello?.Game,
 			["mount_map"] = world.MapName,
 			["mount"] = world.Mount,
 			["map_matches"] = mapMatches,
-			["dhewm3_image"] = view.Image,
-			["dhewm3_image_from_mount"] = ReadDhewm3Image( view.Image ),
-			["data_root"] = data.GetFullPath( "" ).Replace( '\\', '/' ),
-			["sbox_image"] = data.GetFullPath( image ).Replace( '\\', '/' ),
-			["sbox_image_without_post_processing"] = data.GetFullPath( imageRaw ).Replace( '\\', '/' ),
+			["time_ms"] = view.TimeMs,
+			["player_view"] = view.PlayerView,
+			["frozen"] = view.Frozen,
 			["sbox_image_post_processing"] = new JsonObject
 			{
 				["sbox_image"] = post,
@@ -458,35 +763,83 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 			["capture"] = JsonNode.Parse( view.Raw ),
 			["hello"] = hello is null ? null : JsonNode.Parse( hello.Raw ),
 			["saved"] = DateTime.Now.ToString( "o" ),
+			["note"] = null,
 		};
-		data.WriteAllText( record, json.ToJsonString( new System.Text.Json.JsonSerializerOptions { WriteIndented = true } ) );
-		Log.Info( $"doom3_mirror: pair {view.Pair} saved: {data.GetFullPath( image )} ({width}x{height}), dhewm3's: {view.Image}" );
+		MirrorPairs.Write( id, record );
+		Log.Info( $"doom3_mirror: pair {id} saved (dhewm3's pair {view.Pair}): {MirrorPairs.FullPathOf( id, MirrorPairs.SboxImage )} ({width}x{height}), dhewm3's: {view.Image}" );
+		return id;
 	}
 
 	static JsonArray Array( Vector3 v ) => [v.x, v.y, v.z];
 
-	/// <summary>
-	/// Whether the mount's own code can read dhewm3's picture. Game code has no path to the disk but its data folder
-	/// (<see cref="FileSystem.Data"/>), so it can only when dhewm3's <c>mirror_dir</c> is inside that folder. Says how it went.
-	/// </summary>
-	static string ReadDhewm3Image( string image )
+	/// <summary>The form's object: a screen panel of its own, made when first needed, never saved or networked.</summary>
+	Doom3MirrorForm EnsureForm()
 	{
-		if ( string.IsNullOrEmpty( image ) )
-			return "no path";
-		var data = FileSystem.Data;
-		string root = data.GetFullPath( "" ).Replace( '\\', '/' ).TrimEnd( '/' ) + "/";
-		if ( !image.StartsWith( root, StringComparison.OrdinalIgnoreCase ) )
-			return $"not readable: outside the data folder {root}";
-		string relative = image[root.Length..];
-		try
+		if ( form.IsValid() )
+			return form;
+		using ( Scene.Push() )
 		{
-			var bytes = data.ReadAllBytes( relative ).ToArray();
-			var bitmap = Bitmap.CreateFromBytes( bytes );
-			return bitmap is null ? $"read {bytes.Length} bytes as {relative}, not decoded" : $"read as {relative}: {bitmap.Width}x{bitmap.Height}";
+			formObject = new GameObject( true, "Doom 3 camera mirror form" ) { NetworkMode = NetworkMode.Never };
+			formObject.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			var panel = formObject.AddComponent<ScreenPanel>();
+			panel.ZIndex = 10000;
+			form = formObject.AddComponent<Doom3MirrorForm>();
 		}
-		catch ( Exception ex ) when ( ex is System.IO.IOException or ArgumentException or InvalidOperationException or UnauthorizedAccessException )
+		return form;
+	}
+
+	/// <summary>Opens the form on a pair just captured, unless it's in use; then the pair waits in the list.</summary>
+	void ShowForm( string id )
+	{
+		var f = EnsureForm();
+		if ( f.IsOpen && f.Busy )
 		{
-			return $"not readable as {relative}: {ex.Message}";
+			f.Refresh();
+			return;
+		}
+		f.ShowPair( id );
+	}
+
+	void RefreshForm()
+	{
+		if ( form.IsValid() )
+			form.Refresh();
+	}
+
+	internal void ShowUnnoted()
+	{
+		if ( !Active )
+			return;
+		var f = EnsureForm();
+		var first = MirrorPairs.Unnoted().FirstOrDefault();
+		if ( first is null )
+			f.ShowList();
+		else
+			f.ShowPair( first );
+	}
+
+	/// <summary>A PNG from dhewm3 being put together from its chunks.</summary>
+	sealed class ImageAssembly( MirrorImageStart start, string id, byte[] buffer )
+	{
+		public MirrorImageStart Start = start;
+		public string Id = id;
+		public byte[] Buffer = buffer;
+		public int Received, Chunks, Largest;
+		public string Problem;
+
+		public void Add( byte[] data )
+		{
+			Chunks++;
+			Largest = Math.Max( Largest, data.Length );
+			if ( Buffer is null )
+				return;
+			if ( Received + data.Length > Buffer.Length )
+			{
+				Problem ??= $"more than the {Buffer.Length} bytes announced (chunk {Chunks} of {data.Length} bytes)";
+				return;
+			}
+			data.CopyTo( Buffer, Received );
+			Received += data.Length;
 		}
 	}
 }

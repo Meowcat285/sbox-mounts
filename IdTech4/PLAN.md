@@ -1509,14 +1509,51 @@ Open / differs
   - dhewm3 writes `dhewm.cfg`, `dhewm3log.txt`, `imgui.ini` and the key files in the user's folder even with `fs_savepath` elsewhere: copy the configs before a run and put them back after.
 - **dhewm3 side, for its agent.** Two `mirror_capture`s in one tic give one capture. `g_skipMapLogic 1` / `maplogic 0` don't stop Mars City 1's intro cameras; the player view comes back at 92.8 s. `mirror_freeze` stops the trace clock, so one frozen spot per run. `setviewpos` z is the eye height.
 
-**Package M1, stage 2 (next): the form and the pair record.**
-- The form: a ScreenPanel the mirror opens on each capture (summary, description, tick boxes read from `KNOWN_DEFICIENCIES.md`'s labels, "differs" and "differs because not done"), written into the pair's JSON. The mirror must spare it from its own panel hiding. Open question for the user: the form needs keyboard focus in s&box while they play in dhewm3, so either they switch windows after a capture, or notes are filled in later from a list of unnoted pairs.
-- First test of the stage: a capture while the camera moves.
-- The tick-box labels: mount code can't read `KNOWN_DEFICIENCIES.md` from the repo (only `FileSystem.Data` and the mount's own files), so the list has to ship with the mount (an asset or embedded text) or be copied into the data folder; decide in the brief.
-- The form opens on capture and also from a list of pairs without a note, so it works whether or not the user switches windows.
-- Both pictures side by side in the form when dhewm3's `mirror_dir` is inside the data folder.
-- Pair names that can't collide: the mount's own running number or a timestamp, with dhewm3's pair number as a field.
-- Stage 3 after it: time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names).
+**Package M1, stage 2: the note form and the pair record (2026-12-08; committed). dhewm3's picture over the socket (its protocol 2), pair folders, the form with the user's region boxes. The user asked for a development tool, not a polished one.**
+
+- **Reviewed by the main session:** build 0 errors; `MirrorPairs.cs` read; the socket size, the chunk copy and `Input.Suppressed` checked in `Doom3Mirror.cs`; the editor screenshot of the form with two boxes looked at (layout, tick boxes from the list, boxes on both pictures). The rest is the agent's word. Nobody has used the form with a real mouse and keyboard: the agent drove it by calling its methods.
+- **What's there.** Still only `IdTech4/Code/Mirror/`:
+  - `Doom3Mirror.cs`: one ordered queue for everything but views (`capture`, `image`, binary chunks, `image_end`, `error`, disconnects); pictures put together per capture; pair folders; the form's object; F7 and `doom3_mirror_notes` open the list; `doom3_mirror_form 0` stops the form opening on each capture; a connect attempt unfinished after 15 s is given up (attempts hung after hotloads; cause not found).
+  - `MirrorMessages.cs`: `hello.send_image`, `image`.
+  - `MirrorPairs.cs`: pair folders and records.
+  - `KnownDeficiencies.cs`: reads the list.
+  - `Doom3MirrorForm.razor` + `Doom3MirrorForm.cs`: the form; its styles are inline in the dll (a packaged mount ships no `.scss`).
+  - `MirrorRegions.cs`: the boxes (`MirrorRegion`, `MirrorPictureView`) and the annotated copies.
+  - `KNOWN_DEFICIENCIES.md`, moved here from `IdTech4/` (see the list, below).
+- **dhewm3's picture.** The socket takes messages up to 2 MiB; 1 MiB chunks would fill a 1 MiB buffer exactly, and the engine's receive loop throws on a full buffer. Chunks are copied out of the socket's pooled buffer at once, put together in order on the main thread, checked against `image`'s byte and chunk counts, and written as `dhewm3.png` in the pair's folder.
+  - A capture is rendered and its record written at once with the picture "waiting"; the record is finished on `image_end`, on `error` `what: image` (then the path is tried), on a disconnect or when the mirror stops.
+  - With `send_image` false or protocol 1, the picture is copied from `capture`'s path when that's inside the data folder, else the record keeps the path ("path only").
+- **Pair names.** `FileSystem.Data/doom3_mirror/pairs/<NNNN>_<yyyyMMdd-HHmmss>/` holds `pair.json`, `dhewm3.png`, `sbox.png`, `sbox_nopost.png`, and `*_annotated.png` when there are boxes. The number is one more than the highest folder on disk at save time. The editor and a packaged Sandbox game share the folder and kept counting (0013 from the editor, 0014 from the packaged game). dhewm3's pair number and path are fields (`dhewm3_pair`, `dhewm3_image_path`). Stage 1's flat `pair_<n>*` files are left alone and not listed.
+- **The record** (`pair.json`, version 2) holds stage 1's fields plus `id`, `number`, `folder`, `time_ms`, `player_view`, `frozen`; `dhewm3_image` (status `received`, `waiting`, `incomplete`, `never arrived`, `copied`, `path only` or `refused`, with counts); and `note`, null until saved: `summary`, `verdict` (`same`, `only known`, `new`), `known_deficiencies` (heading, label and the line's text, so an old note still reads right after the list changes), `new_differences`, `kinds`, `severity`, `areas` (3x3), `description`, `regions`, `known_list`, `annotated_images`.
+- **The form.** A ScreenPanel on the mirror's own NotSaved, NotNetworked object; the panel hiding skips it. Captures render without UI; with the form open the saved pictures had no form in them (seen).
+  - **Opening.** On each capture. Once something has been typed, a new capture only adds to the "without a note" list. F7 or `doom3_mirror_notes` opens the oldest pair without a note, or the list. The list can also show noted pairs, to edit them.
+  - **Pictures.** Side by side, above each other, or flipped one at a time, with or without post-processing.
+  - **Input.** While open, the panel takes keyboard focus and `Input.Suppressed` is set every frame at StartUpdate. Seen as state only.
+  - **Closing.** Closing without saving leaves the pair in the list.
+- **Boxes (asked for by the user during the stage).** Drag on either picture to draw a box; drag a box to move it, or its lower right corner to resize it. Each box shows numbered on both pictures at the same place and has a comment, "about" (dhewm3, mount, both), an optional known-deficiency label, and Delete. Stored in `note.regions` in the picture's own pixels with `image_width`/`image_height`; reopening a pair shows them. On save, `dhewm3_annotated.png` and `sbox_annotated.png` are written with the boxes burned in; the saved pictures stay untouched.
+- **The deficiency list: one markdown file, in the mirror's folder.** A packaged mount ships only its dll and compiled assets, so the markdown can't ship. In the editor the project's `Code` folder is mounted at the root of `FileSystem.Mounted` (the repo root isn't), so `Mirror/KNOWN_DEFICIENCIES.md` is read there, fresh each time the form opens. The editor then leaves a verbatim copy in `data/doom3_mirror/known_deficiencies.md`, which the packaged game reads (seen). Not handled: a packaged game on a machine where the editor never ran shows no tick boxes.
+- **Moving camera, measured.** Mars City 1, 1920x1080, each picture 6,222,923 bytes in 6 chunks; all 11 `received` pictures byte-identical to dhewm3's files (SHA-256). Turning pairs (rate = angle between successive forward vectors):
+
+  | pair | turn rate | landmarks | worst | fit |
+  |---|---|---|---|---|
+  | 0009, 62° down, editor | 28.3°/s | 8 | 0.18 px | scale 0.99976, rotation −0.0007° |
+  | 0014, same spot, packaged | same trace input | 7 | 0.18 px | scale 0.99977, rotation −0.001° |
+  | 0007, 30° up | 26.1°/s | 3 | 0.65 px | |
+  | 0008 | 26.1°/s | 3 | 1.33 px | 2 others at 0.01 |
+  | 0004 | 59.6°/s | 1 | 0.16 px | |
+
+  No frame lag visible while turning; 0007 and 0008 weren't looked into. Walking gave 0 landmarks, so translation is untested. The intro camera was still at 6, 25 and 45 s.
+- **Other tests, seen.** `mirror_sendImage 0` gives "path only" (capture folder in scratch; the copy branch didn't run). dhewm3 quitting one tic after a capture with 1 KiB chunks: 255 of 6078 chunks arrived, the pair saved as `incomplete`, the mirror reconnected. Form filled, saved, save-and-next, closed without saving, reopened, in editor and packaged game. Boxes drawn, moved, resized, deleted.
+- **Not tested.** Real mouse and keyboard; F7 itself; `error` `what: image`; protocol 1; the 15 s give-up; port 8080; map changes; multiplayer; the user's own workflow. A capture and a disconnect in the same frame use the screen's size (`hello` already null). The "Pairs without a note" button throws away a note being typed, with no warning.
+- **Shortcuts.** Resize from the lower right corner only; a box's deficiency chips show only while it's selected; Delete also selects the row; the Boxes section is low in the scrolling column; side-by-side pictures about 650 px wide at 1080p (840 above each other); no undo.
+- **Traps.**
+  - An inline stylesheet is cached by its key: the key carries the CSS's hash, or a hotload keeps the old styles.
+  - Opening a pair swaps its textures; the picture views take the new ones only at the next rebuild.
+  - The editor's play scene can run an older hotload copy of the system than the newest loaded assembly, so setting ConVars by reflection on the newest assembly does nothing. Take the type from the scene's systems.
+- **Left behind by the tests.** 14 test pairs in the live `data/facepunch/sandbox/doom3_mirror/pairs/`.
+- **For the user to decide:** where `KNOWN_DEFICIENCIES.md` lives (here, read live in the editor, or back in `IdTech4/` with no live read); whether the form opens on every capture by default; side by side or above each other as the default.
+
+**Package M1, stage 3 (next):** time sync from `time_ms` (GUIs, particles, materials), freeze, re-shooting saved spots (hold the camera a frame before rendering; own names).
 
 **Reported by the user during P2 (2026-12-07), flatgrass in daylight unless said; not fixed:**
 
