@@ -36,23 +36,27 @@ public sealed class Doom3LightRecord : Component
 	[Property] public Rotation Turn { get; set; } = Rotation.Identity;
 
 	/// <summary>
-	/// Where the entity's origin is from this object. The game lights from the origin, and casts shadows from its center,
-	/// which is where the object is.
+	/// Where the entity's origin is from this object: the light's box (its planes) is about the origin. The game lights
+	/// from, and casts shadows from, the origin moved by <c>light_center</c> (dhewm3's light dump: a point light's
+	/// <c>global_light_origin</c> is <c>origin + center</c>), which is where this object is.
 	/// </summary>
 	[Property] public Vector3 Origin { get; set; }
 
 	Texture record;
 	Transform written;
 
-	/// <summary>A record's data, for planes and an origin that are in the world.</summary>
-	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 origin ) =>
+	/// <summary>
+	/// A record's data, for planes in the world and the point in the world the light lights from (its origin moved by
+	/// <c>light_center</c> for a point light, its origin for a projected one).
+	/// </summary>
+	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 lightOrigin ) =>
 	[
 		planes.S.x, planes.S.y, planes.S.z, planes.S.w,
 		planes.T.x, planes.T.y, planes.T.z, planes.T.w,
 		planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w,
 		planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
 		image, falloff, ambient ? 1 : 0, Mark,
-		origin.x, origin.y, origin.z, 1,
+		lightOrigin.x, lightOrigin.y, lightOrigin.z, 1,
 	];
 
 	/// <summary>
@@ -64,7 +68,7 @@ public sealed class Doom3LightRecord : Component
 
 	Vector3 WorldOrigin => WorldTransform.PointToWorld( Origin );
 
-	float[] WorldData => Data( new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient, WorldOrigin );
+	float[] WorldData => Data( new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient, WorldPosition );
 
 	protected override void OnEnabled()
 	{

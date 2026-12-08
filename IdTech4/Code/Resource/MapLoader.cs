@@ -1329,8 +1329,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( kind is LightKind.Fog or LightKind.Blend )
 			return isProjected ? null : AddVolumeLight( entity, material );
 
-		// The game lights from the origin (the record holds it for the mount's shader), and casts a point light's shadows
-		// from its center, which is where the engine's light goes so that its shadows are cast from there too.
+		// A point light's box is about its origin, but the game lights from, and casts shadows from, the origin moved by
+		// light_center (dhewm3's light dump: global_light_origin = origin + center). The engine's light goes there, and the
+		// record holds that point for the mount's shader.
 		var center = isProjected ? Vector3.Zero : rotation * (entity.Vector( "light_center" ) ?? Vector3.Zero);
 		var go = new GameObject( true, entity.ToString() );
 		go.WorldPosition = entity.Origin + center;
@@ -1400,7 +1401,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			record.Turn = go.WorldRotation.Inverse * rotation;
 			record.Origin = go.WorldTransform.PointToLocal( entity.Origin );
 		}
-		else if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, entity.Origin ), entity.Origin ) is { } record )
+		else if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, entity.Origin ), go.WorldPosition ) is { } record )
 			light.FogStrength = record;
 
 		var contribution = Light.LightContribution.Diffuse | Light.LightContribution.Specular;
@@ -1469,9 +1470,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// Makes the record for the mount's shader of a light that stays put, and gives what the light's fog strength is
 	/// set to so that the shader finds it.
 	/// </summary>
-	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes, Vector3 origin )
+	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes, Vector3 lightOrigin )
 	{
-		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient, origin );
+		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient, lightOrigin );
 		var record = Texture.Create( Doom3LightRecord.Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{prefix}/light{lightCount++}" ).WithData( data ).Finish();
 		if ( Doom3LightRecord.StrengthFor( record ) is not { } strength )
 			return null;
