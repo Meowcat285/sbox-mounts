@@ -1222,6 +1222,12 @@ Scratch: `bolts2\` (survey `survey.py` / `survey.txt`, LWO reader `lwopts.py`, g
 - Monster projectiles against dhewm3: not attempted (only the reflection launch above). Client-fired shots: not run.
 - Item D (numbers only): plasma trail particles from the eye, one shot level along +X. dhewm3 test map 37.4, 95.5, 141.5, 200.2, 246.4, 305.2 (particle 0 at the bolt's launch-tic position; muzzle smoke 24.7). Mount, MP host editor on flatgrass: 36.7, 75.9, 130.2, 184.5, 231.2, 285.6 (muzzle smoke 23.4; launch 25.9 from the eye). Particles 1+ are 15–20 units nearer than the game's. The frame-change haze metric wasn't re-measured.
 
+**Package P3 (planned): brass (asked for by the user 2026-12-07; not started, after P2):**
+
+- **State:** the `ejectBrass` script call is accepted and does nothing (`Weapons/WeaponScript.cs`, dll 0x100a3140). The weapon keys `def_ejectbrass` and `ejectBrassDelay` are not read.
+- **To find out first, from the game (dll, defs, dhewm3 traces), not assumed:** which weapons eject brass and from which joint; whether it comes from the script call, from `ejectBrassDelay` after a shot, or both; the brass entity's def (model, launch velocity and spin, bounce, bounce sounds, smoke, lifetime); whether third-person and other players' weapons eject brass; any limit on how many live at once.
+- **Landing conditions:** as for projectiles: host, client and late joiner. Brass is cosmetic, so decide whether each machine makes its own instead of syncing it.
+
 **Package 2e (planned): third-person holds from Doom 3's own animations (2026-12-07; not started):**
 
 The user recalled an s&box developer mentioning an external input on the player's graph for custom hold animations, and asked for a plain bone-to-bone retarget. An Opus agent ran an offline feasibility study (a Python skeleton test on the shipped animations and the s&box human's source FBX; not the engine). Its report, tables, scripts and pictures: scratch `retarget\` (`REPORT.md`, `tables.md`, `metrics.txt`, `img\`). Nothing below has been seen in the editor.
