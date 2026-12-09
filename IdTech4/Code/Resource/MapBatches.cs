@@ -12,9 +12,13 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 	/// <summary>Surfaces of one material, which are drawn and culled together.</summary>
 	public sealed record Part( MeshBuilder.Vertex[] Vertices, int[] Indices, BBox Bounds );
 
-	readonly record struct Placed( Part Part, Transform Transform );
+	/// <param name="Caster">Its owner in <see cref="Shadows"/>, or -1.</param>
+	readonly record struct Placed( Part Part, Transform Transform, int Caster = -1 );
 
 	readonly Dictionary<(Material Material, bool Shadows), List<Placed>> batches = [];
+
+	/// <summary>Where what's batched is told whether it casts from both faces (null while the game runs).</summary>
+	public ShadowFaces Shadows { get; init; }
 
 	/// <summary>What's drawn after everything else, by material: see <see cref="BuildPostProcess"/>.</summary>
 	readonly Dictionary<string, List<Placed>> postProcess = [];
@@ -73,7 +77,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 			var batch = (mount.FindMaterial( group.Key ), decl.CastsShadows);
 			if ( !batches.TryGetValue( batch, out var placed ) )
 				batches[batch] = placed = [];
-			placed.Add( new Placed( part, transform ) );
+			placed.Add( new Placed( part, transform, AddCaster( part, transform, decl.CastsShadows ) ) );
 		}
 		return rest;
 	}
@@ -124,21 +128,84 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		return new Part( vertices.ToArray(), indices.ToArray(), bounds );
 	}
 
-	/// <summary>Makes the aggregates under a parent, as many for each material as it takes.</summary>
-	public void Build( GameObject parent )
+	/// <summary>A placed part's triangles in <see cref="Shadows"/>, front as the aggregate draws them; its owner there, or -1.</summary>
+	int AddCaster( Part part, Transform transform, bool casts )
+	{
+		if ( Shadows is null )
+			return -1;
+		int caster = Shadows.AddOwner();
+		var positions = new Vector3[part.Vertices.Length];
+		for ( int i = 0; i < positions.Length; i++ )
+			positions[i] = transform.PointToWorld( part.Vertices[i].Position );
+		// Mirrored, the aggregate turns the triangles around (see BuildAggregate), which keeps their fronts.
+		var indices = part.Indices;
+		if ( IsMirrored( transform ) )
+		{
+			indices = indices.ToArray();
+			for ( int i = 0; i + 2 < indices.Length; i += 3 )
+				(indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
+		}
+		Shadows.Add( caster, casts, positions, indices );
+		return caster;
+	}
+
+	/// <summary>
+	/// Makes the aggregates under a parent, as many for each material as it takes. What casts from both faces
+	/// (<paramref name="twoSided"/>, by owner in <see cref="Shadows"/>) is one plain model per material instead: a shadow view
+	/// that draws any aggregate two-sided leaves the engine's resident path for all of that view's aggregates and rebuilds
+	/// its record memo every frame (~60 MiB/s of <c>Slot[]</c> on Mars City 1's track, ~20 collections in 12 s, however few
+	/// aggregates it is), while two-sided models are drawn apart from them (S2).
+	/// </summary>
+	public void Build( GameObject parent, IReadOnlyDictionary<int, int> twoSided )
 	{
 		int limit = AggregateRenderer.MaxFragments;
 		int count = 0;
-		foreach ( var ((material, shadows), placed) in batches )
+		foreach ( var ((material, shadows), all) in batches )
 		{
-			var remaining = CollectionsMarshal.AsSpan( placed );
+			var both = shadows ? all.Where( x => twoSided.ContainsKey( x.Caster ) ).ToArray() : [];
+			if ( both.Length > 0 )
+				BuildTwoSided( parent, $"{prefix}/twosided{count++}", material, both );
+			var remaining = (both.Length > 0 ? all.Where( x => !twoSided.ContainsKey( x.Caster ) ).ToArray() : all.ToArray()).AsSpan();
 			while ( !remaining.IsEmpty )
 			{
 				int taken = Math.Min( limit, remaining.Length );
-				BuildAggregate( parent, $"{prefix}/aggregate{count++}", material, shadows, remaining[..taken] );
+				BuildAggregate( parent, $"{prefix}/aggregate{count++}", material, MapBuilder.ShadowsOf( shadows, false ), remaining[..taken] );
 				remaining = remaining[taken..];
 			}
 		}
+	}
+
+	/// <summary>Placed parts of one material as one model in the world, which casts from both faces.</summary>
+	void BuildTwoSided( GameObject parent, string name, Material material, ReadOnlySpan<Placed> placed )
+	{
+		var vertices = new List<MeshBuilder.Vertex>();
+		var indices = new List<int>();
+		foreach ( var (part, transform, _) in placed )
+		{
+			int start = vertices.Count;
+			bool mirrored = IsMirrored( transform );
+			foreach ( var vertex in part.Vertices )
+				vertices.Add( ToWorld( vertex, transform, mirrored, false ) );
+			for ( int i = 0; i < part.Indices.Length; i += 3 )
+			{
+				indices.Add( start + part.Indices[i] );
+				indices.Add( start + part.Indices[mirrored ? i + 2 : i + 1] );
+				indices.Add( start + part.Indices[mirrored ? i + 1 : i + 2] );
+			}
+		}
+		var bounds = BBox.FromPoints( vertices.Select( x => x.Position ) );
+		var mesh = new Mesh( material ) { Bounds = bounds };
+		mesh.CreateVertexBuffer( vertices.Count, vertices );
+		mesh.CreateIndexBuffer( indices.Count, indices );
+		var model = Model.Builder.WithName( name ).WithViewBounds( bounds ).AddMesh( mesh ).Create();
+		Dependencies.Keep( model, [material] );
+		kept.Add( model );
+
+		var go = new GameObject( false, $"two-sided {material.Name}" ) { Parent = parent, LocalTransform = Transform.Zero, IsStatic = true };
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = model;
+		renderer.RenderType = ModelRenderer.ShadowRenderType.TwoSided;
+		go.Enabled = true;
 	}
 
 	static bool IsMirrored( Transform transform ) => transform.Scale.x * transform.Scale.y * transform.Scale.z < 0;
@@ -170,7 +237,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 			var vertices = new List<MeshBuilder.Vertex>();
 			var indices = new List<int>();
 			bool isDeformed = Decls.FindMaterial( name ).Deform is DeformKind.Sprite or DeformKind.Tube;
-			foreach ( var (part, transform) in placed )
+			foreach ( var (part, transform, _) in placed )
 			{
 				int start = vertices.Count;
 				// The shader faces sprites and tubes to the camera itself, from their middles: mirrored, only those move.
@@ -224,7 +291,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		return vertex;
 	}
 
-	void BuildAggregate( GameObject parent, string name, Material material, bool shadows, ReadOnlySpan<Placed> placed )
+	void BuildAggregate( GameObject parent, string name, Material material, ModelRenderer.ShadowRenderType shadows, ReadOnlySpan<Placed> placed )
 	{
 		// A fragment draws its part from its own start, which the draw adds to its indices.
 		var vertexStarts = new Dictionary<Part, int>();
@@ -234,7 +301,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		var fragments = new List<AggregateFragmentInfo>( placed.Length );
 		var bounds = placed[0].Part.Bounds.Transform( placed[0].Transform );
 
-		foreach ( var (part, transform) in placed )
+		foreach ( var (part, transform, _) in placed )
 		{
 			if ( vertexStarts.TryAdd( part, vertices.Count ) )
 				vertices.AddRange( part.Vertices );
@@ -274,7 +341,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		var renderer = go.AddComponent<AggregateRenderer>();
 		renderer.Model = model;
 		renderer.Fragments = fragments;
-		renderer.RenderType = MapBuilder.ShadowsOf( shadows );
+		renderer.RenderType = shadows;
 		go.Enabled = true;
 	}
 }
