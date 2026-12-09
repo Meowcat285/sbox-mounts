@@ -206,7 +206,7 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 		List<Surface3D> surfaces;
 		try
 		{
-			surfaces = Read( Host.Files, path );
+			surfaces = Read( Host.Files, Host.Decls, path );
 		}
 		catch ( InvalidDataException ex )
 		{
@@ -223,7 +223,8 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 		return model;
 	}
 
-	internal static List<Surface3D> Read( GameFiles files, string path ) => path.EndsWith( ".ase" ) ? Ase.Read( files.ReadText( path ) ) : Lwo.Read( files.Read( path ) );
+	internal static List<Surface3D> Read( GameFiles files, Decls decls, string path ) =>
+		path.EndsWith( ".ase" ) ? Ase.Read( files.ReadText( path ) ) : Lwo.Read( files.Read( path ), x => decls?.FindDeclaredMaterial( x )?.HasRenderBump == true );
 
 	void AddCollision( ModelBuilder builder, List<Surface3D> surfaces )
 	{
@@ -231,7 +232,7 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 		{
 			try
 			{
-				surfaces = Read( Host.Files, clip );
+				surfaces = Read( Host.Files, Host.Decls, clip );
 			}
 			catch ( InvalidDataException ex )
 			{

@@ -156,6 +156,9 @@ public sealed class MaterialDecl
 	public bool IsDecal { get; private set; }
 	public bool HasPolygonOffset { get; private set; }
 	public bool HasUnsmoothedTangents { get; private set; }
+	/// <summary>Whether it names a <c>renderbump</c> (anything after the keyword; Doom3.exe keeps the rest of the line, 0x48ac36).
+	/// LightWave models generate the normals of such surfaces instead of using the file's (see <see cref="Lwo"/>).</summary>
+	public bool HasRenderBump { get; private set; }
 	/// <summary>
 	/// Whether it casts shadows: not if it's <c>noShadows</c>, <c>twoSided</c>, <c>backSided</c> or a decal, nor if it's
 	/// translucent, which Doom3.exe makes <c>noShadows</c> once the material is parsed (0x48b157 sets the same bit, +0x68 4,
@@ -259,7 +262,7 @@ public sealed class MaterialDecl
 			DeclaredCoverage = DeclaredCoverage, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
 			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
 			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
-			HasUnsmoothedTangents = HasUnsmoothedTangents, declaresShadows = declaresShadows, Repeat = Repeat, Deform = Deform,
+			HasUnsmoothedTangents = HasUnsmoothedTangents, HasRenderBump = HasRenderBump, declaresShadows = declaresShadows, Repeat = Repeat, Deform = Deform,
 			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage, Spectrum = Spectrum,
 		};
 		material.Stages = Stages.Select( x => x.Bind( parms, timeOffset ) ).ToList();
@@ -311,6 +314,10 @@ public sealed class MaterialDecl
 			case "collision": IsCollisionOnly = true; break;
 			case "noshadows": declaresShadows = false; break;
 			case "unsmoothedtangents": HasUnsmoothedTangents = true; break;
+			case "renderbump":
+				HasRenderBump = lexer.IsSameLine && !lexer.Peek.Is( "{" ) && !lexer.Peek.Is( "}" );
+				lexer.SkipLine();
+				break;
 			case "clamp": Repeat = TextureRepeat.Clamp; break;
 			case "zeroclamp": Repeat = TextureRepeat.ZeroClamp; break;
 			case "alphazeroclamp": Repeat = TextureRepeat.AlphaZeroClamp; break;
@@ -348,7 +355,7 @@ public sealed class MaterialDecl
 			default:
 				if ( SurfaceTypes.Declared.Contains( keyword ) ) SurfaceType = keyword;
 				// Nothing else makes a difference to how it looks.
-				else if ( !token.Is( "{" ) && keyword is "renderbump" or "description" or "decalinfo" ) lexer.SkipLine();
+				else if ( !token.Is( "{" ) && keyword is "description" or "decalinfo" ) lexer.SkipLine();
 				break;
 		}
 	}
