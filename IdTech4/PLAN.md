@@ -1667,6 +1667,30 @@ Open / differs
   - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
   - Bioscanner texture looks like wall: hide the models before blaming a wall.
 
+**Package F4b: GUI stages masked by a `maskcolor` stage (pair 0005's dots) (2026-12-08; committed). All 48 such GUI materials now blend as the game does; costs measured with the engine's profiler.**
+
+- **Reviewed by the main session:** the diff and the new `Gui/GuiMaskBaker.cs` read; built offline (0 errors); `pair_0005_crop.png` looked at (the white dots gone, as in the game; a faint grid behind the schedule text remains in the mount, not in the game, not looked into). Everything else is the agent's; draft, tools, references and sheets in scratch `f4b\`.
+- **The game's blend, seen in dhewm3 with test materials:** the mask stage sets the destination alpha to image alpha × stage alpha, replacing it. A masked stage adds its colour times that alpha; its own image alpha never reaches the colour. Each masked stage also changes the alpha the next sees: a·(1+srcA−a) after `GL_ONE_MINUS_DST_ALPHA`, min(1, a·(1+srcA)) after `GL_ONE`.
+- **What each class got:**
+  - 33 with one masked stage (30 static masks incl. `gui/static` on 372 windows in 340 GUIs, `star3`, `staticfade`, `ekg*flat`, weapon gridscrolls; 3 moving: `ekg3flat`, `ekg3`, `marsspin2`): the stage drawn opaque in a `Painter.BeginLayer` the window's size, at the mask stage's alpha, masked by its picture (placed and turned with `Tile`): src·m + dst·(1−m).
+  - 15 chains (13 two-stage incl. `hud/mp/scanline3`, `menu/blackbars`; `fragbgmask` three-stage; `hell/stamina` three additive): worked out per texel on the CPU with the game's arithmetic, in gamma space, at most 128 texels each way, cached by material, matscale, time and colour values. Only `fragbgmask` is on an in-world GUI (alphalabs4 and d3dm3 frag chamber consoles).
+  - Not a single draw: the painter has no custom materials and `Painter.MaskFill` is internal (no callers). Not a bake at load: no GUI-used material moves mask and stage together. Dropped: one texture painted per frame for all windows (exact colours, but each `Painter.Begin(texture)` makes a new context; +0.3–0.4 ms UI, +32–80 KiB/frame).
+- **Code:** `Gui/GuiResources.cs` (`GuiMasked`, `GuiMaskImage`; a mask stage plus its masked stages become one `GuiLayer.Masked`), `Gui/GuiMaskBaker.cs` (new), `Gui/GuiPanel.cs` (draws masked layers, mirrored windows too; `Tile` internal), `IdTech4Mount.FindImage` (pixels for the CPU path). Drawing only; no timeline, time or network code.
+- **Cost** (`profiler_capture`, `perf_cpu`, `perf_gpu`, `profiler_compare`; editor play mode, Mars City 1, A/B alternated three times; the user was using the PC, 90 fps cap on the hidden desktop, so CPU work and GPU busy time count, frame time doesn't). View 0022, 14 GUIs, 8 with masked layers:
+
+  | measure | old | new |
+  |---|---|---|
+  | OnDraw self, ms/frame | 1.23 / 1.14 / 1.22 | 1.34 / 1.27 / 1.32 |
+  | UI category, ms | 2.66 / 2.57 / 2.88 | 2.74 / 2.90 / 3.11 |
+  | Allocated, KiB/frame | 31.8 / 28.6 / 29.3 | 31.1 / 27.5 / 26.9 |
+  | GPU p50, ms | 3.15 / 3.14 / 3.17 | 3.66 / 3.36 / 3.34 |
+
+  About +0.1 ms CPU, +0.1–0.5 ms GPU, allocations unchanged. The CPU path: the fragchamber GUI drawn flat every frame costs ~1.7 ms/frame for the whole GUI (first version 33 ms); no before number. View 0005 was within noise (load swung frame p50 7.6–16 ms). Main menu not drawn by the mount, not measured.
+- **F5's cost (lit translucent surfaces), measured here with a temporary shader toggle (removed):** glass view GPU 7.73→8.02, 5.49→5.43, 5.74→5.53 ms (Translucent Forward 3.27→4.04, 2.49→2.27, 2.35→2.34); 0022's view 3.01→2.99, 2.98→3.01, 3.00→3.35. Nothing above the noise (~0.2 ms on the busy machine). Not measured: lit translucent particles or heavy overdraw. Seen, unexplained: the window's "UAC" decal looked brighter with the light loop skipped than with it on.
+- **Pictures, flat at 3000 ms against dhewm3** (error to the game before → after): `aco_door` (`star3` + `gui/static`) dots gone, 38.41 → 37.76; `uac_door` 20.67 → 20.64; `healthstation` (EKG pulses now only through their mask) 44.10 → 41.33; `fragchamber` bright band gone. Regressions: `cpu_two` identical, `machine1` 32.07 → 31.92, `flightschedule` 21.74 → 21.63 (loses the dots); layout unchanged.
+- **Inferred:** `Painter.Mask` rotation turns as `Fill.WithRotation` (only the unused `marsspin2` rotates a mask); the CPU path in-world (fragchamber checked flat only). Not modelled: the game's clamp between additive stages; a mask stage whose condition is off (none exist).
+- **Open:** fragchamber's ~1.7 ms/frame while in view (could work out at the GUI's tick, smaller, or 256 texels at ~4x); 168 non-GUI materials with the same maskcolor + DST_ALPHA pair (BFG blasts, monster fx) left as they were.
+
 **Package F5: the video disk drawn without its disc (pair 0010) (2026-12-08; committed). Two causes, each a class of materials; both fixed.**
 
 - **Reviewed by the main session:** the diff of `surface.shader`, `MaterialDecl.cs`, `MaterialLoader.cs` read; built offline (0 errors); `sheet_0010.png` looked at (game | fullbright | before | after: the disc's cyan rings and hub now as in the game, the tray hidden under it). Everything else is the agent's; draft, tools and sheets in scratch `f5\`.
