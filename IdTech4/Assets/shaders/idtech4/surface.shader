@@ -935,6 +935,25 @@ struct Doom3Output
 			A.rgb = saturate( ToGamma( ToLinear( A.rgb ) + ambient * albedo ) );
 		}
 	}
+#else
+	[branch]
+	if ( lit )
+	{
+		// A translucent surface's lights are added over what's behind it, before its stages are drawn (the video disk's
+		// disc, glass with bump and specular maps, lit decals). Where a layer's diffuse alpha doesn't pass its test that
+		// layer adds no light: the disc's square of grey around it (alpha 0) isn't seen in the game.
+		if ( i.vSpecularColor0.w > NO_TEST + 0.5 && !( diffuseAlpha0 > i.vSpecularColor0.w ) )
+		{
+			layer0.Diffuse = 0;
+			layer0.Specular = 0;
+		}
+		if ( twoLayers && i.vSpecularColor1.w > NO_TEST + 0.5 && !( diffuseAlpha1 > i.vSpecularColor1.w ) )
+		{
+			layer1.Diffuse = 0;
+			layer1.Specular = 0;
+		}
+		A.rgb += LightLayers( vPositionWs, i.vPositionSs, i.vNormalWs.xyz, i.vTangentUWs.xyz, i.vTangentVWs.xyz, layer0, layer1, twoLayers, diffuseLight, specularLight );
+	}
 #endif
 
 	// The stages in order, each where its condition is on and its alpha passes its test
