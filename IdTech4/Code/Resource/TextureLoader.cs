@@ -24,15 +24,22 @@ static class TextureBuilder
 {
 	const int Faces = 6;
 
-	/// <summary>The faces of a cube, and how many quarters of a turn those seen by a camera are from them.</summary>
+	/// <summary>
+	/// The faces of a cube in the engine's order (+x, -x, +y, -y, +z, -z), and how many quarters of a turn clockwise those
+	/// seen by a camera are from them, after which each is mirrored left to right. A camera's images are what a 90 degree
+	/// view sees: forward along +x, left along +y, back and right, each upright; up seen with forward at its bottom, down
+	/// with forward at its top (their edges match those of the sides they meet, env/cloudy, desert, hellsky4). A cube is
+	/// looked up the left-handed way while the world is right-handed, hence the mirror. Checked against dhewm3 looking
+	/// along the axes and across the edges from Mars City 1 (package F8).
+	/// </summary>
 	static readonly (string Axis, string Camera, int Turns)[] faces =
 	[
-		("_px", "_forward", 3),
-		("_nx", "_back", 1),
+		("_px", "_forward", 1),
+		("_nx", "_back", 3),
 		("_py", "_left", 2),
 		("_ny", "_right", 0),
-		("_pz", "_up", 3),
-		("_nz", "_down", 3),
+		("_pz", "_up", 1),
+		("_nz", "_down", 1),
 	];
 
 	public static Image Read( GameFiles files, string name )
@@ -74,14 +81,14 @@ static class TextureBuilder
 		int length = size * size * 4;
 		var pixels = new byte[length * Faces];
 		for ( int face = 0; face < Faces; face++ )
-			Turn( images[face].Resize( size, size ).Pixels, size, isCamera ? faces[face].Turns : 0 ).CopyTo( pixels, face * length );
+			Turn( images[face].Resize( size, size ).Pixels, size, isCamera ? faces[face].Turns : 0, isCamera ).CopyTo( pixels, face * length );
 		return Texture.CreateCube( size, size, ImageFormat.RGBA8888 ).WithName( name ).WithStaticUsage().WithData( pixels ).Finish();
 	}
 
-	/// <summary>Turn a square image clockwise.</summary>
-	static byte[] Turn( byte[] source, int size, int turns )
+	/// <summary>Turn a square image clockwise, then mirror it left to right if asked.</summary>
+	static byte[] Turn( byte[] source, int size, int turns, bool mirror )
 	{
-		if ( turns == 0 )
+		if ( turns == 0 && !mirror )
 			return source;
 
 		var pixels = new byte[source.Length];
@@ -89,11 +96,14 @@ static class TextureBuilder
 		{
 			for ( int x = 0; x < size; x++ )
 			{
+				// Where this pixel is in the turned image, then where that is in the source
+				int tx = mirror ? size - 1 - x : x;
 				var (fromX, fromY) = turns switch
 				{
-					1 => (y, size - 1 - x),
-					2 => (size - 1 - x, size - 1 - y),
-					_ => (size - 1 - y, x)
+					0 => (tx, y),
+					1 => (y, size - 1 - tx),
+					2 => (size - 1 - tx, size - 1 - y),
+					_ => (size - 1 - y, tx)
 				};
 				source.AsSpan( (fromY * size + fromX) * 4, 4 ).CopyTo( pixels.AsSpan( (y * size + x) * 4 ) );
 			}

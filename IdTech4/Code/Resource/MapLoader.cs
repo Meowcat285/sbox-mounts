@@ -407,8 +407,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	void AddSky( GameObject world )
 	{
-		var sky = proc.Models.Values.SelectMany( x => x ).Select( x => x.Material ).Distinct()
-			.Select( Decls.FindMaterial ).Where( x => x is { IsSky: true } ).Select( mount.BuildSky ).FirstOrDefault( x => x is not null );
+		var (decl, sky) = proc.Models.Values.SelectMany( x => x ).Select( x => x.Material ).Distinct()
+			.Select( Decls.FindMaterial ).Where( x => x is { IsSky: true } ).Select( x => (x, mount.BuildSky( x )) ).FirstOrDefault( x => x.Item2 is not null );
 		if ( sky is null )
 			return;
 
@@ -416,6 +416,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var skybox = world.AddComponent<SkyBox2D>();
 		skybox.SkyMaterial = sky;		// What's lit by it is lit by the map's lights in the game.
 		skybox.SkyIndirectLighting = false;
+		skybox.Tint = IdTech4Mount.SkyTint( decl );
 	}
 
 	/// <summary>
@@ -998,6 +999,25 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return (changed, suffix);
 	}
 
+	/// <summary>
+	/// The parms of a model drawn as it is (one that moves, is skinned or has a skin), which the batched path bakes into a
+	/// model of its own instead. If any of its materials (its skin's, index for index) reads parms and the entity's aren't
+	/// the defaults, it gets its <see cref="Doom3ShaderParms"/> now, which draws them from its keys when the scene starts,
+	/// on every machine. Without it such a model drew with the default parms until something changed them at run time,
+	/// e.g. a door's lock light (<c>doorlocklightg</c>, green when parm 7 is 1) red where the game draws it green (package
+	/// D1). Not material overrides by the parms' names: the scene is saved and loaded again, and finds overrides by name,
+	/// which the mount only knows for the declared materials.
+	/// </summary>
+	void BakeParms( MapEntity entity, GameObject go, ModelRenderer renderer )
+	{
+		if ( renderer.Model is not { } model || ParmsOf( entity ).Select( ( x, i ) => x == Expression.DefaultParm( i ) ).All( x => x ) )
+			return;
+		var group = renderer.MaterialGroup;
+		var materials = string.IsNullOrEmpty( group ) || model.GetMaterialGroupIndex( group ) < 0 ? model.Materials.ToArray() : model.GetMaterials( group ).ToArray();
+		if ( materials.Any( x => Doom3ShaderParms.DeclOf( mount, x ) is { HasParms: true } ) && go.Components.Get<Doom3ShaderParms>() is null )
+			go.AddComponent<Doom3ShaderParms>();
+	}
+
 	GameObject AddBrushEntity( MapEntity entity, string key, string spawnClass )
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
@@ -1326,6 +1346,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		}
 		if ( renderer is not null && AddLast( go, renderer, found.Path, found.IsSkinned ) )
 			renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( renderer.MaterialGroup );
+		if ( renderer is not null )
+			BakeParms( entity, go, renderer );
 
 		// Characters and items don't collide with players in a way that the engine's models could.
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
