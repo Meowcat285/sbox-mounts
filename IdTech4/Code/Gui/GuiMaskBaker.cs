@@ -31,10 +31,20 @@ public sealed class GuiMaskBaker
 	internal void Draw( Painter painter, GuiMasked masked, Rect bounds, float time, float[] parms, float maskAlpha, float scaleX, float scaleY )
 	{
 		if ( masked.IsSimple )
-			DrawSimple( painter, masked, bounds, time, parms, maskAlpha, scaleX, scaleY );
+		{
+			using ( ScopeSimple.Start() )
+				DrawSimple( painter, masked, bounds, time, parms, maskAlpha, scaleX, scaleY );
+		}
 		else
-			DrawWorkedOut( painter, masked, bounds, time, parms, maskAlpha, scaleX, scaleY );
+		{
+			using ( ScopeWorkedOut.Start() )
+				DrawWorkedOut( painter, masked, bounds, time, parms, maskAlpha, scaleX, scaleY );
+		}
 	}
+
+	// Profiler scopes, under GuiPanel.DrawMaterial: the painter-layer path and the CPU path.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSimple = new( "GuiMaskBaker.DrawLayer" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWorkedOut = new( "GuiMaskBaker.DrawWorkedOut" );
 
 	// ---- One masked stage, through a layer.
 

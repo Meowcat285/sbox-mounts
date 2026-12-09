@@ -107,9 +107,14 @@ public sealed class Doom3LightRecord : Component
 		_ => 1,
 	};
 
+	// Profiler scopes: a moving image's matrix (per such light per frame), and writing the record to its texture.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSetMatrix = new( "Doom3LightRecord.SetMatrix" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeRewrite = new( "Doom3LightRecord.Rewrite" );
+
 	/// <summary>A new texture matrix, written to the record if it changed.</summary>
 	internal void SetMatrix( Vector3 s, Vector3 t )
 	{
+		using var profile = ScopeSetMatrix.Start();
 		if ( s == MatrixS && t == MatrixT )
 			return;
 		(MatrixS, MatrixT) = (s, t);
@@ -156,6 +161,7 @@ public sealed class Doom3LightRecord : Component
 	{
 		if ( record is null )
 			return;
+		using var profile = ScopeRewrite.Start();
 		written = WorldTransform;
 		record.Update<float>( WorldData );
 	}

@@ -192,8 +192,12 @@ public sealed class Doom3ParticleDraw : IDisposable
 	}
 
 	/// <summary>Take this frame's particles, in the space of <paramref name="entity"/>; <paramref name="depthHack"/> is the decl's.</summary>
+	/// <summary>Profiler scope for handing a stage's particles to its draw, per stage per frame.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSet = new( "Doom3ParticleDraw.Set" );
+
 	internal void Set( List<ParticleGen> particles, Transform entity, in ParticleContext context, float depthHack = 0 )
 	{
+		using var profile = ScopeSet.Start();
 		if ( mesh is not null )
 		{
 			if ( DebugHide == 2 )
@@ -357,10 +361,14 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		RenderingEnabled = false;
 	}
 
+	/// <summary>Profiler scope for building and drawing the quads, on the render thread.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeRender = new( "Doom3ParticleMesh.Render" );
+
 	public override void RenderSceneObject()
 	{
 		if ( count == 0 || material is null )
 			return;
+		using var profile = ScopeRender.Start();
 		var ctx = context;
 		var inverse = entity.Rotation.Inverse;
 		var camera = Graphics.CameraRotation;

@@ -1,4 +1,5 @@
 using IdTech4.Formats;
+using Sandbox.Diagnostics;
 using Sandbox.UI;
 
 namespace IdTech4.Gui;
@@ -194,11 +195,17 @@ public class GuiPanel : Panel
 			|| (Window.Get( "bordersize" )?[0] ?? 0) > 0 && Window.BorderColor[3] > 0;
 	}
 
+	// Profiler scopes: one per drawing window, with its material and text under it.
+	static readonly ProfileScope ScopeDrawWindow = new( "GuiPanel.DrawWindow" );
+	static readonly ProfileScope ScopeDrawMaterial = new( "GuiPanel.DrawMaterial" );
+	static readonly ProfileScope ScopeDrawText = new( "GuiPanel.DrawText" );
+
 	protected void DrawWindow( Painter painter )
 	{
 		// A forceaspect of 0 scales all it draws to nothing.
 		if ( !drawsAnything || aspect.x == 0 || aspect.y == 0 )
 			return;
+		using var profile = ScopeDrawWindow.Start();
 		// The painter draws in the panel's pixels, which are the GUI's own units times the UI's scale (2 on world panels).
 		float scale = ScaleToScreen;
 		var size = painter.Bounds.Size / scale;
@@ -223,10 +230,12 @@ public class GuiPanel : Panel
 		}
 
 		if ( Window.MatColor[3] > 0 && material is not null )
-			DrawMaterial( painter, material, bounds );
+			using ( ScopeDrawMaterial.Start() )
+				DrawMaterial( painter, material, bounds );
 
 		DrawBorder( painter, bounds );
-		DrawText( painter );
+		using ( ScopeDrawText.Start() )
+			DrawText( painter );
 	}
 
 	static Color ColorOf( GuiVariable variable ) => new( variable[0], variable[1], variable[2], Math.Clamp( variable[3], 0, 1 ) );

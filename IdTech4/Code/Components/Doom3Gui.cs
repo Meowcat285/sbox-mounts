@@ -1,6 +1,7 @@
 using IdTech4.Formats;
 using IdTech4.Gui;
 using IdTech4.Scripting;
+using Sandbox.Diagnostics;
 using Sandbox.UI;
 
 namespace IdTech4;
@@ -164,6 +165,13 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>The GUI's time: the scene's while playing, so that GUIs of the same file stay in step as in the game.</summary>
 	static float Now => (Game.IsPlaying ? Time.Now : RealTime.Now) * 1000;
 
+	// Profiler scopes, under the engine's own IdTech4.Doom3Gui.Update for each GUI.
+	static readonly ProfileScope ScopeBuild = new( "Doom3Gui.Build" );
+	static readonly ProfileScope ScopeTick = new( "Doom3Gui.Tick" );
+	static readonly ProfileScope ScopeSync = new( "Doom3Gui.Sync" );
+	static readonly ProfileScope ScopeAtlas = new( "GuiTextAtlas.Update" );
+	static readonly ProfileScope ScopeSounds = new( "Doom3Gui.VideoSounds" );
+
 	protected override void OnUpdate()
 	{
 		if ( failed || !Build() )
@@ -185,19 +193,27 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		bool wasShown = isShown;
 		isShown = true;
 		// Nothing changes between its ticks but the time materials are drawn at, and what players do to it.
-		if ( Gui.Tick( Now ) || !wasShown || changed )
+		bool ticked;
+		using ( ScopeTick.Start() )
+			ticked = Gui.Tick( Now );
+		if ( ticked || !wasShown || changed )
 		{
 			changed = false;
 			withText.Clear();
 			videos.Clear();
-			desktop.Sync( Vector2.Zero, new Rect( 0, 0, Width, Height ), withText, videos );
-			atlas.Update( withText );
+			using ( ScopeSync.Start() )
+				desktop.Sync( Vector2.Zero, new Rect( 0, 0, Width, Height ), withText, videos );
+			using ( ScopeAtlas.Start() )
+				atlas.Update( withText );
 		}
 		UpdateCursor();
-		if ( PlayVideoSound )
-			sounds.Update( videos, WorldPosition, VideoVolume );
-		else
-			sounds.Stop();
+		using ( ScopeSounds.Start() )
+		{
+			if ( PlayVideoSound )
+				sounds.Update( videos, WorldPosition, VideoVolume );
+			else
+				sounds.Stop();
+		}
 	}
 
 	/// <summary>Whether a player could focus it now: from the game (0x100715a0), only through its entity's first GUI being interactive.</summary>
@@ -314,6 +330,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	{
 		if ( root.IsValid() )
 			return true;
+		using var profile = ScopeBuild.Start();
 		if ( Components.Get<Sandbox.WorldPanel>()?.GetPanel() is not { } parent || !EnsureGui() || GameMount?.Guis is not { } resources )
 			return false;
 

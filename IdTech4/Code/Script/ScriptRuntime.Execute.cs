@@ -310,8 +310,12 @@ public sealed partial class ScriptRuntime
 		public ScriptEntity Self;
 	}
 
+	/// <summary>Profiler scope for an event call (a native), per call; script functions it starts run under it.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeNative = new( "ScriptRuntime.CallEvent" );
+
 	ScriptValue CallEvent( ScriptThread thread, ScriptEntity target, ScriptEvent e, ReadOnlySpan<ScriptValue> arguments, bool system, ref PendingCall pending )
 	{
+		using var profile = ScopeNative.Start();
 		var call = new ScriptCall { Runtime = this, Thread = thread, Event = e, Target = target, Arguments = arguments };
 		bool handled = false;
 		if ( system )

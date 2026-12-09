@@ -366,6 +366,11 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// <summary>How long this update took on the main thread, smoothed over about 100 frames, in milliseconds (tests, read by reflection).</summary>
 	internal static double UpdateMs { get; private set; }
 
+	// Profiler scopes, under the engine's System.Doom3ParticleSystem.Doom3Particles.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSystems = new( "Doom3Particles.Systems" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWounds = new( "Doom3Particles.Wounds" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSmoke = new( "Doom3Particles.Smoke" );
+
 	void Update()
 	{
 		long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -392,6 +397,7 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 		Frustum? frustum = camera.IsValid() ? camera.GetFrustum() : null;
 		var eye = camera.IsValid() ? camera.WorldPosition : Vector3.Zero;
 
+		using ( ScopeSystems.Start() )
 		for ( int i = systems.Count - 1; i >= 0; i-- )
 		{
 			var system = systems[i];
@@ -410,11 +416,13 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 			system.Frame( visible );
 		}
 
-		UpdateWounds();
+		using ( ScopeWounds.Start() )
+			UpdateWounds();
 
 		int now = SmokeNow;
 		var identity = Transform.Zero;
 		var context = Context( identity, Color.White );
+		using var smokeScope = ScopeSmoke.Start();
 		foreach ( var entry in smokes.Values )
 		{
 			int stages = entry.Draws.Count;

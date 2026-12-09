@@ -65,14 +65,19 @@ public sealed class Doom3FogLights : Component
 
 	static Texture fogImage, fogEnterImage;
 
+	// Profiler scopes, under the engine's IdTech4.Doom3FogLights.PreRender.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeCollect = new( "Doom3FogLights.Collect" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWrite = new( "Doom3FogLights.Write" );
+
 	protected override void OnPreRender()
 	{
 		lights.Clear();
-		foreach ( var light in Scene.GetAllComponents<Doom3Light>() )
-		{
-			if ( light.IsVolume && light.Active )
-				lights.Add( light );
-		}
+		using ( ScopeCollect.Start() )
+			foreach ( var light in Scene.GetAllComponents<Doom3Light>() )
+			{
+				if ( light.IsVolume && light.Active )
+					lights.Add( light );
+			}
 		if ( lights.Count == 0 )
 		{
 			Detach();
@@ -84,13 +89,16 @@ public sealed class Doom3FogLights : Component
 		if ( ScanDrawnLast() )
 			Record();
 
-		int count = Math.Min( lights.Count, MaxLights );
-		Array.Clear( data );
-		for ( int i = 0; i < count; i++ )
-			lights[i].WriteVolume( data, i * Texels * 4 );
-		// How many: the row after the last light's (a list's attributes are recorded with it, not set per frame)
-		data[Texels * MaxLights * 4] = count;
-		records.Update<float>( data );
+		using ( ScopeWrite.Start() )
+		{
+			int count = Math.Min( lights.Count, MaxLights );
+			Array.Clear( data );
+			for ( int i = 0; i < count; i++ )
+				lights[i].WriteVolume( data, i * Texels * 4 );
+			// How many: the row after the last light's (a list's attributes are recorded with it, not set per frame)
+			data[Texels * MaxLights * 4] = count;
+			records.Update<float>( data );
+		}
 
 		// Cameras come and go (the player's is made after the map), so each is given the pass when it's first seen
 		foreach ( var camera in Scene.GetAllComponents<CameraComponent>() )
