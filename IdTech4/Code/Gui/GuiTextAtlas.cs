@@ -4,12 +4,12 @@ namespace IdTech4.Gui;
 /// The text of a GUI's windows, drawn into one texture and drawn from it. The UI costs a few microseconds a glyph each
 /// frame, and a monitor can show hundreds, but text seldom changes, so it's only drawn again when some of it does. One
 /// texture a GUI, as render targets each take one of the GPU's few thousand storage slots.
-/// Each window's clip rect gets a region (white text, but for <c>^</c> colours, tinted with its colour when it's
-/// drawn), as many texture pixels to a GUI unit as fit (two at most, as world panels draw).
+/// Each window's clip rect (for text its window doesn't clip, where its glyphs are) gets a region (white text, but for
+/// <c>^</c> colours, tinted with its colour when it's drawn), as many texture pixels to a GUI unit as fit (two at most,
+/// as world panels draw).
 /// Only text that has stayed the same for <see cref="SteadyTime"/> goes in: drawing into a texture starts a new
 /// painter each time, which allocates, so text that keeps changing (counters, rects that grow) would have it drawn
-/// again every tick. That, text that doesn't clip, and text that doesn't fit even at half a pixel a unit, are drawn
-/// glyph by glyph.
+/// again every tick. That, and text that doesn't fit even at half a pixel a unit, are drawn glyph by glyph.
 /// </summary>
 public sealed class GuiTextAtlas : IDisposable
 {
@@ -41,7 +41,7 @@ public sealed class GuiTextAtlas : IDisposable
 		nextHistory.Clear();
 		foreach ( var panel in panels )
 		{
-			if ( panel.Text is not { Clips: true } layout || layout.Clip.Width <= 0 || layout.Clip.Height <= 0 )
+			if ( panel.Text is not { } layout || layout.Clip.Width <= 0 || layout.Clip.Height <= 0 )
 				continue;
 			var since = history.TryGetValue( panel, out var known ) && known.Layout == layout ? known.Since : now;
 			nextHistory[panel] = (layout, since);
