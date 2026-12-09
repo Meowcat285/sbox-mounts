@@ -172,9 +172,13 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 
 	bool IsTranslucent()
 	{
-		if ( decl.IsForcedOpaque )
+		// The last of translucent, forceOpaque and a stage's alphaTest decides, as in the game: the video disk's disc is
+		// translucent and then alpha-tested, and the game draws it as a perforated surface that hides the tray under it.
+		// After that the game makes whatever reads the screen translucent (0x48b234, 0x48b267); kept here for perforated
+		// ones, so the order rule never turns such a material opaque (none in the shipped files do).
+		if ( decl.DeclaredCoverage == Coverage.Opaque )
 			return false;
-		if ( decl.IsTranslucentKeyword )
+		if ( decl.DeclaredCoverage == Coverage.Translucent || decl.DeclaredCoverage == Coverage.Perforated && decl.ReadsScreen )
 			return true;
 		if ( decl.IsLit )
 			return false;

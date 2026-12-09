@@ -19,6 +19,13 @@ public enum LightKind { Normal, Ambient, Fog, Blend }
 public enum DeformKind { None, Sprite, Tube, Flare, Expand, Move, Turbulence, EyeBall, Particle }
 
 /// <summary>
+/// What a material's declaration says it covers, as Doom3.exe stores it (material +0xC0): <c>forceOpaque</c> writes 1
+/// (0x48a92c), a stage's <c>alphaTest</c> 2 (0x489c13), <c>translucent</c> 3 (0x48a8aa), each as it's read, so the last
+/// one wins. Only when none was written does the game work it out from the stages after parsing (0x48b0e9).
+/// </summary>
+public enum Coverage { Unset, Opaque, Perforated, Translucent }
+
+/// <summary>
 /// The first two rows of what texture coordinates are transformed by.
 /// </summary>
 public sealed record TextureMatrix( Expression M00, Expression M01, Expression M02, Expression M10, Expression M11, Expression M12 )
@@ -123,8 +130,11 @@ public sealed class MaterialDecl
 	public string Name { get; private set; }
 	public List<MaterialStage> Stages { get; private set; } = [];
 
-	public bool IsTranslucentKeyword { get; private set; }
-	public bool IsForcedOpaque { get; private set; }
+	/// <summary>
+	/// The last of <c>translucent</c>, <c>forceOpaque</c> and a stage's <c>alphaTest</c> in the declaration: a
+	/// <c>translucent</c> material with an alpha-tested stage after it (the video disk's disc) is perforated in the game.
+	/// </summary>
+	public Coverage DeclaredCoverage { get; private set; }
 	public bool IsTwoSided { get; private set; }
 	public bool IsBackSided { get; private set; }
 	public bool IsNonSolid { get; private set; }
@@ -217,7 +227,7 @@ public sealed class MaterialDecl
 	{
 		var material = new MaterialDecl( name )
 		{
-			IsTranslucentKeyword = IsTranslucentKeyword, IsForcedOpaque = IsForcedOpaque, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
+			DeclaredCoverage = DeclaredCoverage, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
 			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
 			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
 			HasUnsmoothedTangents = HasUnsmoothedTangents, CastsShadows = CastsShadows, Repeat = Repeat, Deform = Deform,
@@ -245,7 +255,12 @@ public sealed class MaterialDecl
 		while ( !lexer.TryTake( "}" ) )
 		{
 			if ( lexer.TryTake( "{" ) )
-				material.Stages.Add( ParseStage( lexer, findTable ) );
+			{
+				var stage = ParseStage( lexer, findTable );
+				material.Stages.Add( stage );
+				if ( stage.AlphaTest is not null )
+					material.DeclaredCoverage = Coverage.Perforated;
+			}
 			else
 				material.ParseKeyword( lexer, findTable );
 		}
@@ -259,8 +274,8 @@ public sealed class MaterialDecl
 		var keyword = token.Text.ToLowerInvariant();
 		switch ( keyword )
 		{
-			case "translucent": IsTranslucentKeyword = true; break;
-			case "forceopaque": IsForcedOpaque = true; break;
+			case "translucent": DeclaredCoverage = Coverage.Translucent; break;
+			case "forceopaque": DeclaredCoverage = Coverage.Opaque; break;
 			case "twosided": IsTwoSided = true; CastsShadows = false; break;
 			case "backsided": IsBackSided = true; CastsShadows = false; break;
 			case "nonsolid": IsNonSolid = true; break;
