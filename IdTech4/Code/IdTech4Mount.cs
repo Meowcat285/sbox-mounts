@@ -795,6 +795,20 @@ public abstract class IdTech4Mount : BaseGameMount
 	static string SkyCube( MaterialDecl decl ) =>
 		decl.Stages.FirstOrDefault( x => x.TexGen is TexGen.Skybox or TexGen.WobbleSky ) is { Cube: { } cube, IsCameraCube: true } ? cube : null;
 
+	/// <summary>
+	/// What a sky's stage colour makes of its cube, as the engine's sky tint: the game multiplies the texel by it in gamma
+	/// (Mars City 1's <c>commoutside</c>, red, green and blue .75: dhewm3's sky is the texel times .75 to within 0.1 of
+	/// 255), the tint multiplies linear colour, so each constant is raised to the mount's gamma. A colour that changes
+	/// (parms, time) isn't followed: white.
+	/// </summary>
+	internal static Color SkyTint( MaterialDecl decl )
+	{
+		if ( decl.Stages.FirstOrDefault( x => x.TexGen is TexGen.Skybox or TexGen.WobbleSky ) is not { } stage || stage.Color.Take( 3 ).Any( x => !x.IsConstant ) )
+			return Color.White;
+		float Linear( Expression x ) => MathF.Pow( Math.Max( x.Initial, 0 ), 2.2f );
+		return new Color( Linear( stage.Color[0] ), Linear( stage.Color[1] ), Linear( stage.Color[2] ) );
+	}
+
 	/// <summary>The material for a sky, or null if it isn't one that the engine can draw.</summary>
 	internal Material BuildSky( MaterialDecl decl )
 	{
@@ -805,6 +819,10 @@ public abstract class IdTech4Mount : BaseGameMount
 
 		// By the shader's path: by its name alone it's the error shader until something else has loaded it.
 		var material = Material.Create( $"mount://{Ident}/{decl.Name}.vmat", "shaders/sky.shader" );
+		// The faces' bytes are the game's gamma colours. The shader's default format (HDR) reads its texture as linear,
+		// which drew the sky pale (each texel shown as itself to the power 1/2.2, package F8); its 8-bit RGB format reads
+		// it through the texture's sRGB view, so a texel is shown as the game shows it.
+		material.SetFeature( "F_TEXTURE_FORMAT2", 1 );
 		material.Set( "g_tSkyTexture", texture );
 		material.Set( "SkyTexture", texture );
 		Dependencies.Keep( material, [texture] );

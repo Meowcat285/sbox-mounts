@@ -7,7 +7,8 @@ namespace IdTech4;
 /// An entity's twelve shader parms (the game's renderEntity.shaderParms), which its materials read: 0 to 3 are its colour
 /// and alpha, 4 is by custom a time offset (minus the game time in seconds that an animation starts at), the rest are what
 /// its materials make of them. Made for an entity the first time something changes them at run time (a script, a target,
-/// a GUI, being activated, the light it is), on every machine.
+/// a GUI, being activated, the light it is), on every machine, or by the map for a model that isn't batched whose keys
+/// give it parms other than the defaults (<c>MapBuilder.BakeParms</c>).
 /// <para>
 /// The map bakes each entity's parms from its keys into copies of its materials (see <c>Decls.WithParms</c>), which
 /// copies with the same parms share. Once its parms change, every material of its own renderers that reads parms gets a
