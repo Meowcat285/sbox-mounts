@@ -81,6 +81,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	MapBatches batches;
 
+	/// <summary>The world's shadow casters and lights, which say what casts from both faces (null while the game runs).</summary>
+	ShadowFaces shadowFaces;
+
+	/// <summary>The areas' own models that cast shadows, by their owner in <see cref="shadowFaces"/>.</summary>
+	readonly List<(ModelRenderer Renderer, int Caster)> areaCasters = [];
+
+	/// <summary>Light images' pixels for <see cref="shadowFaces"/>, by program, while the map is built.</summary>
+	readonly Dictionary<ImageProgram, Image> lightPixels = [];
+
 	/// <summary>The names of the map's entities, so that what's bound to one can be told before it's made.</summary>
 	HashSet<string> entityNames;
 
@@ -171,7 +180,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <param name="scenePath">The map's scene in the mount, which clients that join build it from.</param>
 	public void Build( string scenePath )
 	{
-		batches = new MapBatches( mount, prefix, kept );
+		shadowFaces = new ShadowFaces();
+		batches = new MapBatches( mount, prefix, kept ) { Shadows = shadowFaces };
 		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
 		referencedNames = ReferencedNames();
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
@@ -216,9 +226,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 
 		Bind();
+		Dictionary<int, int> twoSided;
+		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBuilder.ShadowFaces" ) )
+			twoSided = shadowFaces.Find();
+		foreach ( var (renderer, caster) in areaCasters )
+			renderer.RenderType = ShadowsOf( true, twoSided.ContainsKey( caster ) );
 		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBatches.Build" ) )
 		{
-			batches.Build( world );
+			batches.Build( world, twoSided );
 			// Last, so that it's drawn after what's as near.
 			batches.BuildPostProcess();
 		}
@@ -315,7 +330,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var go = new GameObject( world, true, $"area {area}" );
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
-			renderer.RenderType = ShadowsOf( rest.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) );
+			bool casts = rest.Any( x => Decls.FindMaterial( x.Material ).CastsShadows );
+			// From one face or both, once the lights are known (Build).
+			renderer.RenderType = ShadowsOf( casts, false );
+			if ( !casts )
+				continue;
+			int caster = shadowFaces.AddOwner();
+			foreach ( var surface in rest )
+			{
+				var decl = Decls.FindMaterial( surface.Material );
+				shadowFaces.Add( caster, decl.CastsShadows, surface.Positions, MeshBuilder.FacingIndices( surface, decl ) );
+			}
+			areaCasters.Add( (renderer, caster) );
 		}
 
 		if ( collision?.Models.GetValueOrDefault( CollisionMap.World ) is { } polygons && BuildModel( $"{prefix}/collision", null, polygons ) is { } solid )
@@ -1180,14 +1206,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>
-	/// How the world's models (areas and the batched static models) cast shadows: from both their faces, or not at all. The
-	/// game's shadows come from surfaces that face away from the light as well as those that face it: Mars City 1's lounge
-	/// (dhewm3, light_4833 alone, its point 1500 units out behind the window wall, where the map has no faces that face it)
-	/// has its walls and the window pillars' room faces dark and its floor lit only through the windows. The engine's shadow
-	/// maps draw only the faces that face the light unless told to draw both, so its light came through those walls (F6).
+	/// How the world's models (areas and the batched static models) cast shadows: from both their faces, from those toward the
+	/// light, or not at all. The game's shadows come from surfaces that face away from the light as well as those that face it:
+	/// Mars City 1's lounge (dhewm3, light_4833 alone, its point 1500 units out behind the window wall, where the map has no
+	/// faces that face it) has its walls and the window pillars' room faces dark and its floor lit only through the windows.
+	/// The engine's shadow maps draw only the faces that face the light unless told to draw both, so its light came through
+	/// those walls (F6). Both faces cost the engine (S2), so only what <see cref="ShadowFaces"/> finds needs them gets them.
 	/// </summary>
-	internal static ModelRenderer.ShadowRenderType ShadowsOf( bool casts ) =>
-		casts ? ModelRenderer.ShadowRenderType.TwoSided : ModelRenderer.ShadowRenderType.Off;
+	internal static ModelRenderer.ShadowRenderType ShadowsOf( bool casts, bool twoSided ) =>
+		!casts ? ModelRenderer.ShadowRenderType.Off
+		: twoSided ? ModelRenderer.ShadowRenderType.TwoSided
+		: ModelRenderer.ShadowRenderType.On;
 
 	/// <summary>An object that draws a model of what's drawn last, under what it's part of.</summary>
 	GameObject AddLastChild( GameObject parent, Model model, IEnumerable<Surface3D> surfaces, Transform? world )
@@ -1473,6 +1502,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				light.FogStrength = record;
 		}
 
+		// What it casts its shadows on, for which casters need both faces (the engine light's place; images as the shader's).
+		if ( light.Shadows && shadowFaces is not null )
+		{
+			var falloffProgram = material?.FalloffImage
+				?? Decls.FindMaterial( isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" )?.FalloffImage;
+			float reach = light is PointLight p ? p.Radius : ((SpotLight)light).Radius;
+			// Its colour key, not the stage colour at time 0, which a flicker table or a fade-in may have dark.
+			var key = entity.Vector( "_color" ) ?? Vector3.One;
+			shadowFaces.AddLight( new ShadowFaces.Light( go.WorldPosition, planes.ToWorld( rotation, lightOrigin ), reach,
+				LightPixels( lightStage?.Image ), LightPixels( falloffProgram ), MathF.Max( key.x, MathF.Max( key.y, key.z ) ) ) );
+		}
+
 		var contribution = Light.LightContribution.Diffuse | Light.LightContribution.Specular;
 		if ( entity.Bool( "nospecular" ) )
 			contribution &= ~Light.LightContribution.Specular;
@@ -1524,6 +1565,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		entity.Floats( "light_rotation", 9 ) is { } m
 			? MapEntity.FromAxes( new Vector3( m[0], m[1], m[2] ), new Vector3( m[3], m[4], m[5] ), new Vector3( m[6], m[7], m[8] ) )
 			: entity.Rotation);
+
+	/// <summary>A light image's pixels, or null for one the game makes or doesn't have (taken as white).</summary>
+	Image LightPixels( ImageProgram program )
+	{
+		if ( program is null || program.IsBuiltIn )
+			return null;
+		if ( !lightPixels.TryGetValue( program, out var image ) )
+			lightPixels[program] = image = mount.FindImage( program );
+		return image;
+	}
 
 	/// <summary>A light's color as the engine takes it, which the game doubles by default (<c>r_lightScale 2</c>).</summary>
 	internal static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );

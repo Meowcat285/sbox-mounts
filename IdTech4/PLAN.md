@@ -1667,6 +1667,29 @@ Open / differs
   - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
   - Bioscanner texture looks like wall: hide the models before blaming a wall.
 
+**Package S2: two-sided shadow casting only where a light needs it (2026-12-09; committed). The engine's `Slot[]` churn is gone on `mc1_perf` (~920 MiB per 12 s → none); GC pauses 23 → 4 per capture; render-thread record 2.32 → 1.39 ms; the lounge unchanged.**
+
+- **Reviewed by the main session:** the diff read (`Formats/ShadowFaces.cs` new, `MapBatches.Build` and `BuildTwoSided`, `MapLoader`); no temporary switch left; built offline (0 errors). Everything else is the agent's; harness, scripts and sheets in scratch `s2\`.
+- **The rule:** "light point in solid or outside every area" isn't enough: most leaking lights sit in open areas. The test is a ray test at map build: per shadow-casting light, 500 lit sample points (weighted by light image × falloff × cos × `_color`, clamped as the shader samples), seeded per light so every machine gets the same; a ray whose only caster hits are faces turned away from the light (lit one-sided, dark two-sided) flags those casters. Hits within 1 unit of the light are ignored (lights on a face's plane). Matches 4,000 samples to ±2 parts.
+  - Game agrees (dhewm3, one light, shadows on vs off): tim_light_3791 (open area 45, behind a soffit facing away) and tim_light_3883 (inside the snack machine's top) light the wall without shadows and leave it black with them, and the game's dumps list those models as casters. The mount with everything one-sided lit 259k and 11.7k pixels the game has dark; new and old identical (0 px).
+  - Lights found (shadow-casting / outside every area, leaking / inside an open area, leaking): Mars City 1 316 / 6 (4) / 17; mc_underground 297 / 4 (4) / 22; Admin 432 / 2 (1) / 2; Alpha Labs 1 362 / 1 (1) / 9. On Mars City 1 light_4833 is caught; three lights the area rule alone would have picked barely leak.
+- **Casters:** each area model and each batched placement is one caster; flagged parts: Mars City 1 31 of 2,665, mc_underground 54 of 2,400, Admin 4 of 2,610, Alpha Labs 1 9 of 2,588. Each material's flagged placements become one plain world-space `TwoSided` model; everything else is one-sided aggregates. Splitting the aggregates instead didn't help: 28 two-sided aggregates churned as much as all 361 (738 vs 754 MiB, 20–25 GCs); the same 28 as plain models gave none. Mars City 1: 28 two-sided models, 333 one-sided aggregates, 52 that don't cast; track median draws 912 vs 913. Load cost (harness, one thread): 0.27 s Mars City 1, 0.34 mc_underground, 0.45 Alpha Labs 1, 0.84 Admin, plus 0.07–0.28 s gathering triangles; not measured in the engine.
+- **A/B** (`mc1_perf`, 3 rounds, fresh play sessions, alternated; old = F6's all two-sided):
+
+  | | old | new |
+  |---|---|---|
+  | frame p50 | 4.31 (4.06–4.71) | 4.14 (3.98–4.39) |
+  | frame p95 | 8.49 (7.54–10.17) | 7.19 (6.38–7.91) |
+  | GPU | 1.81 | 1.75 |
+  | render-thread record | 2.32 (2.13–2.56) | 1.39 (1.30–1.47) |
+  | GC pauses per capture | 23.3, 366 ms | 3.7, 73 ms |
+  | `Slot[]` per capture | 920–932 MiB | < 16 MiB |
+
+  Also gone: `UInt32[]` 151–163, `BackendModel[]` 107–115, `List<GpuDrivenBucket>` 96–106 MiB per capture. A still camera at the lounge was inconclusive (the memo mostly hits while still).
+- **Checks:** light_4833 alone at the lounge views: walls and pillars dark, floor lit through the windows, as the game and F6 (old vs new ≤ 0.01 mean, 41–496 px). Re-shoots vs F7's: 0021 313 px; 0022 6,504; 0001 116k (within its own noise 122k–173k); 0003 107k, all on the animated bioscanner in another pose (not touched by S2).
+- **For Facepunch (engine, not edited):** 0 / 28 / 361 two-sided aggregates gave none / 754 / 738 MiB of `Slot[]` per 12 s (under "Borealis GPU-driven Bucketed") and 3 / 22 / 25 GCs; the same 28 as plain models none. Reading (residency inferred, not traced): a shadow view draws aggregates from the resident plan only when it has nothing else (`AggregateRenderFeature.cs:488`); a two-sided aggregate gets its own bucket (`BackendContext.GpuDriven.cs:399`, `:421`, `:480`), so any view seeing one draws everything through the combined path, whose record memo is kept per view object in a `ConditionalWeakTable` (`BackendDevice.cs:804–807`), indexed by batch record (`BackendContext.GpuDriven.cs:1008`, `:1222`) and grown with `Array.Resize` (`GpuDrivenRecordMemo.cs:62`). Two-sided meshes are refused residency (`MeshRenderFeature.Resident.cs:19`) and drawn CPU-driven in shadow views (`MeshRenderFeature.cs:671`), leaving the aggregates' plan alone. Not confirmed: whether shadow view objects are new each frame.
+- **Open:** precomputing the ray test instead of at load; unbatched models (doors, movers, characters) still one-sided; area models that cast and get flagged (none on Mars City 1); moving lights tested only at their spawn place; func_static `noshadows` ignored; multiplayer (every machine builds the same flags); other maps in pictures.
+
 **Package F7: LightWave normals, the rule from Doom3.exe (2026-12-09; committed). Normals now follow the game's: renderbump surfaces generate theirs, others use LightWave's own corner normals (smoothing groups and SMAN). The bioscanner's pole and the compcart now light as in the game.**
 
 - **Reviewed by the main session:** the diff read (`Lwo.cs`, `MaterialDecl.HasRenderBump`, `ModelLoader.Read` taking the decls); built offline (0 errors); `0012_n.png` looked at (game | before | after: the compcart's faceting gone, its panels as the game's). Everything else is the agent's; draft, harness, sheets in scratch `f7\`.
