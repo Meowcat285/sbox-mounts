@@ -252,6 +252,19 @@ public class GuiPanel : Panel
 			if ( tint.a <= 0 && layer.Blend != BlendMode.Multiply )
 				continue;
 
+			if ( layer.Masked is { } masked )
+			{
+				using var maskedScope = painter.Scope();
+				if ( flipX || flipY )
+				{
+					painter.Translate( bounds.Width * 0.5f, bounds.Height * 0.5f );
+					painter.Scale( flipX ? -1 : 1, flipY ? -1 : 1 );
+					painter.Translate( -bounds.Width * 0.5f, -bounds.Height * 0.5f );
+				}
+				resources.MaskBaker.Draw( painter, masked, bounds, time, parms, tint.a, scaleX, scaleY );
+				continue;
+			}
+
 			// The picture's coordinates are 0 to matscale across the window, then moved by the stage.
 			var m = layer.Matrix;
 			float m00 = m.M00.Evaluate( time, parms ) * scaleX, m01 = m.M01.Evaluate( time, parms ) * scaleY, m02 = m.M02.Evaluate( time, parms );
@@ -283,7 +296,7 @@ public class GuiPanel : Panel
 	/// <c>(m00·u + m01·v + m02, m10·u + m11·v + m12)</c> with u and v from 0 to 1 across the window. The UI can only
 	/// scale, move and turn pictures, so a matrix that shears is drawn by its nearest such transform.
 	/// </summary>
-	static (Vector2 Position, Vector2 Size, float Angle)? Tile( Rect bounds, float m00, float m01, float m02, float m10, float m11, float m12 )
+	internal static (Vector2 Position, Vector2 Size, float Angle)? Tile( Rect bounds, float m00, float m01, float m02, float m10, float m11, float m12 )
 	{
 		float scaleX = MathF.Sqrt( m00 * m00 + m10 * m10 ), scaleY = MathF.Sqrt( m01 * m01 + m11 * m11 );
 		if ( scaleX < 1e-5f || scaleY < 1e-5f )

@@ -6,11 +6,28 @@ namespace IdTech4.Gui;
 /// One stage of a GUI's background material, as GUIs draw it: a texture (or a video, whose texture changes), how it's
 /// blended, its colour and how its coordinates move.
 /// </summary>
-public sealed record GuiLayer( Texture Texture, BlendMode Blend, Expression[] Color, TextureMatrix Matrix, Expression Condition, bool Clamps, bool IgnoresAlpha = false, GuiVideo Video = null )
+public sealed record GuiLayer( Texture Texture, BlendMode Blend, Expression[] Color, TextureMatrix Matrix, Expression Condition, bool Clamps, bool IgnoresAlpha = false, GuiVideo Video = null, GuiMasked Masked = null )
 {
 	/// <summary>The picture at a time in the GUI's milliseconds, or null if there's none to draw.</summary>
 	public Texture TextureAt( float time ) => Video is { } video ? video.Frame( time ) : Texture;
 }
+
+/// <summary>
+/// A <c>maskcolor</c> stage and the stages after it that blend by the destination's alpha it wrote
+/// (<c>blend GL_DST_ALPHA, …</c>), drawn as one layer (see <see cref="GuiMaskBaker"/>). Seen in dhewm3 with test
+/// materials (F4b): the mask stage sets the destination's alpha to its image's alpha times its own alpha, replacing
+/// what was there; a masked stage's colour is its image's colour times its own, by that alpha, whatever its image's
+/// alpha; and each masked stage also blends the alpha by the same factors, so the next one sees
+/// <c>a·(1 + srcA − a)</c> after <c>GL_ONE_MINUS_DST_ALPHA</c> and <c>a·(1 + srcA)</c> after <c>GL_ONE</c>.
+/// </summary>
+public sealed record GuiMasked( GuiMaskImage Mask, GuiMaskImage[] Stages )
+{
+	/// <summary>One masked stage blended over what's there: drawn through a painter layer. Otherwise worked out on the CPU.</summary>
+	public bool IsSimple => Stages.Length == 1 && Stages[0].Dest == BlendFactor.InverseDestAlpha;
+}
+
+/// <summary>A stage of a <see cref="GuiMasked"/>: its picture (opaque, for masked stages drawn on the GPU), its pixels for the CPU, and how it moves.</summary>
+public sealed record GuiMaskImage( Texture Texture, Image Pixels, BlendFactor Dest, Expression[] Color, TextureMatrix Matrix, Expression Condition, bool Clamps );
 
 /// <summary>A material that GUIs draw backgrounds with.</summary>
 public sealed record GuiMaterial( string Name, GuiLayer[] Layers )
@@ -100,8 +117,20 @@ public sealed class GuiResources
 		var layers = new List<GuiLayer>();
 		if ( mount.Decls.FindDeclaredMaterial( name ) is { } decl )
 		{
-			foreach ( var stage in decl.Stages )
+			var stages = decl.Stages;
+			for ( int s = 0; s < stages.Count; s++ )
 			{
+				var stage = stages[s];
+				if ( IsMaskStage( stage ) && s + 1 < stages.Count && IsMaskedStage( stages[s + 1] ) )
+				{
+					int end = s + 1;
+					while ( end < stages.Count && IsMaskedStage( stages[end] ) )
+						end++;
+					if ( Masked( decl, stage, stages.Skip( s + 1 ).Take( end - s - 1 ) ) is { } masked )
+						layers.Add( new GuiLayer( null, BlendMode.Normal, stage.Color, stage.Matrix, stage.Condition, false, Masked: masked ) );
+					s = end - 1;
+					continue;
+				}
 				if ( stage.IsVideo && stage.Video is not null && stage.Kind == StageKind.Ambient && !stage.IsOff )
 				{
 					var video = new GuiVideo( stage.Video, stage.VideoLoops, path => mount.Files.Read( GameFiles.Normalize( path ) ) );
@@ -111,7 +140,7 @@ public sealed class GuiResources
 				}
 				if ( stage.Kind != StageKind.Ambient || stage.Image is null || stage.IsVideo || stage.IsRenderMap || stage.Cube is not null
 					|| stage.TexGen != TexGen.Explicit || stage.IsOff
-					// maskcolor stages write only alpha, for later stages that blend by it, which the UI can't do.
+					// maskcolor stages write only alpha; with stages after them that blend by it they're drawn above.
 					|| stage.Mask.HasFlag( ColorMask.Color ) )
 					continue;
 				// blend add is One, One: neither the stage's alpha nor the image's counts. The UI adds by alpha, so it's
@@ -132,6 +161,45 @@ public sealed class GuiResources
 		}
 		return materials[name] = layers.Count == 0 ? null : new GuiMaterial( name, layers.ToArray() );
 	}
+
+	/// <summary>A plain image stage that GUIs can draw.</summary>
+	static bool IsPlain( MaterialStage stage ) => stage.Kind == StageKind.Ambient && stage.Image is not null && !stage.IsVideo && !stage.IsRenderMap
+		&& stage.Cube is null && stage.TexGen == TexGen.Explicit && !stage.IsOff;
+
+	/// <summary>A <c>maskcolor</c> stage: writes only the destination's alpha.</summary>
+	static bool IsMaskStage( MaterialStage stage ) => IsPlain( stage ) && stage.Mask.HasFlag( ColorMask.Color ) && !stage.Mask.HasFlag( ColorMask.Alpha );
+
+	/// <summary>A stage drawn by the destination's alpha: <c>blend GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA</c> or <c>GL_DST_ALPHA, GL_ONE</c>.</summary>
+	static bool IsMaskedStage( MaterialStage stage ) => IsPlain( stage ) && stage.Mask == ColorMask.None
+		&& stage.Source == BlendFactor.DestAlpha && stage.Dest is BlendFactor.InverseDestAlpha or BlendFactor.One;
+
+	/// <summary>
+	/// A mask stage and the stages masked by it, or null if a picture is missing. The GPU draws the one masked stage
+	/// of a simple group from its picture made opaque (its alpha doesn't reach the colour); otherwise the CPU works
+	/// the group out from the pixels.
+	/// </summary>
+	GuiMasked Masked( MaterialDecl decl, MaterialStage mask, IEnumerable<MaterialStage> masked )
+	{
+		var list = masked.ToList();
+		bool simple = list.Count == 1 && list[0].Dest == BlendFactor.InverseDestAlpha;
+		GuiMaskImage Make( MaterialStage stage, bool isMask )
+		{
+			bool clamps = (stage.Repeat ?? decl.Repeat) is not TextureRepeat.Wrap;
+			if ( simple )
+			{
+				var texture = mount.FindTexture( isMask ? stage.Image : Opaque( stage.Image ) );
+				return texture is null ? null : new GuiMaskImage( texture, null, stage.Dest, stage.Color, stage.Matrix, stage.Condition, clamps );
+			}
+			var pixels = mount.FindImage( stage.Image );
+			return pixels is null ? null : new GuiMaskImage( null, pixels, stage.Dest, stage.Color, stage.Matrix, stage.Condition, clamps );
+		}
+		var maskImage = Make( mask, true );
+		var stages = list.Select( x => Make( x, false ) ).ToArray();
+		return maskImage is null || stages.Any( x => x is null ) ? null : new GuiMasked( maskImage, stages );
+	}
+
+	/// <summary>Draws the GUIs' masked stages; keeps the pictures of those worked out on the CPU, shared by every GUI.</summary>
+	public GuiMaskBaker MaskBaker { get; } = new();
 
 	/// <summary>An image with its alpha made 255, by the game's own image functions: alpha scaled to 0, then inverted.</summary>
 	static ImageProgram Opaque( ImageProgram image ) =>

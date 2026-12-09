@@ -620,6 +620,22 @@ public abstract class IdTech4Mount : BaseGameMount
 		return texture;
 	}
 
+	/// <summary>The pixels of an image (RGBA, top row first, as textures are made from them), or null if the game doesn't have it.</summary>
+	internal Image FindImage( ImageProgram image )
+	{
+		if ( image.IsFile && !textures.Contains( image.Name ) )
+			return null;
+		try
+		{
+			return image.Run( x => TextureBuilder.Read( Files, x ) );
+		}
+		catch ( InvalidDataException ex )
+		{
+			Log.Warning( $"Can't load {image}: {ex.Message}" );
+			return null;
+		}
+	}
+
 	internal Texture CreateTexture( string name, ImageProgram image )
 	{
 		try
