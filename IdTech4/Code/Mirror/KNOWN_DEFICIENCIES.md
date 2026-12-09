@@ -13,6 +13,7 @@ One screen, one line each. For judging a comparison pair: a difference that is o
 - Player view effects: damage blood, fades, double vision, berserk (the fx view kick is done)
 - Teleporter travel: hell1's teleport, and Resurrection of Evil's shockwaves
 - Mirrors and camera screens: mirrors, security-camera screens, x-ray and sound-map surfaces draw nothing
+- Saves: Sandbox's saves keep none of the mount's state (map, scripts, doors, items)
 
 ## Looks different (in the mount, known to be off)
 - Overall brightness: light reaches surfaces the game leaves dark
