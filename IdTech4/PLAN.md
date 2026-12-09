@@ -1890,6 +1890,7 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - `endOfGame` goes back to the start or does nothing.
   - **Check in the dll** what carries between maps (inventory, ammo, health, armor). Doom 3 has no landmarks, so the player is placed at the next map's start.
 - **Map order:** mapDefs in `def/` and the `nextMap` keys.
+- **Sandbox saves (user, 2026-12-08):** none of the mount's state is kept when the user saves in Sandbox's game mode. Not looked into. Likely why: the map is built at run time on each machine from the game's files, so a save has to record what changed, not the objects themselves. That means the Doom 3 map, the VM (threads, their stacks and waits, globals, entity variables), movers and doors mid-move, lights' state and parms, GUI state, items taken, entities spawned or removed at run time, and weapons and ammo. On load the save would rebuild the map, then apply all of that. To look at first: how Sandbox's save system stores a scene, and what GoldSrc's mount does (`SaveSystem`).
 - **Checkpoints later**, using GoldSrc's `SaveSystem` lookup by name. The VM state has to be saveable for this, which is why Phase 1 keeps it plain data.
 
 ## Phase 4: player vitals and items
