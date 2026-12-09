@@ -163,13 +163,20 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		if ( readsSound )
 			stage = withSound;
 		readsTime = ReadsTime( stage ) || readsSound;
-		readsGlobals = stage is not null && (stage.Color.Take( 3 ).Any( x => x.HasGlobals ) || stage.Condition.HasGlobals);
+		movesImage = stage is not null && !stage.Matrix.IsIdentity && stage.Matrix.Rows.Any( x => x.HasTime || x.HasSound );
+		readsGlobals = stage is not null && (stage.Color.Take( 3 ).Any( x => x.HasGlobals ) || stage.Condition.HasGlobals || stage.Matrix.Rows.Any( x => x.HasGlobals ));
 		if ( started )
 			System( Scene )?.WatchGlobals( this, readsGlobals );
 	}
 
 	/// <summary>Whether its stage reads a global parm, so it's worked out again whenever one changes.</summary>
 	bool readsGlobals;
+
+	/// <summary>
+	/// Whether its stage's texture matrix reads the time (or sound), so its image moves every frame: the record is written
+	/// again each frame it changes (Mars City 1: the two cloudscroll2 lights and the two fanblade3 fans).
+	/// </summary>
+	bool movesImage;
 
 	/// <summary>Whether its stage reads <c>sound</c>, the amplitude of what its entity plays.</summary>
 	bool readsSound;
@@ -707,7 +714,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		if ( !this.IsValid() || Scene is null || !Active )
 			return;
 		Draw( System( Scene )?.GameTime ?? 0 );
-		if ( fading || readsTime )
+		if ( fading || readsTime || movesImage )
 			System( Scene )?.Animate( this );
 	}
 
@@ -716,7 +723,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		if ( !this.IsValid() || !Active )
 			return false;
 		Draw( time );
-		return fading || readsTime;
+		return fading || readsTime || movesImage;
 	}
 
 	void Draw( int time )
@@ -733,6 +740,13 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		float sound = readsSound ? SoundSource()?.Amplitude( time ) ?? 0 : 1;
 		var color = StageColor( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
 		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+		// Its image moved by its stage's texture matrix, with the same time and parms (the map's build gave lights with one a
+		// record that follows them).
+		if ( stage is not null && !stage.Matrix.IsIdentity && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is { } record )
+		{
+			var (s, t) = Doom3LightRecord.MatrixOf( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
+			record.SetMatrix( s, t );
+		}
 		// A light that's off (or faded to black) is turned off in the engine too. One whose material reads the time stays on
 		// while its own colour isn't black, even when its tables dip to black, so that a flicker doesn't turn the engine
 		// light (and its shadows) on and off every few frames.
@@ -859,6 +873,8 @@ public sealed class Doom3Light : Component, IDoom3Animated
 			Image = stage.Image,
 			Color = keepSound ? stage.Color.ToArray() : stage.Color.Select( x => x.WithSound( 1 ) ).ToArray(),
 			Condition = keepSound ? stage.Condition : stage.Condition.WithSound( 1 ),
+			Matrix = stage.Matrix,
+			Repeat = stage.Repeat,
 		};
 	}
 
@@ -890,13 +906,18 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		{
 			// Lights that stay put had theirs made with the map; this one is made here and follows the light from now on.
 			record = GameObject.AddComponent<Doom3LightRecord>( false );
-			record.Turn = WorldRotation.Inverse * spawn.Rotation;
-			record.Origin = WorldTransform.PointToLocal( spawn.Origin );
+			var (origin, rotation) = MapBuilder.LightPlacement( spawn );
+			record.Turn = WorldRotation.Inverse * rotation;
+			record.Origin = WorldTransform.PointToLocal( origin );
+			if ( !IsProjected && spawn.Bool( "parallel" ) && spawn.Vector( "light_center" ) is { } center && !center.IsNearlyZero() )
+				record.Parallel = center.Normal;
 		}
 		(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
 		record.Image = image?.Index ?? -1;
 		record.FalloffImage = falloff?.Index ?? -1;
 		record.Ambient = material?.LightKind == LightKind.Ambient;
+		record.Repeat = Doom3LightRecord.RepeatOf( stage, material );
+		(record.MatrixS, record.MatrixT) = Doom3LightRecord.MatrixOf( stage, Seen * 0.001f, ParmsAt( Seen ), System( Scene )?.GlobalParms );
 		if ( made )
 			record.Enabled = true;
 		else
@@ -1017,8 +1038,10 @@ public sealed class Doom3Light : Component, IDoom3Animated
 				SetShader( c.String( 0 ) );
 				return true;
 			// idEntity's handlers call the class's SetColor / GetColor (vtable 0x34 / 0x3c), which idLight has its own of.
+			// Three floats, not a vector (its event, gamex86.dll 0x101a1482, is "fff"): read as one vector it was (red, 0, 0), so
+			// mc_underground's airlock lights went red on both sides (crossFadeEnt fades them with setColor( c_x, c_y, c_z )).
 			case "setColor":
-				SetColor( c.Vector( 0 ) );
+				SetColor( new Vector3( c.Float( 0 ), c.Float( 1 ), c.Float( 2 ) ) );
 				return true;
 			case "getColor":
 			{

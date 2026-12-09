@@ -1667,6 +1667,35 @@ Open / differs
   - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
   - Bioscanner texture looks like wall: hide the models before blaming a wall.
 
+**Package F6: light shape (2026-12-08; committed). Light images move, the lounge's light through walls is gone, 0013's ceiling edge is dark, `parallel` lights shade from afar, the airlock's light changes colour (not run in play).**
+
+- **Reviewed by the main session:** the diff read (all nine files); built offline (0 errors); `lounge_twosided.png` looked at (game | before | after: walls and pillars lit from behind before, dark after as in the game). Everything else is the agent's; draft, tools, references and sheets in scratch `f6\`.
+- **Light-stage texture matrices, fixed.** The record (`Doom3LightRecord`) grows from 6 to 8 texels: the light stage's matrix rows, the first with the repeat mode (0 wrap, 1 clamp, 2 zeroClamp). The shader samples the image through it with matching gradients; the box clip stays on the untransformed s, t, falloff. `Doom3Light` works the matrix out every frame when it reads the time and rewrites the record only when it changed (`SetMatrix`); lights whose image moves get a record component; fx lights too (`Doom3Fx`). Seen: fanblade3's turn matches the game (light_5268 alone, t 0 → 100 ms, change correlation +0.75; −0.75 if it turned the wrong way). 0002 as a whole still moved away from the game (unresolved).
+- **0013's ceiling, fixed.** F3's clip had removed the lit cross; the rest was the ceiling at z 320 exactly on light_4796's box edge, where `lights/triangle1`'s brightest row sits; the material is `zeroClamp` and the game leaves it dark. Changed pixels 42.6 → 14.5.
+- **`parallel`, fixed.** Doom3.exe 0x4cb56b shades a parallel light from origin + normalize(axis·center)·100000 (flag at renderLight +0x3B, gamex86 0x1004dce4); the engine light stays at the centre. Mars City 1's two are `nodiffuse nospecular`, so nothing was seen rendered.
+- **`light_origin`/`light_rotation`** are now read for every light (`LightPlacement`, gamex86 0x1004d270/0x1004d3fe), not only volume lights.
+- **0018's door frame: no fix needed.** light_5364 (on the swing lamp's `bone2`) leaked 29 units past its box onto the closed door before F3; the game doesn't list the door under it, and its box at rest matches. What's left is F2's dimness (tim_light_3851 alone: 14.1 vs 21.3).
+- **The lounge (user's report), fixed: one-sided shadow casting.** light_4833's point (−4440,−1680,1072) is outside the map hull, so the walls between it and the room only face away from it; s&box shadow maps draw only light-facing faces unless a renderer is `TwoSided`. Area models and aggregates now cast `TwoSided` (`MapBuilder.ShadowsOf`). Translucent materials don't cast (Doom3.exe sets noShadows after parsing, 0x48b157, same bit as the keyword at 0x48a7a4): `MaterialDecl.CastsShadows` now excludes them, and `IsTranslucent` moved into `MaterialDecl` unchanged. Why F3's global two-sided test went wrong: the glass blocked the light. 0021 cell 5.7 → 3.8; two-sided alone moved 0001 35.0 → 25.0, 0003 36.1 → 31.4, 0021 25.3 → 22.6 (changed-pixel error). The room faces lit only in the mount were light_4833's. Screenshot 18's view not shot.
+- **The airlock (mc_underground), fixed, not run in play.** `crossFadeEnt` fades the lights between red and white with `ent.setColor( c_x, c_y, c_z )`; the event is three floats (gamex86 0x101a1482); the mount read argument 0 as a vector, (r, 0, 0). `Doom3ShaderParms` and `Doom3Light` now read three floats. No other handler makes this mistake (checked against `doom_events.script`).
+- **Before/after** (no post-processing; "synced" = the mount's clock at the pair's game time):
+
+  | pair | game | before | after | cell before → after | changed pixels: error before → after |
+  |---|---|---|---|---|---|
+  | 0001 | 14.9 | 7.6 | 6.7 (synced 8.7) | 7.3 → 8.3 (synced 6.2) | synced 25.1 → 13.7 |
+  | 0002 | 17.5 | 8.3 | 8.3 | 9.2 → 9.2 | 22.1 → 30.2 (fan, unresolved) |
+  | 0003 | 28.8 | 13.9 | 13.0 (synced 13.8) | 15.6 → 15.8 (synced 15.5) | synced 44.8 → 36.0 |
+  | 0005 | 50.1 | 57.7 | 57.6 | 10.1 → 10.1 | 18.4 → 8.4 |
+  | 0012 | 70.6 | 68.6 | 68.6 | 9.5 → 9.5 | 36.0 → 36.8 |
+  | 0013 | 19.0 | 16.2 | 14.0 | 4.9 → 5.0 | 42.6 → 14.5 |
+  | 0014 | 32.4 | 28.8 | 29.0 | 3.7 → 3.5 | 978 px, 2.6 → 9.2 (thin floor strip, likely a zeroClamp edge) |
+  | 0021 | 22.7 | 25.4 | 21.9 | 5.7 → 3.8 | 25.3 → 22.6 |
+  | 0022 | 25.0 | 20.0 | 19.9 | 5.0 → 5.1 | 19.5 → 17.4 |
+
+  0006, 0015, 0017, 0018, 0019: under 1,000 changed pixels each.
+- **Cost** (`profiler_capture`/`profiler_compare`, A/B three times, busy PC): moving images, 4 lights in Mars City 1: script update +0.02 ms/frame (under 0.009 in one round), allocations unchanged; hell1 has 78 such lights, ~0.4 ms extrapolated, and each writes its record every frame even unseen. Two-sided casting: frame p50 unchanged; GPU cost unmeasured.
+- **Inferred:** zeroClamp as black edge texels; images without a clamp keyword wrap; parallel lights' shadows; the airlock in play.
+- **Not done / open:** unbatched models still cast one-sided; a translucent surface inside an area's merged model casts if any other surface there does (the area renderer casts when any surface casts); moving-image lights could write their records only when visible (P-perf); the airlock check in play; 0002's fan corner.
+
 **Package F4b: GUI stages masked by a `maskcolor` stage (pair 0005's dots) (2026-12-08; committed). All 48 such GUI materials now blend as the game does; costs measured with the engine's profiler.**
 
 - **Reviewed by the main session:** the diff and the new `Gui/GuiMaskBaker.cs` read; built offline (0 errors); `pair_0005_crop.png` looked at (the white dots gone, as in the game; a faint grid behind the schedule text remains in the mount, not in the game, not looked into). Everything else is the agent's; draft, tools, references and sheets in scratch `f4b\`.

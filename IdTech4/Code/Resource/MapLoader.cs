@@ -293,11 +293,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	{
 		foreach ( var (area, surfaces) in proc.Areas )
 		{
-			var model = BuildModel( $"{prefix}/area{area}", batches.Add( surfaces, surfaces, Transform.Zero ), null );
+			var rest = batches.Add( surfaces, surfaces, Transform.Zero );
+			var model = BuildModel( $"{prefix}/area{area}", rest, null );
 			if ( model is null )
 				continue;
 			var go = new GameObject( world, true, $"area {area}" );
-			go.AddComponent<ModelRenderer>().Model = model;
+			var renderer = go.AddComponent<ModelRenderer>();
+			renderer.Model = model;
+			renderer.RenderType = ShadowsOf( rest.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) );
 		}
 
 		if ( collision?.Models.GetValueOrDefault( CollisionMap.World ) is { } polygons && BuildModel( $"{prefix}/collision", null, polygons ) is { } solid )
@@ -1141,6 +1144,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return true;
 	}
 
+	/// <summary>
+	/// How the world's models (areas and the batched static models) cast shadows: from both their faces, or not at all. The
+	/// game's shadows come from surfaces that face away from the light as well as those that face it: Mars City 1's lounge
+	/// (dhewm3, light_4833 alone, its point 1500 units out behind the window wall, where the map has no faces that face it)
+	/// has its walls and the window pillars' room faces dark and its floor lit only through the windows. The engine's shadow
+	/// maps draw only the faces that face the light unless told to draw both, so its light came through those walls (F6).
+	/// </summary>
+	internal static ModelRenderer.ShadowRenderType ShadowsOf( bool casts ) =>
+		casts ? ModelRenderer.ShadowRenderType.TwoSided : ModelRenderer.ShadowRenderType.Off;
+
 	/// <summary>An object that draws a model of what's drawn last, under what it's part of.</summary>
 	GameObject AddLastChild( GameObject parent, Model model, IEnumerable<Surface3D> surfaces, Transform? world )
 	{
@@ -1318,7 +1331,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>A light, or null for those that aren't lights in the engine.</summary>
 	GameObject AddLight( MapEntity entity )
 	{
-		var rotation = entity.Rotation;
+		var (lightOrigin, rotation) = LightPlacement( entity );
 		var target = entity.Vector( "light_target" );
 		bool isProjected = target is { } t && !t.IsNearlyZero();
 
@@ -1332,9 +1345,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// A point light's box is about its origin, but the game lights from, and casts shadows from, the origin moved by
 		// light_center (dhewm3's light dump: global_light_origin = origin + center). The engine's light goes there, and the
 		// record holds that point for the mount's shader.
-		var center = isProjected ? Vector3.Zero : rotation * (entity.Vector( "light_center" ) ?? Vector3.Zero);
+		var localCenter = isProjected ? Vector3.Zero : entity.Vector( "light_center" ) ?? Vector3.Zero;
+		var center = rotation * localCenter;
 		var go = new GameObject( true, entity.ToString() );
-		go.WorldPosition = entity.Origin + center;
+		go.WorldPosition = lightOrigin + center;
+		// A parallel light lights from its center's way at a great distance (Doom3.exe 0x4cb56b: origin + normalized(axis *
+		// center) * 100000; dhewm3's light dump agrees), with its box as a point light's. Only the shading takes that point:
+		// the engine light stays at the center for what it's found by, and casts its shadows from there. Every campaign
+		// parallel light is a point light.
+		var parallel = !isProjected && entity.Bool( "parallel" ) && !localCenter.IsNearlyZero() ? localCenter.Normal : Vector3.Zero;
 
 		Light light;
 		LightPlanes planes;
@@ -1394,19 +1413,28 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// out), let light past thin edges; hard, re-shot pairs moved toward the game on 11 of 13 (F3).
 		light.ShadowHardness = 1;
 		var (image, falloff) = RecordImages( material, isProjected );
-		if ( MasterOf( entity ) is not null )
+		var (matrixS, matrixT) = Doom3LightRecord.MatrixOf( lightStage, 0, spawnParms );
+		int repeat = Doom3LightRecord.RepeatOf( lightStage, material );
+		// What it's bound to may move it, and a light stage's texture matrix may move its image (lights/fanblade3's turns with
+		// the time and parms 3 and 4), so those have a record that follows them.
+		if ( MasterOf( entity ) is not null || lightStage is not null && !lightStage.Matrix.IsIdentity )
 		{
-			// What it's bound to may move it, so its record follows it.
 			var record = go.AddComponent<Doom3LightRecord>();
 			(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
 			record.Image = image?.Index ?? -1;
 			record.FalloffImage = falloff?.Index ?? -1;
 			record.Ambient = kind == LightKind.Ambient;
 			record.Turn = go.WorldRotation.Inverse * rotation;
-			record.Origin = go.WorldTransform.PointToLocal( entity.Origin );
+			record.Origin = go.WorldTransform.PointToLocal( lightOrigin );
+			record.Parallel = parallel;
+			(record.MatrixS, record.MatrixT, record.Repeat) = (matrixS, matrixT, repeat);
 		}
-		else if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, entity.Origin ), go.WorldPosition ) is { } record )
-			light.FogStrength = record;
+		else
+		{
+			var shadeFrom = parallel.IsNearlyZero() ? go.WorldPosition : lightOrigin + (rotation * parallel) * Doom3LightRecord.ParallelDistance;
+			if ( AddRecord( image, falloff, kind, planes.ToWorld( rotation, lightOrigin ), shadeFrom, matrixS, matrixT, repeat ) is { } record )
+				light.FogStrength = record;
+		}
 
 		var contribution = Light.LightContribution.Diffuse | Light.LightContribution.Specular;
 		if ( entity.Bool( "nospecular" ) )
@@ -1439,10 +1467,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	GameObject AddVolumeLight( MapEntity entity, MaterialDecl material )
 	{
 		var go = new GameObject( true, entity.ToString() );
-		go.WorldPosition = entity.Vector( "light_origin" ) ?? entity.Origin;
-		go.WorldRotation = entity.Floats( "light_rotation", 9 ) is { } m
-			? MapEntity.FromAxes( new Vector3( m[0], m[1], m[2] ), new Vector3( m[3], m[4], m[5] ), new Vector3( m[6], m[7], m[8] ) )
-			: entity.Rotation;
+		(go.WorldPosition, go.WorldRotation) = LightPlacement( entity );
 		var size = entity.Vector( "light_radius" ) ?? new Vector3( 300 );
 		var state = go.AddComponent<Doom3Light>();
 		state.Shader = material?.Name ?? "";
@@ -1450,6 +1475,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		state.Radius = new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) );
 		return go;
 	}
+
+	/// <summary>
+	/// Where a light's box is and how it's turned: <c>light_origin</c> (else <c>origin</c>) and <c>light_rotation</c> (else
+	/// <c>rotation</c>, else <c>angle</c>), as idLight's ParseSpawnArgsToRenderLight reads them for every light (gamex86.dll
+	/// 0x1004d270, 0x1004d3fe). A light with a model has them apart from the model's (Mars City 1's swing lamps: light_5456's
+	/// box is 80 units under its model's origin).
+	/// </summary>
+	internal static (Vector3 Origin, Rotation Rotation) LightPlacement( MapEntity entity ) =>
+		(entity.Vector( "light_origin" ) ?? entity.Origin,
+		entity.Floats( "light_rotation", 9 ) is { } m
+			? MapEntity.FromAxes( new Vector3( m[0], m[1], m[2] ), new Vector3( m[3], m[4], m[5] ), new Vector3( m[6], m[7], m[8] ) )
+			: entity.Rotation);
 
 	/// <summary>A light's color as the engine takes it, which the game doubles by default (<c>r_lightScale 2</c>).</summary>
 	internal static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );
@@ -1474,9 +1511,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// Makes the record for the mount's shader of a light that stays put, and gives what the light's fog strength is
 	/// set to so that the shader finds it.
 	/// </summary>
-	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes, Vector3 lightOrigin )
+	float? AddRecord( Texture image, Texture falloff, LightKind kind, LightPlanes planes, Vector3 lightOrigin, Vector3 matrixS, Vector3 matrixT, int repeat )
 	{
-		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient, lightOrigin );
+		var data = Doom3LightRecord.Data( planes, image?.Index ?? -1, falloff?.Index ?? -1, kind == LightKind.Ambient, lightOrigin, matrixS, matrixT, repeat );
 		var record = Texture.Create( Doom3LightRecord.Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{prefix}/light{lightCount++}" ).WithData( data ).Finish();
 		if ( Doom3LightRecord.StrengthFor( record ) is not { } strength )
 			return null;

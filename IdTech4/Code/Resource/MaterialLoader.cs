@@ -170,22 +170,7 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 		stage.Source == BlendFactor.DestColor && stage.Dest is BlendFactor.Zero or BlendFactor.SourceColor
 		|| stage.Source == BlendFactor.Zero && stage.Dest is BlendFactor.SourceColor or BlendFactor.InverseSourceColor or BlendFactor.SourceAlpha or BlendFactor.InverseSourceAlpha;
 
-	bool IsTranslucent()
-	{
-		// The last of translucent, forceOpaque and a stage's alphaTest decides, as in the game: the video disk's disc is
-		// translucent and then alpha-tested, and the game draws it as a perforated surface that hides the tray under it.
-		// After that the game makes whatever reads the screen translucent (0x48b234, 0x48b267); kept here for perforated
-		// ones, so the order rule never turns such a material opaque (none in the shipped files do).
-		if ( decl.DeclaredCoverage == Coverage.Opaque )
-			return false;
-		if ( decl.DeclaredCoverage == Coverage.Translucent || decl.DeclaredCoverage == Coverage.Perforated && decl.ReadsScreen )
-			return true;
-		if ( decl.IsLit )
-			return false;
-		// Those that aren't lit go by what's drawn first.
-		var first = decl.Stages.FirstOrDefault( x => !x.IsOff );
-		return first is not null && (!first.IsOpaque || first.Program is not null);
-	}
+	bool IsTranslucent() => decl.IsTranslucent;
 
 	/// <summary>
 	/// What's lit, which is put together in order: each goes on until there's another of something that it has.

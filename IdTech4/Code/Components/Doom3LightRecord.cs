@@ -16,8 +16,12 @@ namespace IdTech4;
 public sealed class Doom3LightRecord : Component
 {
 	// What a record is: its four planes, then its images, whether it's ambient, and a mark that it's one, then where it
-	// lights from. Keep in step with the mount's surface shader.
-	public const int Texels = 6;
+	// lights from, then its light stage's texture matrix (two rows, the first with how its image repeats). Keep in step with
+	// the mount's surface shader.
+	public const int Texels = 8;
+
+	/// <summary>How far out a parallel light lights from (Doom3.exe 0x4cb56b).</summary>
+	public const float ParallelDistance = 100000;
 	public const float Mark = 1234.5f;
 	const int Tag = 5;
 
@@ -42,14 +46,31 @@ public sealed class Doom3LightRecord : Component
 	/// </summary>
 	[Property] public Vector3 Origin { get; set; }
 
+	/// <summary>
+	/// For a parallel light, the way to the point it lights from, unit length, in the entity's own axes (its
+	/// <c>light_center</c>'s); zero for any other.
+	/// </summary>
+	[Property] public Vector3 Parallel { get; set; }
+
+	/// <summary>
+	/// The light stage's texture matrix now, its two rows: where in its image a point is, from where it is in the light's
+	/// projection, (s, t, 1). Doom3Light works it out from the stage's expressions as they change.
+	/// </summary>
+	[Property] public Vector3 MatrixS { get; set; } = new( 1, 0, 0 );
+	[Property] public Vector3 MatrixT { get; set; } = new( 0, 1, 0 );
+
+	/// <summary>How the image repeats: 0 wraps, 1 clamps, 2 clamps with its edge texels black (<c>zeroClamp</c>).</summary>
+	[Property] public int Repeat { get; set; }
+
 	Texture record;
 	Transform written;
 
 	/// <summary>
-	/// A record's data, for planes in the world and the point in the world the light lights from (its origin moved by
-	/// <c>light_center</c> for a point light, its origin for a projected one).
+	/// A record's data, for planes in the world, the point in the world the light lights from (its origin moved by
+	/// <c>light_center</c> for a point light, far out that way for a parallel one, its origin for a projected one), its light
+	/// stage's texture matrix and how its image repeats.
 	/// </summary>
-	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 lightOrigin ) =>
+	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 lightOrigin, Vector3 matrixS, Vector3 matrixT, int repeat ) =>
 	[
 		planes.S.x, planes.S.y, planes.S.z, planes.S.w,
 		planes.T.x, planes.T.y, planes.T.z, planes.T.w,
@@ -57,7 +78,43 @@ public sealed class Doom3LightRecord : Component
 		planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
 		image, falloff, ambient ? 1 : 0, Mark,
 		lightOrigin.x, lightOrigin.y, lightOrigin.z, 1,
+		matrixS.x, matrixS.y, matrixS.z, repeat,
+		matrixT.x, matrixT.y, matrixT.z, 0,
 	];
+
+	/// <summary>
+	/// A light stage's texture matrix at a time (seconds) with the light's parms: the game moves a light's projected image by
+	/// it as it moves a surface's (lights/cloudscroll2 scrolls, lights/fanblade3 turns; dhewm3 shots at game times 0, 100 ms
+	/// and 5 s). Identity for a light without a stage.
+	/// </summary>
+	public static (Vector3 S, Vector3 T) MatrixOf( MaterialStage stage, float seconds, IReadOnlyList<float> parms, IReadOnlyList<float> globals = null, float sound = 1 )
+	{
+		if ( stage is null || stage.Matrix.IsIdentity )
+			return (new Vector3( 1, 0, 0 ), new Vector3( 0, 1, 0 ));
+		var m = stage.Matrix;
+		float E( Expression x ) => x.Evaluate( seconds, parms, globals, sound );
+		return (new Vector3( E( m.M00 ), E( m.M01 ), E( m.M02 ) ), new Vector3( E( m.M10 ), E( m.M11 ), E( m.M12 ) ));
+	}
+
+	/// <summary>
+	/// How a light stage's image repeats, for the record: as the stage says, else as its material says, else it wraps.
+	/// <c>alphaZeroClamp</c> only clears alpha, which a light doesn't use, so it clamps.
+	/// </summary>
+	public static int RepeatOf( MaterialStage stage, MaterialDecl material ) => (stage?.Repeat ?? material?.Repeat ?? TextureRepeat.Wrap) switch
+	{
+		TextureRepeat.Wrap => 0,
+		TextureRepeat.ZeroClamp => 2,
+		_ => 1,
+	};
+
+	/// <summary>A new texture matrix, written to the record if it changed.</summary>
+	internal void SetMatrix( Vector3 s, Vector3 t )
+	{
+		if ( s == MatrixS && t == MatrixT )
+			return;
+		(MatrixS, MatrixT) = (s, t);
+		Rewrite();
+	}
 
 	/// <summary>
 	/// What a light's fog strength is set to so that the shader finds a record: one and a little more, which is as
@@ -68,7 +125,8 @@ public sealed class Doom3LightRecord : Component
 
 	Vector3 WorldOrigin => WorldTransform.PointToWorld( Origin );
 
-	float[] WorldData => Data( new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient, WorldPosition );
+	float[] WorldData => Data( new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient,
+		Parallel.IsNearlyZero() ? WorldPosition : WorldOrigin + WorldRotation * Turn * Parallel * ParallelDistance, MatrixS, MatrixT, Repeat );
 
 	protected override void OnEnabled()
 	{

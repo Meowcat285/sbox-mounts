@@ -156,7 +156,36 @@ public sealed class MaterialDecl
 	public bool IsDecal { get; private set; }
 	public bool HasPolygonOffset { get; private set; }
 	public bool HasUnsmoothedTangents { get; private set; }
-	public bool CastsShadows { get; private set; } = true;
+	/// <summary>
+	/// Whether it casts shadows: not if it's <c>noShadows</c>, <c>twoSided</c>, <c>backSided</c> or a decal, nor if it's
+	/// translucent, which Doom3.exe makes <c>noShadows</c> once the material is parsed (0x48b157 sets the same bit, +0x68 4,
+	/// as the keyword at 0x48a7a4). <c>forceShadows</c> isn't looked at: no translucent material has it.
+	/// </summary>
+	public bool CastsShadows => declaresShadows && !IsTranslucent;
+	bool declaresShadows = true;
+
+	/// <summary>
+	/// Whether the game draws it over what's behind it. The last of <c>translucent</c>, <c>forceOpaque</c> and a stage's
+	/// <c>alphaTest</c> decides, as in the game: the video disk's disc is translucent and then alpha-tested, and the game draws
+	/// it as a perforated surface that hides the tray under it. After that the game makes whatever reads the screen translucent
+	/// (0x48b234, 0x48b267); kept here for perforated ones, so the order rule never turns such a material opaque (none in the
+	/// shipped files do). Those that declare none of them and aren't lit go by what's drawn first (0x48b0e9).
+	/// </summary>
+	public bool IsTranslucent
+	{
+		get
+		{
+			if ( DeclaredCoverage == Coverage.Opaque )
+				return false;
+			if ( DeclaredCoverage == Coverage.Translucent || DeclaredCoverage == Coverage.Perforated && ReadsScreen )
+				return true;
+			if ( IsLit )
+				return false;
+			var first = Stages.FirstOrDefault( x => !x.IsOff );
+			return first is not null && (!first.IsOpaque || first.Program is not null);
+		}
+	}
+
 	public TextureRepeat Repeat { get; private set; }
 	public DeformKind Deform { get; private set; }
 	public Expression[] DeformValues { get; private set; } = [];
@@ -230,7 +259,7 @@ public sealed class MaterialDecl
 			DeclaredCoverage = DeclaredCoverage, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
 			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
 			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
-			HasUnsmoothedTangents = HasUnsmoothedTangents, CastsShadows = CastsShadows, Repeat = Repeat, Deform = Deform,
+			HasUnsmoothedTangents = HasUnsmoothedTangents, declaresShadows = declaresShadows, Repeat = Repeat, Deform = Deform,
 			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage, Spectrum = Spectrum,
 		};
 		material.Stages = Stages.Select( x => x.Bind( parms, timeOffset ) ).ToList();
@@ -276,11 +305,11 @@ public sealed class MaterialDecl
 		{
 			case "translucent": DeclaredCoverage = Coverage.Translucent; break;
 			case "forceopaque": DeclaredCoverage = Coverage.Opaque; break;
-			case "twosided": IsTwoSided = true; CastsShadows = false; break;
-			case "backsided": IsBackSided = true; CastsShadows = false; break;
+			case "twosided": IsTwoSided = true; declaresShadows = false; break;
+			case "backsided": IsBackSided = true; declaresShadows = false; break;
 			case "nonsolid": IsNonSolid = true; break;
 			case "collision": IsCollisionOnly = true; break;
-			case "noshadows": CastsShadows = false; break;
+			case "noshadows": declaresShadows = false; break;
 			case "unsmoothedtangents": HasUnsmoothedTangents = true; break;
 			case "clamp": Repeat = TextureRepeat.Clamp; break;
 			case "zeroclamp": Repeat = TextureRepeat.ZeroClamp; break;
@@ -300,7 +329,7 @@ public sealed class MaterialDecl
 			case "bumpmap": Stages.Add( new MaterialStage { Kind = StageKind.Bump, Image = ImageProgram.Parse( lexer ) } ); break;
 			case "decal_macro":
 				IsDecal = HasPolygonOffset = IsNonSolid = true;
-				CastsShadows = false;
+				declaresShadows = false;
 				break;
 			case "polygonoffset": HasPolygonOffset = true; lexer.SkipLine(); break;
 			case "sort": Sort = lexer.Next().Text.ToLowerInvariant(); lexer.SkipLine(); break;
