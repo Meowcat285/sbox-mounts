@@ -33,6 +33,9 @@ public sealed class GuiTextAtlas : IDisposable
 	/// <summary>The texture, if it's been made (for counting what's used).</summary>
 	public Texture Texture => texture;
 
+	/// <summary>Profiler scope for drawing the text into the texture again, under Doom3Gui's GuiTextAtlas.Update.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeRepaint = new( "GuiTextAtlas.Repaint" );
+
 	/// <summary>Draws the steady text again if any of it, or which windows have it, changed.</summary>
 	public void Update( List<GuiPanel> panels )
 	{
@@ -70,6 +73,7 @@ public sealed class GuiTextAtlas : IDisposable
 		if ( steady.Count == 0 )
 			return;
 
+		using var profile = ScopeRepaint.Start();
 		if ( texture is null || texture.Width < width || texture.Height < height )
 		{
 			int wide = Math.Max( width, texture?.Width ?? 0 ), high = Math.Max( height, texture?.Height ?? 0 );

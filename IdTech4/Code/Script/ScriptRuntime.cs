@@ -442,10 +442,14 @@ public sealed partial class ScriptRuntime
 				}
 				continue;
 			}
-			Execute( next );
+			using ( ScopeThread.Start() )
+				Execute( next );
 		}
 		threads.RemoveAll( x => x is null || x.IsDone );
 	}
+
+	/// <summary>Profiler scope for one thread's run in a frame, until it waits or ends.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeThread = new( "ScriptRuntime.RunThread" );
 
 	/// <summary>
 	/// Whether a thread's time has come. One waiting for an entity (a mover) or a thread is scheduled for now once that's

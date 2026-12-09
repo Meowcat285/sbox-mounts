@@ -25,8 +25,12 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 			Look();
 	}
 
+	/// <summary>Profiler scope for the pass over every model renderer, every half second.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeLook = new( "Doom3TranslucentDraws.Look" );
+
 	void Look()
 	{
+		using var profile = ScopeLook.Start();
 		sinceLook = 0;
 		done.RemoveWhere( x => !x.IsValid() );
 		foreach ( var renderer in Scene.GetAllComponents<ModelRenderer>() )

@@ -112,6 +112,10 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 	/// <summary>Whether the note form is up; while it is, the game gets no input.</summary>
 	internal bool FormOpen => form.IsValid() && form.IsOpen;
 
+	// Profiler scopes, under the engine's System.Doom3Mirror.Doom3Mirror.Update.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeParse = new( "Doom3Mirror.ParseView" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeHide = new( "Doom3Mirror.Hide" );
+
 	void Update()
 	{
 		if ( !Active )
@@ -149,6 +153,7 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 
 		if ( newestView is not null )
 		{
+			using var parseScope = ScopeParse.Start();
 			var text = newestView;
 			newestView = null;
 			try
@@ -169,10 +174,13 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 
 		CheckMap();
 		Follow = mapMatches && lastView is not null && connected ? Place( lastView ) : null;
-		if ( Follow is not null )
-			Hide();
-		else
-			Unhide();
+		using ( ScopeHide.Start() )
+		{
+			if ( Follow is not null )
+				Hide();
+			else
+				Unhide();
+		}
 
 		if ( sinceStats > 10 && connected )
 		{
@@ -186,8 +194,25 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 	/// <summary>Where the mount draws a view of dhewm3's: its Doom coordinates are the map's own, under whatever the map was loaded into.</summary>
 	(Vector3 Position, Rotation Rotation, float FovY) Place( MirrorView view )
 	{
+		var (position, rotation) = MapToWorld( world, view.Origin, view.Rotation );
+		return (position, rotation, view.FovY);
+	}
+
+	/// <summary>
+	/// A place in a Doom 3 map's own coordinates and axes (Doom units, x forward, y left, z up, as the game and its console
+	/// give them) to the scene's: the map's world entity is the frame, so whatever the map was loaded under moves it too.
+	/// </summary>
+	internal static (Vector3 Position, Rotation Rotation) MapToWorld( Doom3Entity world, Vector3 origin, Rotation rotation )
+	{
 		var frame = world.GameObject.WorldTransform;
-		return (frame.PointToWorld( view.Origin ), frame.Rotation * view.Rotation, view.FovY);
+		return (frame.PointToWorld( origin ), frame.Rotation * rotation);
+	}
+
+	/// <summary>The other way from <see cref="MapToWorld"/>: a place in the scene to the map's own coordinates and axes.</summary>
+	internal static (Vector3 Position, Rotation Rotation) WorldToMap( Doom3Entity world, Vector3 position, Rotation rotation )
+	{
+		var frame = world.GameObject.WorldTransform;
+		return (frame.PointToLocal( position ), frame.Rotation.Inverse * rotation);
 	}
 
 	void CheckMap()

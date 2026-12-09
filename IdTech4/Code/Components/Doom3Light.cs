@@ -726,8 +726,12 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		return fading || readsTime || movesImage;
 	}
 
+	/// <summary>Profiler scope for bringing a light up to date with its material at a game time (under Doom3Scripts.Animate per frame).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeDraw = new( "Doom3Light.Draw" );
+
 	void Draw( int time )
 	{
+		using var profile = ScopeDraw.Start();
 		if ( IsVolume )
 		{
 			DrawVolume( time );

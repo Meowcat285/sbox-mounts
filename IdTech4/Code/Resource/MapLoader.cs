@@ -21,11 +21,18 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 
 	protected override void BuildScene()
 	{
+		using var profile = Sandbox.Diagnostics.ProfileScope.Open( "MapLoader.BuildScene" );
 		kept.Clear();
 		var files = Host.Files;
-		var proc = new Proc( files.Read( $"maps/{name}.proc" ) );
-		var collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
-		var map = new MapFile( files.Read( $"maps/{name}.map" ) );
+		Proc proc;
+		CollisionMap collision;
+		MapFile map;
+		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapLoader.ReadFiles" ) )
+		{
+			proc = new Proc( files.Read( $"maps/{name}.proc" ) );
+			collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
+			map = new MapFile( files.Read( $"maps/{name}.map" ) );
+		}
 		new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept ).Build( Path );
 		// What scripts may make or change at run time needs the brush models, so they're kept rather than read again.
 		Host.KeepBrushModels( name, proc, collision );
@@ -168,7 +175,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		entityNames = map.Entities.Select( x => x.Name ).Where( x => !string.IsNullOrEmpty( x ) ).ToHashSet( StringComparer.Ordinal );
 		referencedNames = ReferencedNames();
 		var world = new GameObject( true, "worldspawn" ) { IsStatic = true };
-		AddWorld( world );
+		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBuilder.AddWorld" ) )
+			AddWorld( world );
 		// The world starts the map's script.
 		int worldNumber = map.Entities.FindIndex( x => x.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) );
 		if ( worldNumber >= 0 )
@@ -179,8 +187,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			info.MapName = prefix.StartsWith( $"{mount.Ident}/maps/" ) ? prefix[$"{mount.Ident}/maps/".Length..] : null;
 			info.MapEntityCount = map.Entities.Count;
 		}
-		AddReflections( world );
-		AddSky( world );
+		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBuilder.AddReflectionsAndSky" ) )
+		{
+			AddReflections( world );
+			AddSky( world );
+		}
 		// The copy of what's drawn that heat haze bends
 		world.AddComponent<Doom3FrameCopy>();
 		// The engine leaves models that only blend undrawn until their materials change (see the component)
@@ -188,25 +199,29 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// Fog and blend lights (it draws nothing on a map without them)
 		world.AddComponent<Doom3FogLights>();
 
-		for ( int number = 0; number < map.Entities.Count; number++ )
-		{
-			var entity = map.Entities[number];
-			if ( entity.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) )
-				continue;
-			try
+		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBuilder.AddEntities" ) )
+			for ( int number = 0; number < map.Entities.Count; number++ )
 			{
-				AddEntity( entity, number );
+				var entity = map.Entities[number];
+				if ( entity.ClassName.Equals( "worldspawn", StringComparison.OrdinalIgnoreCase ) )
+					continue;
+				try
+				{
+					AddEntity( entity, number );
+				}
+				catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException or ArgumentException )
+				{
+					Log.Warning( $"{prefix}: can't add {entity}: {ex.Message}" );
+				}
 			}
-			catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException or ArgumentException )
-			{
-				Log.Warning( $"{prefix}: can't add {entity}: {ex.Message}" );
-			}
-		}
 
 		Bind();
-		batches.Build( world );
-		// Last, so that it's drawn after what's as near.
-		batches.BuildPostProcess();
+		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBatches.Build" ) )
+		{
+			batches.Build( world );
+			// Last, so that it's drawn after what's as near.
+			batches.BuildPostProcess();
+		}
 		SetNetworkModes( world.Scene );
 		// The one object of the map that the host sends to clients that join, which tells them what to build.
 		new GameObject( true, "map source" ).AddComponent<Doom3MapSource>().Path = scenePath;

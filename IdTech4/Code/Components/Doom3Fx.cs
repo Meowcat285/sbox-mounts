@@ -537,10 +537,14 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	}
 
 	/// <summary>Each update: lights whose material reads the time or sound are worked out again; new models' blended draws sorted translucent.</summary>
+	/// <summary>Profiler scope for an fx's per-frame lights and draws (under Doom3Scripts.Animate per frame).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3Fx.Animate" );
+
 	bool IDoom3Animated.Animate( int time )
 	{
 		if ( !this.IsValid() )
 			return false;
+		using var profile = ScopeAnimate.Start();
 		bool keep = false;
 		foreach ( var slot in slots )
 		{

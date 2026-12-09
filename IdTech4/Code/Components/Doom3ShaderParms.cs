@@ -314,10 +314,14 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 			System( Scene )?.Animate( this );
 	}
 
+	/// <summary>Profiler scope for redrawing an entity's parms at a game time (under Doom3Scripts.Animate per frame).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3ShaderParms.Animate" );
+
 	bool IDoom3Animated.Animate( int time )
 	{
 		if ( !this.IsValid() )
 			return false;
+		using var profile = ScopeAnimate.Start();
 		Draw( time );
 		return KeepsChanging;
 	}

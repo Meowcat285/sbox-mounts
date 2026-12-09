@@ -332,6 +332,17 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (GameClock( at ) - frameAt) / FrameTime, -1, MaxFramesPerUpdate )) * 1000.0 / 60);
 
+	// Profiler scopes, under the engine's System.Doom3ScriptSystem.Doom3Scripts (and .Doom3Weapons for the weapon ones).
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFrame = new( "Doom3Scripts.Frame" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFx = new( "Doom3Scripts.RunFx" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePosted = new( "Doom3Scripts.ServicePosted" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePhysics = new( "Doom3Scripts.MoverPhysics" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeThreads = new( "Doom3Scripts.Run" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePlaceMovers = new( "Doom3Scripts.PlaceMoversForDrawing" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3Scripts.Animate" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponRuntimes = new( "Doom3Weapons.RunRuntimes" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponTick = new( "Doom3Weapons.Tick" );
+
 	void Update()
 	{
 		LiveMaterial.Collect();
@@ -360,28 +371,36 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			// that move by game time alone; the host's position of the rest reaches it through Doom3EntitySync.
 			int now = GameTime;
 			inFrame = true;
+			using var frameScope = ScopeFrame.Start();
 			FrameTrace?.Invoke( frame, now );
-			RunFx( now );
+			using ( ScopeFx.Start() )
+				RunFx( now );
 			if ( runs )
-				ServicePosted( now );
-			foreach ( var mover in physics.ToArray() )
-				if ( mover is Component { IsValid: true } && (runs || mover.RunsEverywhere) )
-					mover.RunPhysics( now );
-			foreach ( var rotater in rotaters.ToArray() )
-				if ( rotater.IsValid() )
-					rotater.RunFrame( frame );
+				using ( ScopePosted.Start() )
+					ServicePosted( now );
+			using ( ScopePhysics.Start() )
+			{
+				foreach ( var mover in physics.ToArray() )
+					if ( mover is Component { IsValid: true } && (runs || mover.RunsEverywhere) )
+						mover.RunPhysics( now );
+				foreach ( var rotater in rotaters.ToArray() )
+					if ( rotater.IsValid() )
+						rotater.RunFrame( frame );
+			}
 			if ( runs )
-				foreach ( var runtime in runtimes.Values )
-					runtime.RunFrame( time );
+				using ( ScopeThreads.Start() )
+					foreach ( var runtime in runtimes.Values )
+						runtime.RunFrame( time );
 			inFrame = false;
 		}
 		frameAt = GameClock( Time.NowDouble ) - accumulated;
 
 		// Movers drawn as their riders are (see DrawTime).
 		if ( DrawTime() is var drawTime and >= 0 )
-			foreach ( var item in physics )
-				if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
-					mover.PlaceForDrawing( (float)drawTime );
+			using ( ScopePlaceMovers.Start() )
+				foreach ( var item in physics )
+					if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
+						mover.PlaceForDrawing( (float)drawTime );
 
 		if ( globalsDirty )
 		{
@@ -391,6 +410,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 		// On every machine, by the game time of the last frame, as the game draws by it.
 		int gameTime = GameTime;
+		using var animateScope = ScopeAnimate.Start();
 		for ( int i = animated.Count - 1; i >= 0; i-- )
 		{
 			bool keep;
@@ -565,11 +585,12 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			inWeaponFrame = true;
 			try
 			{
-				foreach ( var (mount, runtime) in weaponRuntimes )
-				{
-					CopySharedGlobals( mount, runtime );
-					runtime.RunFrame( now / 1000.0 );
-				}
+				using ( ScopeWeaponRuntimes.Start() )
+					foreach ( var (mount, runtime) in weaponRuntimes )
+					{
+						CopySharedGlobals( mount, runtime );
+						runtime.RunFrame( now / 1000.0 );
+					}
 				Doom3WeaponTrace.Active?.BeforeFrame( this );
 				addedWeapons.Clear();
 				foreach ( var weapon in weapons.ToArray() )
@@ -597,6 +618,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			weapons.Remove( weapon );
 			return;
 		}
+		using var profile = ScopeWeaponTick.Start();
 		try
 		{
 			weapon.Tick( now );

@@ -49,6 +49,9 @@ public sealed class GuiVideo( string path, bool loops, Func<string, byte[]> read
 		closed = false;
 	}
 
+	/// <summary>Profiler scope for decoding and uploading a video's frames.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFrame = new( "GuiVideo.Frame" );
+
 	/// <summary>The picture at a time in the GUI's milliseconds, or null if there's none.</summary>
 	public Texture Frame( float time )
 	{
@@ -62,6 +65,7 @@ public sealed class GuiVideo( string path, bool loops, Func<string, byte[]> read
 		}
 
 		int wanted = Math.Max( 0, (int)((int)(time - start) * file.FramesPerSecond * 0.001f) );
+		using var profile = ScopeFrame.Start();
 		if ( wanted + 1 < decoder.Decoded )
 			Restart();
 		while ( decoder.Decoded < wanted + 1 )

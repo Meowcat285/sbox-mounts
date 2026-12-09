@@ -822,6 +822,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// Each fixed update on the host: what moved or was rebound since the last message, the other changes, and now and
 	/// then the game clock, in one message of this fixed update's time.
 	/// </summary>
+	/// <summary>Profiler scope for the host's pass over every tracked entity, under the engine's System.Doom3EntitySync.Doom3EntitySync.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeTransforms = new( "Doom3EntitySync.WriteTransforms" );
+
 	void SendChanges()
 	{
 		if ( Scene.IsEditor || !Networking.IsActive || !Networking.IsHost )
@@ -840,6 +843,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			stream.Write( stamp );
 			stream.Write( gameTime is { } ms ? ms / 1000.0 : now );
 			stream.Write( mapLoad );
+			using ( ScopeTransforms.Start() )
 			foreach ( var t in tracked.Values )
 			{
 				if ( t.Entity is not { } entity || !entity.IsValid() || t.Excluded || t.Networked )

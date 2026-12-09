@@ -380,6 +380,9 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	// ---- Playing it here
 
 	/// <summary>Each update while something plays: drops what ended and plays what's within earshot. Gives whether anything plays.</summary>
+	/// <summary>Profiler scope for an emitter's update while something plays (under Doom3Scripts.Animate per frame).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3SoundEmitter.Animate" );
+
 	public bool Animate( int time )
 	{
 		if ( !this.IsValid() || !Active || Scene.IsEditor )
@@ -387,6 +390,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			StopAll();
 			return false;
 		}
+		using var profile = ScopeAnimate.Start();
 		TryStartSpawned();
 		state.Expire( time );
 		// Far from the listener with nothing heard, it only has to notice the listener coming near, every few updates.
