@@ -21,7 +21,7 @@ namespace IdTech4;
 /// didn't keep (<see cref="IdTech4Mount.BrushModelsOf"/>), a camera in something solid or outside every area (noclip), and
 /// <c>func_portal</c>s, which are left open (their state is the host's alone).
 /// Worked out per camera again only when its place, rotation, field of view or the screen size changed, or a door's portal
-/// did (doors are looked at once a frame).
+/// did (doors are looked at when first asked in a frame, and again once they're placed for drawing).
 /// </summary>
 public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 {
@@ -41,6 +41,19 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 
 	public Doom3Areas( Scene scene ) : base( scene )
 	{
+		// Doors are looked at again once every machine has put them where they're drawn this frame. A client's doors are at
+		// their physics place (Doom3EntitySync.PlaceForPhysics, fixed updates run first) until Interpolate (StartUpdate 20)
+		// puts them at the drawn place, and Doom3Scripts' update (10) can ask before that through a moving-image light in
+		// view (Doom3Light.MayBeSeen). Seen without this (MP1, sampled at frame end): for a frame or two per opening and
+		// shutting, a client's portal disagreed with its drawn door both ways (shut door, GUI behind it drawn; open door,
+		// portal shut). The host places its movers for drawing before then.
+		Listen( Stage.StartUpdate, 21, LookAtDoors, "Doom3Areas.Doors" );
+	}
+
+	void LookAtDoors()
+	{
+		if ( mapWorld.IsValid() && map is not null )
+			UpdateDoors( map );
 	}
 
 	/// <summary>What the map's areas are, once found; null when there's nothing to go by.</summary>
@@ -306,7 +319,7 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 
 	View Look( Map current, CameraComponent camera )
 	{
-		// Doors are looked at once a frame, whichever camera asks first.
+		// Doors are looked at once a frame, whichever camera asks first (and again after a client has placed them, see LookAtDoors).
 		if ( frameTime != Time.Now )
 		{
 			frameTime = Time.Now;
