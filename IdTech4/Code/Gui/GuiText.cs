@@ -107,6 +107,47 @@ public static class GuiText
 		return lines;
 	}
 
+	/// <summary>
+	/// Where the glyphs of lines laid out before land, moved by <paramref name="offset"/> (for a shadow), or an empty rect
+	/// if none has a picture. For text that its window doesn't clip, which can reach past the window's rect.
+	/// </summary>
+	public static Rect Bounds( List<GuiTextLine> lines, GuiTextStyle style, float offset )
+	{
+		var size = style.Font.For( style.Scale );
+		float scale = style.Scale * size.GlyphScale;
+		float left = float.MaxValue, top = float.MaxValue, right = float.MinValue, bottom = float.MinValue;
+		foreach ( var line in lines )
+		{
+			float x = line.X;
+			var s = line.Text;
+			for ( int i = 0; i < s.Length; i++ )
+			{
+				char c = s[i];
+				if ( c > 'ÿ' )
+					continue;
+				if ( c == '^' && i + 1 < s.Length && s[i + 1] != ' ' )
+				{
+					i++;
+					continue;
+				}
+				var glyph = size.Glyphs[c];
+				if ( glyph.Width > 0 && glyph.ImageHeight > 0 )
+				{
+					float glyphTop = line.Baseline - glyph.Top * scale;
+					left = MathF.Min( left, x );
+					right = MathF.Max( right, x + glyph.Width * scale );
+					top = MathF.Min( top, glyphTop );
+					bottom = MathF.Max( bottom, glyphTop + glyph.ImageHeight * scale );
+				}
+				x += glyph.Advance * scale;
+			}
+		}
+		if ( left > right )
+			return default;
+		// A pixel round it for filtering, and the shadow.
+		return new Rect( left - 1, top - 1, right - left + 2 + MathF.Max( offset, 0 ), bottom - top + 2 + MathF.Max( offset, 0 ) );
+	}
+
 	/// <param name="codes">Whether <c>^</c> codes change the colour (not for shadows, which stay their own colour).</param>
 	/// <param name="visible">What can be seen, in the same coordinates: glyphs outside it aren't drawn.</param>
 	public static void Draw( Painter painter, GuiResources resources, string text, Rect rect, GuiTextStyle style, Color color, bool codes, Rect visible ) =>

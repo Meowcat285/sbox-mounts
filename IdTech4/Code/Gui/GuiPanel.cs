@@ -19,6 +19,10 @@ public class GuiPanel : Panel
 	/// <summary>How far the window's children are moved in by its border, which the UI doesn't know about.</summary>
 	float inset;
 	bool flipX, flipY;
+
+	/// <summary>The scale its own drawing is done at (<c>forceaspectwidth</c> and <c>forceaspectheight</c>), about the GUI's corner, which is at <see cref="aspectCorner"/> from it.</summary>
+	Vector2 aspect = Vector2.One;
+	Vector2 aspectCorner;
 	(float Rotate, float ShearX, float ShearY) transform;
 
 	/// <summary>The panel for a window: one that draws, if the window ever can.</summary>
@@ -58,6 +62,9 @@ public class GuiPanel : Panel
 	/// it's clipped, so what isn't in here isn't drawn.
 	/// </summary>
 	Rect visibleRect = Everywhere;
+
+	/// <summary>What of it the windows round it don't clip away, before its own rect: what clips a simple window's text.</summary>
+	Rect parentsVisible = Everywhere;
 
 	/// <summary>
 	/// Brings the panel up to date with its window's position, size, visibility and transform.
@@ -99,10 +106,13 @@ public class GuiPanel : Panel
 		Style.Height = Length.Pixels( h );
 
 		visibleRect = transformed ? Everywhere : new Rect( parentVisible.Left - x, parentVisible.Top - y, parentVisible.Width, parentVisible.Height );
+		parentsVisible = visibleRect;
 		if ( !transformed && clips )
 			visibleRect = Intersect( visibleRect, new Rect( 0, 0, w, h ) );
 
-		// From 0x544980: rotated about the middle of its rect, then sheared; what's inside goes with it.
+		// From 0x544980: rotated about the middle of its rect, then sheared; what's inside goes with it. A positive
+		// rotate turns it anticlockwise on the screen, the UI's clockwise: seen in dhewm3, where machine1.gui's charts
+		// (rotate 90, a picture scrolling to its right) move up the screen.
 		if ( now != transform )
 		{
 			transform = now;
@@ -116,8 +126,26 @@ public class GuiPanel : Panel
 				if ( now.Item2 != 0 || now.Item3 != 0 )
 					built.AddSkew( MathF.Atan( now.Item2 ).RadianToDegree(), MathF.Atan( now.Item3 ).RadianToDegree(), 0 );
 				if ( now.Item1 != 0 )
-					built.AddRotation( 0, 0, now.Item1 );
+					built.AddRotation( 0, 0, -now.Item1 );
 				Style.Transform = built;
+			}
+		}
+
+		// From Redraw (0x5500cd) and the device context's SetSize (0x51f960): a window that isn't simple sets the scale
+		// its own drawing is done at, 640 / forceaspectwidth across and 480 / forceaspectheight down (none if either is
+		// 0), and the context scales every rect it draws by it about the GUI's corner, after clipping it (0x5220a0 and
+		// those after it). Seen in dhewm3 with a test GUI: a full window's back colour, border and text are scaled and
+		// clipped where they'd be unscaled; its children aren't (each sets its own), nor is a simple window after it, and
+		// a simple window's own forceaspect does nothing (0x53d490 never sets it). That's why the game's files give
+		// text windows that use it an empty window inside.
+		aspect = Vector2.One;
+		if ( !Window.IsSimple )
+		{
+			float aspectWidth = Window.Get( "forceaspectwidth" )?[0] ?? 640, aspectHeight = Window.Get( "forceaspectheight" )?[0] ?? 480;
+			if ( aspectWidth != 640 || aspectHeight != 480 )
+			{
+				aspect = aspectWidth == 0 || aspectHeight == 0 ? Vector2.Zero : new Vector2( 640 / aspectWidth, 480 / aspectHeight );
+				aspectCorner = Window.ScreenRect.Position;
 			}
 		}
 
@@ -168,7 +196,8 @@ public class GuiPanel : Panel
 
 	protected void DrawWindow( Painter painter )
 	{
-		if ( !drawsAnything )
+		// A forceaspect of 0 scales all it draws to nothing.
+		if ( !drawsAnything || aspect.x == 0 || aspect.y == 0 )
 			return;
 		// The painter draws in the panel's pixels, which are the GUI's own units times the UI's scale (2 on world panels).
 		float scale = ScaleToScreen;
@@ -177,6 +206,12 @@ public class GuiPanel : Panel
 			return;
 		using var scope = painter.Scope();
 		painter.Scale( scale );
+		if ( aspect != Vector2.One )
+		{
+			// A point p of the GUI is drawn at p * aspect: from the panel's corner c, at (c + q) * aspect - c.
+			painter.Translate( aspectCorner * (aspect - Vector2.One) );
+			painter.Scale( aspect.x, aspect.y );
+		}
 		var bounds = new Rect( 0, 0, size.x, size.y );
 
 		painter.Stroke = Stroke.None;
@@ -262,8 +297,10 @@ public class GuiPanel : Panel
 		float u = (m11 * px - m01 * py) / det, v = (-m10 * px + m00 * py) / det;
 		var size = new Vector2( bounds.Width / scaleX, bounds.Height / scaleY );
 		var middle = new Vector2( u * bounds.Width, v * bounds.Height );
-		// Turning the coordinates one way turns the picture the other.
-		return (middle - size * 0.5f, size, -angle.RadianToDegree());
+		// The UI's rotation of a picture turns the coordinates it's sampled at (RotateTexCoord in ui_cssbox_batched.shader:
+		// the same matrix as TextureMatrix.Rotate), so it's the coordinates' own angle. Seen in dhewm3: cpu_two.gui's
+		// spinner (rotate time * 1) turns anticlockwise.
+		return (middle - size * 0.5f, size, angle.RadianToDegree());
 	}
 
 	void DrawBorder( Painter painter, Rect bounds )
@@ -288,6 +325,9 @@ public class GuiPanel : Panel
 	string fontName;
 	GuiFont font;
 
+	/// <summary>Whether its text is clipped to its client rect, as of the last <see cref="Sync"/>.</summary>
+	bool textClipsToRect;
+
 	/// <summary>Works out the window's text.</summary>
 	void PrepareText( float width, float height )
 	{
@@ -311,24 +351,45 @@ public class GuiPanel : Panel
 		// From 0x5419d0: the text's rect is the client rect moved in 2 and by textalignx and textaligny.
 		float alignX = Window.Get( "textalignx" )?[0] ?? 0, alignY = Window.Get( "textaligny" )?[0] ?? 0;
 		var rect = new Rect( inset + 2 + alignX, inset + 2 + alignY, width - inset - 2, height - inset - 2 );
-		var clip = new Rect( inset, inset, width - inset, height - inset );
-		bool clips = Window.Get( "noclip" ) is not { } noclip || noclip[0] == 0;
 		var style = new GuiTextStyle( font, Window.TextScale[0], (int)(Window.Get( "textalign" )?[0] ?? 0), Window.Get( "nowrap" ) is { } nowrap && nowrap[0] != 0 );
 		float shadow = Window.Get( "shadow" )?[0] ?? 0;
-		Text = new GuiTextLayout( written, style, rect, clip, shadow, clips );
+
+		// What it's clipped to. A full window pushes its client rect before its text (Redraw, 0x5501a4) unless it's
+		// noclip, which turns clipping off while it draws (0x54ffa2). A simple window pushes nothing (0x53d490), so
+		// only the windows round it clip its text: seen in dhewm3, where a simple window's text hangs out of its rect
+		// (laptop.gui's "STATION LOCKED") and a full window's is cut off. Text that its own rect doesn't clip is given
+		// where its glyphs are, so that it can go into the atlas like the rest, less what the windows round it clip.
+		bool noClip = Window.Get( "noclip" ) is { } noclip && noclip[0] != 0;
+		Rect clip;
+		textClipsToRect = !noClip && !Window.IsSimple;
+		if ( textClipsToRect )
+			clip = new Rect( inset, inset, width - inset, height - inset );
+		else
+		{
+			clip = GuiText.Bounds( Lines( written, rect, style ), style, shadow );
+			if ( !noClip && parentsVisible != Everywhere )
+				clip = Intersect( clip, parentsVisible );
+		}
+		Text = new GuiTextLayout( written, style, rect, clip, shadow );
 	}
 
-	/// <summary>The lines of the text as last laid out, which is again only when it changes.</summary>
+	/// <summary>The lines of the text as last laid out, which is again only when the text, its rect or style change.</summary>
 	List<GuiTextLine> lines;
-	GuiTextLayout? linesOf;
+	(string Text, Rect Rect, GuiTextStyle Style) linesOf;
+
+	List<GuiTextLine> Lines( string text, Rect rect, GuiTextStyle style )
+	{
+		if ( lines is null || linesOf.Rect != rect || linesOf.Style != style || !string.Equals( linesOf.Text, text, StringComparison.Ordinal ) )
+		{
+			lines = GuiText.Layout( text, rect, style );
+			linesOf = (text, rect, style);
+		}
+		return lines;
+	}
 
 	internal void DrawGlyphs( Painter painter, GuiTextLayout layout, Color color, Rect visible )
 	{
-		if ( linesOf != layout )
-		{
-			lines = GuiText.Layout( layout.Text, layout.Rect, layout.Style );
-			linesOf = layout;
-		}
+		var lines = Lines( layout.Text, layout.Rect, layout.Style );
 		if ( layout.Shadow != 0 )
 			GuiText.Draw( painter, resources, lines, new Vector2( layout.Shadow, layout.Shadow ), layout.Style, Color.Black.WithAlpha( color.a ), false, visible );
 		GuiText.Draw( painter, resources, lines, Vector2.Zero, layout.Style, color, true, visible );
@@ -352,11 +413,15 @@ public class GuiPanel : Panel
 			painter.Rect( layout.Clip );
 			return;
 		}
-		if ( layout.Clips )
-			painter.Clip( layout.Clip );
-		DrawGlyphs( painter, layout, color, visibleRect );
+		painter.Clip( layout.Clip );
+		// Glyphs that can't be seen aren't drawn: text that its rect clips is also clipped by its parents (as of the
+		// last sync), and the clip of text that isn't already leaves out what they clip.
+		DrawGlyphs( painter, layout, color, textClipsToRect ? Intersect( layout.Clip, visibleRect ) : layout.Clip );
 	}
 }
 
-/// <summary>A window's text as it's laid out: what it is, how, where, and what it's clipped to (in the window's coordinates).</summary>
-internal readonly record struct GuiTextLayout( string Text, GuiTextStyle Style, Rect Rect, Rect Clip, float Shadow, bool Clips );
+/// <summary>
+/// A window's text as it's laid out: what it is, how, where, and what it's clipped to (in the window's coordinates):
+/// its client rect, or for text that isn't clipped by it, where its glyphs are.
+/// </summary>
+internal readonly record struct GuiTextLayout( string Text, GuiTextStyle Style, Rect Rect, Rect Clip, float Shadow );
