@@ -52,6 +52,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 
 	/// <summary>The engine's sound for each slot that's heard here.</summary>
 	readonly Dictionary<SoundSlot, Playback> playing = [];
+	readonly List<SoundSlot> goneScratch = [];
 
 	/// <summary>For tests: whether sounds may run ahead of a slow game time (see <see cref="UpdatePlayback"/>), and how many seeks were made.</summary>
 	internal static bool LetSoundsRunAhead { get; set; } = true;
@@ -404,7 +405,10 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			UpdatePlayback( time );
 			if ( playing.Count == 0 && CullByDistance && Scene.Camera.IsValid() && state.Slots.Count > 0 )
 			{
-				float reach = state.Slots.Max( x => (x.Parms.Flags & SoundFlags.Global) != 0 ? float.MaxValue : x.Parms.MaxDistance * UnitsPerMeter );
+				// A loop, not Max with a lambda: no enumerator boxed every frame.
+				float reach = 0;
+				foreach ( var x in state.Slots )
+					reach = Math.Max( reach, (x.Parms.Flags & SoundFlags.Global) != 0 ? float.MaxValue : x.Parms.MaxDistance * UnitsPerMeter );
 				if ( Scene.Camera.WorldPosition.Distance( WorldPosition ) > reach + FarMargin )
 					farUpdates = FarSkip;
 			}
@@ -424,11 +428,19 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 		// Slots that went (stopped, replaced, ended) take their sounds with them.
 		if ( playing.Count > 0 )
 		{
-			foreach ( var gone in playing.Keys.Where( x => !state.Slots.Contains( x ) ).ToArray() )
+			// Into a reused list, not Where/ToArray: this runs every frame while anything is heard.
+			goneScratch.Clear();
+			foreach ( var slot in playing.Keys )
+			{
+				if ( !state.Slots.Contains( slot ) )
+					goneScratch.Add( slot );
+			}
+			foreach ( var gone in goneScratch )
 			{
 				playing[gone].Handle?.Stop();
 				playing.Remove( gone );
 			}
+			goneScratch.Clear();
 		}
 		if ( Application.IsDedicatedServer || Game is not { } mount )
 			return;

@@ -317,6 +317,29 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		return result;
 	}
 
+	/// <summary>
+	/// <see cref="ParmsAt"/> into a buffer kept on the light, for drawing (worked out every frame for a light whose material
+	/// reads the time): the caller mustn't keep it.
+	/// </summary>
+	float[] DrawParmsAt( int time )
+	{
+		Initialize();
+		Settle( time );
+		drawParms ??= new float[parms.Length];
+		if ( drawParms.Length != parms.Length )
+			drawParms = new float[parms.Length];
+		parms.CopyTo( drawParms, 0 );
+		if ( fading && time >= fadeStart )
+		{
+			var color = Doom3ShaderParms.Mix( fadeFrom, fadeTo, fadeStart, fadeEnd, time );
+			float level = Intensity;
+			(drawParms[0], drawParms[1], drawParms[2], drawParms[3]) = (color.x * level, color.y * level, color.z * level, color.w);
+		}
+		return drawParms;
+	}
+
+	float[] drawParms;
+
 	/// <summary>Its model's colour and alpha while it fades, which follow the light's; null when it isn't fading then.</summary>
 	internal Vector4? ModelColorAt( int time )
 	{
@@ -681,8 +704,17 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	/// <summary>It was hidden by its <c>hide</c> key before it started.</summary>
 	bool startsHidden;
 
+	/// <summary>
+	/// Goes up whenever a light starts, is enabled or disabled, or goes away, so that what looks for some of the lights
+	/// (<see cref="Doom3FogLights"/>' volume lights) only has to look again then, not every frame.
+	/// </summary>
+	internal static int SetChanges { get; private set; }
+
+	protected override void OnDisabled() => SetChanges++;
+
 	protected override void OnStart()
 	{
+		SetChanges++;
 		started = true;
 		Initialize();
 		System( Scene )?.WatchGlobals( this, readsGlobals );
@@ -696,12 +728,14 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	protected override void OnDestroy()
 	{
+		SetChanges++;
 		if ( Scene is not null )
 			System( Scene )?.WatchGlobals( this, false );
 	}
 
 	protected override void OnEnabled()
 	{
+		SetChanges++;
 		if ( !started )
 			return;
 		Initialize();
@@ -739,14 +773,16 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		}
 		if ( Components.Get<Light>( FindMode.EverythingInSelf ) is not { } light )
 			return;
-		var p = ParmsAt( time );
+		var p = DrawParmsAt( time );
 		// The game's time register is the game time in seconds (Doom3.exe 0x485ae0 copies view->floatTime).
 		float sound = readsSound ? SoundSource()?.Amplitude( time ) ?? 0 : 1;
 		var color = StageColor( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
 		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		// Its image moved by its stage's texture matrix, with the same time and parms (the map's build gave lights with one a
 		// record that follows them).
-		if ( stage is not null && !stage.Matrix.IsIdentity && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is { } record )
+		// Only while it can light what the camera sees: it's worked out every frame it's animated, so it's up to date the frame
+		// it comes into view (hell1 has 78 such lights, each written every frame before).
+		if ( stage is not null && !stage.Matrix.IsIdentity && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is { } record && MayBeSeen( light ) )
 		{
 			var (s, t) = Doom3LightRecord.MatrixOf( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
 			record.SetMatrix( s, t );
@@ -756,6 +792,20 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		// light (and its shadows) on and off every few frames.
 		bool lit = color.x > 0 || color.y > 0 || color.z > 0;
 		light.Enabled = lit || readsTime && (p[0] > 0 || p[1] > 0 || p[2] > 0);
+	}
+
+	/// <summary>Whether the light's reach (a sphere of its engine radius) is in the main camera's view: false only when it surely isn't.</summary>
+	bool MayBeSeen( Light light )
+	{
+		if ( Scene?.Camera is not { } camera )
+			return true;
+		float radius = light switch
+		{
+			PointLight point => point.Radius,
+			SpotLight spot => spot.Radius,
+			_ => -1,
+		};
+		return radius <= 0 || camera.GetFrustum().IsInside( light.WorldPosition, radius, partially: true );
 	}
 
 	// ---- Fog and blend lights
@@ -771,7 +821,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	void DrawVolume( int time )
 	{
-		var p = ParmsAt( time );
+		var p = DrawParmsAt( time );
 		if ( stage is null )
 		{
 			volumeColor = new Vector4( p[0], p[1], p[2], p[3] );

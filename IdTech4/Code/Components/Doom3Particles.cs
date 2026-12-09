@@ -153,14 +153,8 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// <summary>Where it can draw, in the world.</summary>
 	internal BBox WorldBounds
 	{
-		get
-		{
-			var tx = WorldTransform;
-			var result = BBox.FromPositionAndSize( tx.PointToWorld( localBounds.Center ), 0 );
-			foreach ( var corner in localBounds.Corners )
-				result = result.AddPoint( tx.PointToWorld( corner ) );
-			return result;
-		}
+		// The box around the transformed corners, without BBox.Corners' iterator (it allocated every frame).
+		get => localBounds.Transform( WorldTransform );
 	}
 
 	readonly List<ParticleGen> scratch = [];

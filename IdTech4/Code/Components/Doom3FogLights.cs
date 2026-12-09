@@ -57,6 +57,9 @@ public sealed class Doom3FogLights : Component
 	float[] data;
 	readonly HashSet<CameraComponent> cameras = [];
 	readonly List<Doom3Light> lights = [];
+	readonly List<Doom3Light> volumeLights = [];
+	int volumeLightsAt = -1;
+	Scene volumeLightsScene;
 
 	/// <summary>The renderers of what's drawn last that the list draws, looked for now and then (they can be made and removed).</summary>
 	readonly List<Renderer> drawnLast = [];
@@ -73,11 +76,25 @@ public sealed class Doom3FogLights : Component
 	{
 		lights.Clear();
 		using ( ScopeCollect.Start() )
-			foreach ( var light in Scene.GetAllComponents<Doom3Light>() )
+		{
+			// The volume lights, looked for again only when lights start, are enabled or disabled, or go away; whether each is
+			// active is read every frame.
+			if ( volumeLightsAt != Doom3Light.SetChanges || volumeLightsScene != Scene )
 			{
-				if ( light.IsVolume && light.Active )
+				(volumeLightsAt, volumeLightsScene) = (Doom3Light.SetChanges, Scene);
+				volumeLights.Clear();
+				foreach ( var light in Scene.GetAllComponents<Doom3Light>() )
+				{
+					if ( light.IsVolume )
+						volumeLights.Add( light );
+				}
+			}
+			foreach ( var light in volumeLights )
+			{
+				if ( light.IsValid() && light.IsVolume && light.Active )
 					lights.Add( light );
 			}
+		}
 		if ( lights.Count == 0 )
 		{
 			Detach();

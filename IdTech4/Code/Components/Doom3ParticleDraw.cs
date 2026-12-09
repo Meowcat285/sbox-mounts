@@ -347,13 +347,8 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		}
 	}
 
-	static BBox Transformed( BBox box, Transform transform )
-	{
-		var result = BBox.FromPositionAndSize( transform.PointToWorld( box.Center ), 0 );
-		foreach ( var corner in box.Corners )
-			result = result.AddPoint( transform.PointToWorld( corner ) );
-		return result;
-	}
+	// The box around the transformed corners, without BBox.Corners' iterator (it allocated every frame).
+	static BBox Transformed( BBox box, Transform transform ) => box.Transform( transform );
 
 	public void Clear()
 	{

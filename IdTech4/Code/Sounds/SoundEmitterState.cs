@@ -113,10 +113,31 @@ public sealed class SoundEmitterState
 	public List<SoundSlot> Slots { get; } = [];
 
 	/// <summary>Drops sounds that don't loop once they've played (the game frees their slots as they end).</summary>
-	public bool Expire( int time ) => Slots.RemoveAll( x => x.IsOver( time ) ) > 0;
+	public bool Expire( int time )
+	{
+		// A loop rather than RemoveAll with a lambda: this runs for every playing emitter every frame, and the lambda's
+		// closure over the time allocated each call.
+		bool any = false;
+		for ( int i = Slots.Count - 1; i >= 0; i-- )
+		{
+			if ( !Slots[i].IsOver( time ) )
+				continue;
+			Slots.RemoveAt( i );
+			any = true;
+		}
+		return any;
+	}
 
 	/// <summary>Whether anything plays (the emitter's playing flag, Doom3.exe 0x4edbf0, which idSound's activate asks).</summary>
-	public bool IsPlaying( int time ) => Slots.Any( x => !x.IsOver( time ) );
+	public bool IsPlaying( int time )
+	{
+		foreach ( var slot in Slots )
+		{
+			if ( !slot.IsOver( time ) )
+				return true;
+		}
+		return false;
+	}
 
 	/// <summary>
 	/// Starts a shader on a channel, as idSoundEmitterLocal::StartSound does, and gives its length in milliseconds (0 when it

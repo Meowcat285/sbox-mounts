@@ -70,17 +70,25 @@ public sealed class Doom3LightRecord : Component
 	/// <c>light_center</c> for a point light, far out that way for a parallel one, its origin for a projected one), its light
 	/// stage's texture matrix and how its image repeats.
 	/// </summary>
-	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 lightOrigin, Vector3 matrixS, Vector3 matrixT, int repeat ) =>
-	[
-		planes.S.x, planes.S.y, planes.S.z, planes.S.w,
-		planes.T.x, planes.T.y, planes.T.z, planes.T.w,
-		planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w,
-		planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w,
-		image, falloff, ambient ? 1 : 0, Mark,
-		lightOrigin.x, lightOrigin.y, lightOrigin.z, 1,
-		matrixS.x, matrixS.y, matrixS.z, repeat,
-		matrixT.x, matrixT.y, matrixT.z, 0,
-	];
+	public static float[] Data( LightPlanes planes, int image, int falloff, bool ambient, Vector3 lightOrigin, Vector3 matrixS, Vector3 matrixT, int repeat )
+	{
+		var data = new float[Texels * 4];
+		Write( data, planes, image, falloff, ambient, lightOrigin, matrixS, matrixT, repeat );
+		return data;
+	}
+
+	/// <summary><see cref="Data"/> into <paramref name="d"/> (<see cref="Texels"/> × 4 floats).</summary>
+	public static void Write( Span<float> d, LightPlanes planes, int image, int falloff, bool ambient, Vector3 lightOrigin, Vector3 matrixS, Vector3 matrixT, int repeat )
+	{
+		(d[0], d[1], d[2], d[3]) = (planes.S.x, planes.S.y, planes.S.z, planes.S.w);
+		(d[4], d[5], d[6], d[7]) = (planes.T.x, planes.T.y, planes.T.z, planes.T.w);
+		(d[8], d[9], d[10], d[11]) = (planes.Q.x, planes.Q.y, planes.Q.z, planes.Q.w);
+		(d[12], d[13], d[14], d[15]) = (planes.Falloff.x, planes.Falloff.y, planes.Falloff.z, planes.Falloff.w);
+		(d[16], d[17], d[18], d[19]) = (image, falloff, ambient ? 1 : 0, Mark);
+		(d[20], d[21], d[22], d[23]) = (lightOrigin.x, lightOrigin.y, lightOrigin.z, 1);
+		(d[24], d[25], d[26], d[27]) = (matrixS.x, matrixS.y, matrixS.z, repeat);
+		(d[28], d[29], d[30], d[31]) = (matrixT.x, matrixT.y, matrixT.z, 0);
+	}
 
 	/// <summary>
 	/// A light stage's texture matrix at a time (seconds) with the light's parms: the game moves a light's projected image by
@@ -130,7 +138,17 @@ public sealed class Doom3LightRecord : Component
 
 	Vector3 WorldOrigin => WorldTransform.PointToWorld( Origin );
 
-	float[] WorldData => Data( new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient,
+	float[] WorldData
+	{
+		get
+		{
+			var data = new float[Texels * 4];
+			WriteWorld( data );
+			return data;
+		}
+	}
+
+	void WriteWorld( Span<float> into ) => Write( into, new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient,
 		Parallel.IsNearlyZero() ? WorldPosition : WorldOrigin + WorldRotation * Turn * Parallel * ParallelDistance, MatrixS, MatrixT, Repeat );
 
 	protected override void OnEnabled()
@@ -163,6 +181,10 @@ public sealed class Doom3LightRecord : Component
 			return;
 		using var profile = ScopeRewrite.Start();
 		written = WorldTransform;
-		record.Update<float>( WorldData );
+		// Into one buffer kept with the record: a moving light writes every frame it moves.
+		WriteWorld( scratch ??= new float[Texels * 4] );
+		record.Update<float>( scratch );
 	}
+
+	float[] scratch;
 }
