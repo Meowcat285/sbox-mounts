@@ -31,14 +31,13 @@ public sealed class Proc
 					ReadModel( scanner );
 					break;
 				case "interareaportals":
-					AreaCount = scanner.ReadInt();
-					scanner.SkipBlock();
+					ReadPortals( scanner );
 					break;
 				case "nodes":
 					ReadNodes( scanner );
 					break;
 				default:
-					// Portals, the tree of areas and shadows cast by lights that don't move.
+					// Shadows cast by lights that don't move.
 					scanner.SkipBlock();
 					break;
 			}
@@ -106,6 +105,38 @@ public sealed class Proc
 			var plane = new Vector4( scanner.ReadFloat(), scanner.ReadFloat(), scanner.ReadFloat(), scanner.ReadFloat() );
 			scanner.Expect( ')' );
 			Nodes.Add( (plane, scanner.ReadInt(), scanner.ReadInt()) );
+		}
+		scanner.Expect( '}' );
+	}
+
+	/// <summary>
+	/// A portal between two areas: <c>numPoints positiveSideArea negativeSideArea ( x y z ) ...</c> in the file. The normal of
+	/// its points by the right-hand rule (counter-clockwise seen from where it points) points into <see cref="Negative"/>:
+	/// checked on every map of Doom 3 and Resurrection of Evil against the tree (<see cref="AreaAt"/>) just off each portal's
+	/// middle, 3,921 portals that way and none the other (the other 207 had a third area or solid on one side). The game
+	/// numbers a portal by its place in the file, from 1 (Doom3.exe FindPortal 0x4b8060, SetPortalState 0x4b7750).
+	/// </summary>
+	public readonly record struct Portal( int Positive, int Negative, Vector3[] Points );
+
+	/// <summary>The portals between areas, in the file's order.</summary>
+	public readonly List<Portal> Portals = [];
+
+	void ReadPortals( Scanner scanner )
+	{
+		AreaCount = scanner.ReadInt();
+		int count = scanner.ReadInt();
+		for ( int i = 0; i < count; i++ )
+		{
+			int points = scanner.ReadInt();
+			int positive = scanner.ReadInt(), negative = scanner.ReadInt();
+			var winding = new Vector3[Math.Max( points, 0 )];
+			for ( int p = 0; p < winding.Length; p++ )
+			{
+				scanner.Expect( '(' );
+				winding[p] = new Vector3( scanner.ReadFloat(), scanner.ReadFloat(), scanner.ReadFloat() );
+				scanner.Expect( ')' );
+			}
+			Portals.Add( new Portal( positive, negative, winding ) );
 		}
 		scanner.Expect( '}' );
 	}

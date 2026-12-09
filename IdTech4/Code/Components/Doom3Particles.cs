@@ -390,6 +390,8 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 		var camera = Scene.Camera;
 		Frustum? frustum = camera.IsValid() ? camera.GetFrustum() : null;
 		var eye = camera.IsValid() ? camera.WorldPosition : Vector3.Zero;
+		// Only in map areas the camera can see through the portals, as the game draws nothing of areas its view doesn't reach.
+		var areas = camera.IsValid() && Doom3Areas.Get( Scene ) is { HasMap: true } found ? found : null;
 
 		using ( ScopeSystems.Start() )
 		for ( int i = systems.Count - 1; i >= 0; i-- )
@@ -405,7 +407,7 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 			if ( visible && frustum is { } f )
 			{
 				var bounds = system.WorldBounds;
-				visible = f.IsInside( bounds, true ) && bounds.ClosestPoint( eye ).Distance( eye ) < MaxDistance;
+				visible = f.IsInside( bounds, true ) && bounds.ClosestPoint( eye ).Distance( eye ) < MaxDistance && (areas is null || areas.CanSeeBox( camera, bounds ));
 			}
 			system.Frame( visible );
 		}
