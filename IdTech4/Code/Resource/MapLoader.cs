@@ -1087,7 +1087,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			return surfaces;
 		try
 		{
-			surfaces = ModelLoader.Read( mount.Files, path );
+			surfaces = ModelLoader.Read( mount.Files, mount.Decls, path );
 		}
 		catch ( InvalidDataException )
 		{
