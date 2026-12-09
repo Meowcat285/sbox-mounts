@@ -283,6 +283,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	{
 		public GameObject LightObject;
 		public PointLight Light;
+		public Doom3LightRecord Record;
 		public MaterialStage Stage;
 		public bool ReadsSound, ReadsTime, LightsNothing;
 		public Vector3 Color;
@@ -336,7 +337,9 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		var material = mount.Decls.FindDeclaredMaterial( action.Data );
 		slot.Stage = Doom3Light.LightStage( material, keepSound: true );
 		slot.ReadsSound = slot.Stage is not null && (slot.Stage.Color.Take( 3 ).Any( x => x.HasSound ) || slot.Stage.Condition.HasSound);
-		slot.ReadsTime = slot.Stage is not null && (slot.Stage.Color.Take( 3 ).Any( x => x.HasTime ) || slot.Stage.Condition.HasTime);
+		// A stage whose texture matrix reads the time moves its image every frame, as a map light's does.
+		slot.ReadsTime = slot.Stage is not null && (slot.Stage.Color.Take( 3 ).Any( x => x.HasTime ) || slot.Stage.Condition.HasTime
+			|| !slot.Stage.Matrix.IsIdentity && slot.Stage.Matrix.Rows.Any( x => x.HasTime ));
 		slot.Color = action.LightColor;
 		slot.Parm4 = -timeMs * 0.001f;
 		// A light of another spectrum than the map's surfaces (all 0) lights none of them (dhewm3: fx/teleporter's
@@ -355,7 +358,9 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		record.Image = image?.Index ?? -1;
 		record.FalloffImage = falloff?.Index ?? -1;
 		record.Ambient = material?.LightKind == LightKind.Ambient;
+		record.Repeat = Doom3LightRecord.RepeatOf( slot.Stage, material );
 		record.Enabled = true;
+		slot.Record = record;
 		slot.LightObject = go;
 		slot.Light = light;
 		DrawLight( slot, timeMs, "MakeLight" );
@@ -375,6 +380,11 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		var color = Doom3Light.StageColor( slot.Stage, time * 0.001f, p, Scripts?.GlobalParms, sound );
 		slot.Light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		slot.Light.Enabled = !slot.LightsNothing && (color.x > 0 || color.y > 0 || color.z > 0);
+		if ( slot.Stage is { Matrix.IsIdentity: false } && slot.Record.IsValid() )
+		{
+			var (s, t) = Doom3LightRecord.MatrixOf( slot.Stage, time * 0.001f, p, Scripts?.GlobalParms, sound );
+			slot.Record.SetMatrix( s, t );
+		}
 		LightLog?.Add( $"{Entity?.EntityName} {caller} t={time} game={Scripts?.GameTime ?? -1} parm4={slot.Parm4:0.000} sound={sound:0.0000} color={color.x:0.0000},{color.y:0.0000},{color.z:0.0000} enabled={slot.Light.Enabled}" );
 	}
 

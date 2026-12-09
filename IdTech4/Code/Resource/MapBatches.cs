@@ -274,7 +274,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		var renderer = go.AddComponent<AggregateRenderer>();
 		renderer.Model = model;
 		renderer.Fragments = fragments;
-		renderer.RenderType = shadows ? ModelRenderer.ShadowRenderType.On : ModelRenderer.ShadowRenderType.Off;
+		renderer.RenderType = MapBuilder.ShadowsOf( shadows );
 		go.Enabled = true;
 	}
 }

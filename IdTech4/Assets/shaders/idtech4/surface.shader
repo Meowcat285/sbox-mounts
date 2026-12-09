@@ -530,10 +530,26 @@ bool FindRecord( BinnedLight light, out int record )
 }
 
 /// A light image through its projection, with the gradients worked out from the position's (the loop's lanes diverge).
-float3 LightImage( int index, float2 uv, float2 uvDdx, float2 uvDdy )
+/// repeat: 0 wraps (a light stage without clamp: lights/cloudscroll2 scrolls), 1 clamps, 2 clamps with the image's edge
+/// texels black (zeroClamp: dhewm3 leaves Mars City 1's ceiling dark where light_4796's box ends, at the edge row of
+/// lights/triangle1's bright apex; bilinear between the black edge texel and the next, as the game's clamped sampling of
+/// such an image gives).
+float3 LightImage( int index, float2 uv, float2 uvDdx, float2 uvDdy, int repeat )
 {
 	if ( index < 0 ) return 1.0;
-	return Bindless::GetTexture2D( index ).SampleGrad( g_sTrilinearClamp, uv, uvDdx, uvDdy ).rgb;
+	Texture2D image = Bindless::GetTexture2D( index );
+	if ( repeat == 0 ) return image.SampleGrad( g_sTrilinearWrap, uv, uvDdx, uvDdy ).rgb;
+	float3 color = image.SampleGrad( g_sTrilinearClamp, uv, uvDdx, uvDdy ).rgb;
+	if ( repeat == 2 )
+	{
+		uint width, height;
+		image.GetDimensions( width, height );
+		float2 size = float2( width, height );
+		float2 texel = uv * size;
+		float2 inside = saturate( texel - 0.5 ) * saturate( size - 0.5 - texel );
+		color *= inside.x * inside.y;
+	}
+	return color;
 }
 
 /// For the tools' lighting views: one light on the first layer, its diffuse light (before the diffuse image) and its
@@ -618,8 +634,14 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			float3 dsy = float3( dot( vPositionDdy, planeS.xyz ), dot( vPositionDdy, planeT.xyz ), dot( vPositionDdy, planeQ.xyz ) );
 			float2 stDdx = ( dsx.xy - st * dsx.z ) / q;
 			float2 stDdy = ( dsy.xy - st * dsy.z ) / q;
-			float3 projected = LightImage( (int)images.x, st, stDdx, stDdy );
-			float3 falloff = LightImage( (int)images.y, float2( f, 0.5 ), float2( dot( vPositionDdx, planeFalloff.xyz ), 0 ), float2( dot( vPositionDdy, planeFalloff.xyz ), 0 ) );
+			// The light stage's texture matrix moves the image within the box, not the box (Doom3LightRecord.MatrixOf)
+			float4 matrixS = data.Load( int3( 6, 0, 0 ) );
+			float4 matrixT = data.Load( int3( 7, 0, 0 ) );
+			float2 uv = float2( dot( matrixS.xyz, float3( st, 1.0 ) ), dot( matrixT.xyz, float3( st, 1.0 ) ) );
+			float2 uvDdx = float2( dot( matrixS.xy, stDdx ), dot( matrixT.xy, stDdx ) );
+			float2 uvDdy = float2( dot( matrixS.xy, stDdy ), dot( matrixT.xy, stDdy ) );
+			float3 projected = LightImage( (int)images.x, uv, uvDdx, uvDdy, (int)matrixS.w );
+			float3 falloff = LightImage( (int)images.y, float2( f, 0.5 ), float2( dot( vPositionDdx, planeFalloff.xyz ), 0 ), float2( dot( vPositionDdy, planeFalloff.xyz ), 0 ), 1 );
 
 			lit = projected * falloff * ToGamma( light.Color );
 			// Ambient lights bind a cube of one colour where the light's direction would be (Doom3.exe's _ambient)

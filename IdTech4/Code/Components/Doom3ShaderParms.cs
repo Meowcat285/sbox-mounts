@@ -500,9 +500,9 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 				c.Return( parms is not null ? parms.Parm( index ) : index is >= 0 and < Count ? SpawnParms( entity )[index] : 0 );
 				return true;
 			}
-			// 0x1001ca20: the class's SetColor (vtable 0x34).
+			// 0x1001ca20: the class's SetColor (vtable 0x34). Three floats (the event is "fff", 0x101a1482), not a vector.
 			case "setColor":
-				For( entity )?.SetColor( c.Vector( 0 ) );
+				For( entity )?.SetColor( new Vector3( c.Float( 0 ), c.Float( 1 ), c.Float( 2 ) ) );
 				return true;
 			// 0x1001ca30: the class's GetColor (vtable 0x3c).
 			case "getColor":
