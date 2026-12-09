@@ -32,6 +32,7 @@ One screen, one line each. For judging a comparison pair: a difference that is o
 - Weapon lights: switch on and off where the game fades them
 - Plasma impact ring: lies flat, facing up (the game's orientation not yet checked)
 - View weapon feel: bob, sway and kick differ; first-person only
+- Physics props: some start asleep, floating in the air
 
 ## Only outside Doom 3 maps
 - Glass on s&box maps: hides what is behind it
