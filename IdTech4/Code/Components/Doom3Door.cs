@@ -452,6 +452,17 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	internal bool IsClosed => state == State.Closed;
 
 	/// <summary>
+	/// Whether it's where it shuts, on every machine (a client's door has no state of its own, only where the host's is, see
+	/// <see cref="Doom3EntitySync"/>), for its area portal (<see cref="Doom3Areas"/>). In the game the portal is shut at spawn
+	/// unless start_open (idDoor::Spawn 0x10061a5f), opened when the team starts to open (0x100623ed, 0x100624c9) and shut
+	/// again when the team master gets back to pos1 (0x10062210); taken here from where the door is, which is the same within
+	/// a frame. Anything not exactly there counts as open. A start_open door never counts: the game leaves its portal open at
+	/// spawn, and its pos1 (where <see cref="closed"/> is for it) is where it looks open; whether the game shuts the portal
+	/// when such a door gets back to pos1 isn't settled, so it's left open (it can only draw more).
+	/// </summary>
+	internal bool IsAtShutPosition => !StartOpen && (!started || (LocalPosition - closed).LengthSquared < 0.01f);
+
+	/// <summary>
 	/// Binds it to something that moves, keeping it where it is: where it's shut and its way open become the new parent's,
 	/// so that it opens and shuts in it and rides along (idElevator binds its inner door's team to itself, 0x1005b4f0).
 	/// </summary>

@@ -150,6 +150,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			Doom3GuiFocus.Get( Scene )?.Unregister( this );
 		sounds.Stop();
 		atlas.Dispose();
+		SetDrawn( true );
 		isShown = false;
 		root?.Delete( true );
 		root = null;
@@ -179,6 +180,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 		bool shown = IsShown();
 		root.Style.Display = shown ? DisplayMode.Flex : DisplayMode.None;
+		SetDrawn( shown );
 		if ( !shown )
 		{
 			// Its videos stop with it, as they're only played while drawn.
@@ -214,6 +216,16 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			else
 				sounds.Stop();
 		}
+	}
+
+	/// <summary>
+	/// Puts its world panel in or out of the cameras' game layer (its own render options): a hidden panel would still be
+	/// drawn as an empty object in the translucent pass, where each world panel ends the batch it's in.
+	/// </summary>
+	void SetDrawn( bool on )
+	{
+		if ( Components.Get<Sandbox.WorldPanel>() is { } panel && panel.RenderOptions.Game != on )
+			panel.RenderOptions.Game = on;
 	}
 
 	/// <summary>Whether a player could focus it now: from the game (0x100715a0), only through its entity's first GUI being interactive.</summary>
@@ -376,7 +388,40 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 		// Big enough on screen to make anything out (taking the field of view as horizontal, which errs towards bigger).
 		float pixels = 2 * radius / distance * (Screen.Width * 0.5f) / tangent;
-		return pixels >= MinScreenSize;
+		if ( pixels < MinScreenSize )
+			return false;
+
+		// In an area the camera can see through the map's portals, as the game only draws surfaces of areas its view
+		// reaches (see Doom3Areas).
+		return Doom3Areas.Get( Scene ) is not { HasMap: true } areas || areas.CanSee( camera, AreasOf( areas ) );
+	}
+
+	/// <summary>The map areas its surface is in, worked out again when it moves; null if they can't be told (always seen).</summary>
+	int[] areas;
+	Transform areasAt;
+	bool hasAreas;
+
+	/// <summary>
+	/// The areas of its middle and of points near its corners, 1 unit in front of it (where it's seen from): a GUI on a wall
+	/// is on the edge of its area, one on a door is in the door's portal, and a big one can reach into another area.
+	/// </summary>
+	int[] AreasOf( Doom3Areas map )
+	{
+		var transform = WorldTransform;
+		if ( hasAreas && transform == areasAt )
+			return areas;
+		var scale = WorldScale;
+		float across = 0.4f * PanelSize.x * Sandbox.UI.WorldPanel.ScreenToWorldScale * scale.y;
+		float down = 0.4f * PanelSize.y * Sandbox.UI.WorldPanel.ScreenToWorldScale * scale.z;
+		var rotation = WorldRotation;
+		var front = WorldPosition + rotation.Forward;
+		var left = rotation.Left * across;
+		var up = rotation.Up * down;
+		Span<Vector3> points = [front, front + left + up, front - left + up, front + left - up, front - left - up];
+		areas = map.AreasOf( points );
+		areasAt = transform;
+		hasAreas = true;
+		return areas;
 	}
 
 	/// <summary>

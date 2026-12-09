@@ -794,7 +794,10 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		light.Enabled = lit || readsTime && (p[0] > 0 || p[1] > 0 || p[2] > 0);
 	}
 
-	/// <summary>Whether the light's reach (a sphere of its engine radius) is in the main camera's view: false only when it surely isn't.</summary>
+	/// <summary>
+	/// Whether the light's reach (a sphere of its engine radius) is in the main camera's view and reaches a map area the camera
+	/// can see through the portals (<see cref="Doom3Areas"/>): false only when it surely isn't.
+	/// </summary>
 	bool MayBeSeen( Light light )
 	{
 		if ( Scene?.Camera is not { } camera )
@@ -805,7 +808,11 @@ public sealed class Doom3Light : Component, IDoom3Animated
 			SpotLight spot => spot.Radius,
 			_ => -1,
 		};
-		return radius <= 0 || camera.GetFrustum().IsInside( light.WorldPosition, radius, partially: true );
+		if ( radius <= 0 )
+			return true;
+		if ( !camera.GetFrustum().IsInside( light.WorldPosition, radius, partially: true ) )
+			return false;
+		return Doom3Areas.Get( Scene ) is not { HasMap: true } areas || areas.CanSeeBox( camera, BBox.FromPositionAndSize( light.WorldPosition, radius * 2 ) );
 	}
 
 	// ---- Fog and blend lights

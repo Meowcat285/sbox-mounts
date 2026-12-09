@@ -1667,6 +1667,32 @@ Open / differs
   - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
   - Bioscanner texture looks like wall: hide the models before blaming a wall.
 
+**Package V1: `.proc` portals and area visibility (2026-12-09; committed). GUIs, particle systems and moving-image light records in areas the camera can't see are culled; `mc1_perf` frame p50 6.66 → 4.81 ms.**
+
+- **Reviewed by the main session:** the diff read (`Proc.cs` portals, `Doom3Areas.cs`, the GUI, door, particle and light changes); the empty temporary `PerfAB.cs` removed; built offline (0 errors). Everything else is the agent's; draft and scripts in scratch `v1\`.
+- **Portals:** `interAreaPortals { numAreas numIAP`, then per portal `numPoints positiveArea negativeArea ( x y z ) …` (`Proc.Portals`). The points' right-hand normal points into the negative area (3,921 portals on every base and RoE map that way, none the other; 207 not probeable). Numbered from 1 in file order (FindPortal 0x4b8060 returns index + 1; SetPortalState 0x4b7750).
+- **Doors** (gamex86): idDoor finds its portal at spawn (`FindPortal(abs bounds)`, 0x10061a3e) and posts `closePortal` unless `start_open` (0x10061a67); the team opens it when it starts to open (state 0, 0x100623ed/0x100624c9) and shuts it (state 7) when the master gets back to pos1, for every shown door (0x10062210, 0x1005f760); Hide opens it (0x1005ee04), Show shuts it at pos1 (0x10061c1a). `func_portal` toggles its own. No script, map, def or gui calls `openPortal`/`closePortal`. The mount: shut while the door is shown and exactly at its shut position (`Doom3Door.IsAtShutPosition`, from the synced position on clients); a portal several doors find is shut only while all are. 21 of Mars City 1's 42 doors find a portal; 13 portals shut at spawn.
+- **The flood** (Doom3.exe 0x4b8c90 on; `Components/Doom3Areas.cs`): from the camera's area with the frustum's four sides; per portal skip it if shut (`blockingBits & 1`, 0x4b8cb4), already on the chain, or the eye more than 0.1 behind it; within 1 unit pass unclipped (0x4b8cd7, 0x4b8cff); else clip and continue with planes through the eye and the clipped edges plus the portal's plane. Cached per camera; recomputed when its transform, fov, the screen size or a door portal changes. Everything counts as seen when it can't tell (not a Doom 3 map, the `.proc` not kept, camera in solid or outside every area). Cost (`Doom3Areas.Flood` scope): 0.0083 ms/frame (0.0076–0.0091), slowest 0.03–0.05.
+- **GUIs:** `IsShown()` also needs a visible area: the GUI's middle and four points 40% to its corners, 1 unit in front (if any point is in solid or outside, always drawn: 4 of 137). A hidden panel also leaves the cameras' game layer (`WorldPanel.RenderOptions.Game`; `Enabled` would delete and rebuild its tree), so it's no longer an empty custom object in the translucent pass. GUI logic unchanged: the mount already runs a GUI's clock only while shown, as the game does when drawing it, catches up on its first shown frame, applies state, named, trigger and activate events whether shown or not, and brings a hidden copy up to now before cursor or button events; the shared host-run state is as before.
+- **Also culled:** particle systems (fx ones too) by an allocation-free walk of the area tree with their bounds (`CanSeeBox`) after the frustum test; moving-image light records (`Doom3Light.MayBeSeen`) with the light's box. Not measured apart.
+- **Before/after** (`mc1_perf`, 33.33 ms/frame, ~1,040 frames, 3 rounds alternated, fresh play session, 1138x630; ms/frame, mean and spread):
+
+  | | old | new | without the layer switch |
+  |---|---|---|---|
+  | frame p50 | 6.66 (6.09–7.42) | 4.81 (4.34–5.38) | 5.06 |
+  | frame p95 | 13.5 (11.6–16.1) | 9.6 (8.2–11.7) | 10.6 |
+  | GPU | 2.59 | 2.12 | 2.34 |
+  | `Doom3Gui.Update` | 0.561 | 0.252 | 0.283 |
+  | `GuiPanel.DrawWindow` | 1.046 | 0.330 | 0.344 |
+  | `UI.BuildCommandList` | 1.542 | 0.540 | 0.569 |
+  | `Borealis Record` (render thread) | 4.52 | 2.60 | 3.36 |
+  | `Borealis Custom Object` | 2.57 | 0.81 | 1.52 |
+
+  Main-thread allocation ~24 → 15 KiB/frame. Three small fixes went in after these numbers (smoke-run, not re-measured).
+- **Checks:** 83 poses along the track, culling off/on/on: median difference 0 inside culled GUIs' rects; the top ones were the weapon bob, smoke and a dark wall (before particle/light culling existed). Three doors with a GUI behind: the GUI shows on the door's first frame of movement and hides on the frame it shuts. A culled GUI's `SetState` applies at once; on its first shown frame its clock equals the scene's. Re-shoots 0005, 0012, 0022 within noise (the only check covering particle and light culling). Not checked: a door panel's display after its door was used.
+- **Multiplayer not run** (needs the packaged mount and a host + client); GUI event and network code unchanged; a single-process stand-in sent cursor/button/focus events from another connection to a GUI the host can't see and it caught up and took the click. Untested: a client's door-portal state from synced positions; the layer switch on clients.
+- **Left for the user:** `start_open` doors never shut their portal (in the mount their pos1 looks open; whether the game shuts it at pos1 isn't settled; comm1 has one); `func_portal`s stay open (host-only state; 20 across 5 maps, none in Mars City 1).
+
 **Package P-perf: camera track, allocations, fog-light scan, moving-image lights, video hitch, fx light churn (2026-12-09; committed). The user's 865-draw spot wasn't reproduced; the big costs found are engine-side.**
 
 - **Reviewed by the main session:** the diff read (fx light reuse, light record buffers, video catch-up and the rest); the temporary A/B switch `PerfAB.cs` removed; built offline (0 errors). Everything else is the agent's; draft and captures in scratch `pperf\`.
