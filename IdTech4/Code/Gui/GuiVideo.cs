@@ -68,6 +68,20 @@ public sealed class GuiVideo( string path, bool loops, Func<string, byte[]> read
 		using var profile = ScopeFrame.Start();
 		if ( wanted + 1 < decoder.Decoded )
 			Restart();
+		// Past the end (a GUI seen again long after its video started): decoding every frame to the end only to start again
+		// at this time, or close, gave the same picture after up to a whole video's decoding in one frame (940 ms seen on
+		// Mars City 1). Go straight to what that ends in.
+		if ( wanted >= file.FrameCount && file.FrameCount > 0 )
+		{
+			if ( !loops )
+			{
+				closed = true;
+				return null;
+			}
+			start = time;
+			Restart();
+			return decoder.Next() ? Upload() : null;
+		}
 		while ( decoder.Decoded < wanted + 1 )
 		{
 			if ( decoder.Next() )

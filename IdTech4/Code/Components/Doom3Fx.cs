@@ -284,6 +284,12 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		public GameObject LightObject;
 		public PointLight Light;
 		public Doom3LightRecord Record;
+
+		/// <summary>Whether the action's light is lit: false once freed, while its object is kept (disabled) for the next start.</summary>
+		public bool LightOn;
+
+		/// <summary>A lit light to work out: not one that's freed and kept.</summary>
+		public bool HasLight => LightOn && Light.IsValid();
 		public MaterialStage Stage;
 		public bool ReadsSound, ReadsTime, LightsNothing;
 		public Vector3 Color;
@@ -329,8 +335,10 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	{
 		if ( SlotOf( index ) is not { } slot || Game is not { } mount )
 			return;
-		FreeLightObject( index );
-		var go = MakeObject( $"light {index}" );
+		FreeLightObject( index, keep: true );
+		// The action's object from its last start, disabled, if it's there; else a new one.
+		bool reuse = slot.LightObject.IsValid() && slot.Light.IsValid() && slot.Record.IsValid();
+		var go = reuse ? slot.LightObject : MakeObject( $"light {index}" );
 		go.WorldPosition = WorldPosition + action.Offset;
 		go.WorldRotation = WorldRotation;
 		var radius = new Vector3( MathF.Max( MathF.Abs( action.LightRadius ), 1 ) );
@@ -345,10 +353,10 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		// A light of another spectrum than the map's surfaces (all 0) lights none of them (dhewm3: fx/teleporter's
 		// lights/spectrumlight, spectrum 1, lit 0 surfaces): it's made, and kept off.
 		slot.LightsNothing = (material?.Spectrum ?? 0) != 0;
-		var light = go.AddComponent<PointLight>();
+		var light = reuse ? slot.Light : go.AddComponent<PointLight>();
 		light.Radius = radius.Length;
 		light.Shadows = !action.NoShadows && material?.LightKind is null or LightKind.Normal;
-		var record = go.AddComponent<Doom3LightRecord>( false );
+		var record = reuse ? slot.Record : go.AddComponent<Doom3LightRecord>( false );
 		var planes = LightPlanes.Point( radius );
 		(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
 		var images = new List<Resource>();
@@ -363,6 +371,15 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		slot.Record = record;
 		slot.LightObject = go;
 		slot.Light = light;
+		slot.LightOn = true;
+		if ( reuse )
+		{
+			// Its record holds the last start's planes, images and matrix (a new record is written as it's enabled).
+			record.MatrixS = new Vector3( 1, 0, 0 );
+			record.MatrixT = new Vector3( 0, 1, 0 );
+			go.Enabled = true;
+			record.Rewrite();
+		}
 		DrawLight( slot, timeMs, "MakeLight" );
 		Scripts?.Animate( this );
 	}
@@ -370,11 +387,15 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	/// <summary>Debugging: when set, every light worked out is written here (who asked, time, sound amplitude, colour, on).</summary>
 	public static List<string> LightLog { get; set; }
 
+	/// <summary>The parms a light is worked out with, kept (a light whose material reads the time is worked out every frame).</summary>
+	float[] drawParms;
+
 	void DrawLight( Slot slot, int time, string caller )
 	{
-		if ( !slot.Light.IsValid() )
+		if ( !slot.HasLight )
 			return;
-		var p = new float[Expression.ParmCount];
+		var p = drawParms ??= new float[Expression.ParmCount];
+		Array.Clear( p );
 		(p[0], p[1], p[2], p[3], p[4]) = (slot.Color.x, slot.Color.y, slot.Color.z, 1, slot.Parm4);
 		float sound = slot.ReadsSound ? Entity?.Components.Get<Doom3SoundEmitter>()?.Amplitude( time ) ?? 0 : 1;
 		var color = Doom3Light.StageColor( slot.Stage, time * 0.001f, p, Scripts?.GlobalParms, sound );
@@ -509,18 +530,30 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		Doom3ViewKick.Impulse( Scene, action.Offset, action.ShakeTime, action.ShakeAmplitude );
 	}
 
-	void IFxWorld.FreeLight( int index ) => FreeLightObject( index );
+	void IFxWorld.FreeLight( int index ) => FreeLightObject( index, keep: true );
 
 	void IFxWorld.FreeModel( int index ) => FreeModelObject( index );
 
-	void FreeLightObject( int index )
+	/// <summary>
+	/// Puts out an action's light. With <paramref name="keep"/> its object is only disabled, to be lit again by the action's
+	/// next start: a looping fx (sparks) started its light again every cycle, and making an object, a light and a record
+	/// each time was most of the scripts' frame (Doom3LightRecord.OnEnabled, Component.Create, GameObject.Create).
+	/// </summary>
+	void FreeLightObject( int index, bool keep = false )
 	{
 		if ( SlotOf( index ) is not { } slot )
 			return;
+		slot.LightOn = false;
+		if ( keep && slot.LightObject.IsValid() && slot.Light.IsValid() && slot.Record.IsValid() )
+		{
+			slot.LightObject.Enabled = false;
+			return;
+		}
 		if ( slot.LightObject.IsValid() )
 			slot.LightObject.Destroy();
 		slot.LightObject = null;
 		slot.Light = null;
+		slot.Record = null;
 	}
 
 	void FreeModelObject( int index )
@@ -550,7 +583,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		{
 			if ( slot is null )
 				continue;
-			if ( slot.Light.IsValid() && (slot.ReadsTime || slot.ReadsSound) )
+			if ( slot.HasLight && (slot.ReadsTime || slot.ReadsSound) )
 			{
 				DrawLight( slot, time, "Animate" );
 				keep = true;
