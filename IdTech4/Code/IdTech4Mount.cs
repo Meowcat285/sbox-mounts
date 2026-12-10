@@ -474,6 +474,91 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// <summary>A weapon by its entityDef, or null if it isn't one that's implemented.</summary>
 	internal WeaponDescription FindWeapon( string name ) => name is not null && weapons.TryGetValue( name, out var weapon ) ? weapon : null;
 
+	/// <summary>The meshes that weapons are held by in third person (the mesh of each weapon's <c>model_world</c>).</summary>
+	HashSet<string> weaponWorldMeshes;
+
+	/// <summary>
+	/// Whether a skinned mesh is a weapon's world model, whose <c>deform sprite</c> and <c>deform tube</c> surfaces (the muzzle
+	/// flash) are drawn by <see cref="SpriteJoints"/> rather than with the skinned mesh.
+	/// </summary>
+	internal bool IsWeaponWorldMesh( string path )
+	{
+		var set = weaponWorldMeshes;
+		if ( set is null )
+		{
+			set = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var weapon in weapons.Values )
+			{
+				if ( Decls.Models.GetValueOrDefault( weapon.WorldModel ?? "" ) is { } decl && Decls.Resolve( decl ).Mesh is { } mesh )
+					set.Add( mesh );
+			}
+			// Not kept before the weapons are read (AddWeapons), so an early load can't fix it empty
+			if ( weapons.Count > 0 )
+				weaponWorldMeshes = set;
+		}
+		return path is not null && set.Contains( path );
+	}
+
+	/// <summary>Whether a surface is drawn turned toward the viewer (<c>deform sprite</c> or <c>deform tube</c>).</summary>
+	internal static bool FacesViewer( MaterialDecl decl ) => decl?.Deform is DeformKind.Sprite or DeformKind.Tube;
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<(string Joint, Model Model)>> spriteJoints = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A skinned mesh's surfaces that face the viewer, as models without a skeleton, one per joint, each in the space of
+	/// the joint that moves it (the joint that moves most of its corners the most), to be drawn on that joint as the game
+	/// draws them (turned toward the viewer every frame), which a skinned mesh can't do (see MeshBuilder.AddSurface). The
+	/// game draws a weapon's world-model muzzle flash this way: <c>deform sprite</c> (and <c>deform tube</c>) on the skinned
+	/// world mesh. Empty if it has none.
+	/// </summary>
+	internal IReadOnlyList<(string Joint, Model Model)> SpriteJoints( string path ) => spriteJoints.GetOrAdd( path, x =>
+	{
+		var found = new List<(string Joint, Model Model)>();
+		if ( !Files.Has( x ) )
+			return found;
+		Md5Mesh mesh;
+		try
+		{
+			mesh = new Md5Mesh( Files.ReadText( x ) );
+		}
+		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+		{
+			return found;
+		}
+		var byJoint = new Dictionary<int, List<Surface3D>>();
+		foreach ( var surface in mesh.Surfaces )
+		{
+			if ( surface.Weights is not { } weights || !FacesViewer( Decls.FindMaterial( surface.Material ) ) || surface.Positions.Length == 0 )
+				continue;
+			int joint = weights.Where( w => w.Length > 0 ).Select( w => w.MaxBy( y => y.Weight ).Joint ).GroupBy( j => j ).MaxBy( g => g.Count() )?.Key ?? 0;
+			var pose = mesh.Joints[joint].Pose;
+			var local = new Surface3D
+			{
+				Material = surface.Material,
+				Positions = surface.Positions.Select( p => pose.PointToLocal( p ) ).ToArray(),
+				TexCoords = surface.TexCoords,
+				Indices = surface.Indices,
+				Colors = surface.Colors,
+			};
+			if ( !byJoint.TryGetValue( joint, out var list ) )
+				byJoint[joint] = list = [];
+			list.Add( local );
+		}
+		foreach ( var (joint, surfaces) in byJoint )
+		{
+			var name = mesh.Joints[joint].Name;
+			var builder = Model.Builder.WithName( $"{x}#sprites_{name}" );
+			var meshes = new MeshBuilder( this, builder, hasTraces: false, hasGroupsWithoutLast: false );
+			meshes.Add( surfaces, _ => [] );
+			if ( !meshes.Materials.Any() )
+				continue;
+			var model = builder.Create();
+			Dependencies.Keep( model, meshes.Materials );
+			found.Add( (name, model) );
+		}
+		return found;
+	} );
+
 	/// <summary>A projectile by its entityDef, or null if there's none.</summary>
 	internal ProjectileDescription FindProjectile( string name )
 	{
@@ -494,6 +579,8 @@ public abstract class IdTech4Mount : BaseGameMount
 	void AddWeapons( MountContext context )
 	{
 		weapons.Clear();
+		weaponWorldMeshes = null;
+		spriteJoints.Clear();
 		projectiles.Clear();
 		var slots = WeaponDecls.ReadSlots( Decls );
 		string ReadScript( string path ) => Files.Has( path ) ? Files.ReadText( path ) : null;

@@ -346,15 +346,28 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		if ( collision?.Models.GetValueOrDefault( CollisionMap.World ) is not { } polygons )
 			return;
-		if ( BuildModel( $"{prefix}/collision", null, polygons.Where( x => !IsRicochet( x.Material ) ).ToList() ) is { } solid )
+		if ( BuildModel( $"{prefix}/collision", null, polygons.Where( x => !IsRicochet( x.Material ) && !IsPlayerClipOnly( x.Material ) ).ToList() ) is { } solid )
 		{
 			var collider = world.AddComponent<ModelCollider>();
 			collider.Model = solid;
 			collider.Static = true;
 		}
-		if ( BuildModel( $"{prefix}/collision_ricochet", null, polygons.Where( x => IsRicochet( x.Material ) ).ToList() ) is { } ricochet )
+		if ( BuildModel( $"{prefix}/collision_ricochet", null, polygons.Where( x => IsRicochet( x.Material ) && !IsPlayerClipOnly( x.Material ) ).ToList() ) is { } ricochet )
 			AddRicochet( world, ricochet, true );
+		if ( BuildModel( $"{prefix}/collision_playerclip", null, polygons.Where( x => IsPlayerClipOnly( x.Material ) ).ToList() ) is { } clip )
+			AddTaggedCollision( world, clip, true, "player clip collision", PlayerClipTag );
 	}
+
+	/// <summary>The engine's tag for what only stops players, which shots and projectiles leave out of their traces.</summary>
+	internal const string PlayerClipTag = "playerclip";
+
+	/// <summary>
+	/// Whether a material only stops players: <c>nonsolid</c> with <c>playerclip</c> (<c>textures/common/clip</c>). Shots
+	/// and projectiles go through it in the game: on Alpha Labs 1 a pistol shot from (-830, 1200) west passes the clip face at
+	/// x -856 and ricochets off the wall at x -899 (dhewm3). The engine's weapon traces leave out the <c>playerclip</c> tag;
+	/// players still collide with it (the engine's default rules: playerclip with solid).
+	/// </summary>
+	bool IsPlayerClipOnly( string material ) => Decls.FindMaterial( material ) is { IsNonSolid: true, IsPlayerClip: true };
 
 	/// <summary>Whether a material is declared <c>ricochet</c> (see <see cref="Doom3Surfaces"/>).</summary>
 	bool IsRicochet( string material ) => Decls.FindMaterial( material )?.SurfaceType == "ricochet";
@@ -365,10 +378,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// object's tags, and re-gives them on every tag change, so a tag can't be put on single shapes). Its surface is metal
 	/// as before. The child has no children, since children take their parents' tags. Every machine builds it.
 	/// </summary>
-	void AddRicochet( GameObject parent, Model model, bool isStatic )
+	void AddRicochet( GameObject parent, Model model, bool isStatic ) => AddTaggedCollision( parent, model, isStatic, "ricochet collision", Doom3Surfaces.RicochetTag );
+
+	/// <summary>A collider on a leaf child of its own whose shapes all take <paramref name="tag"/> (see <see cref="AddRicochet"/>).</summary>
+	void AddTaggedCollision( GameObject parent, Model model, bool isStatic, string name, string tag )
 	{
-		var go = new GameObject( parent, true, "ricochet collision" );
-		go.Tags.Add( Doom3Surfaces.RicochetTag );
+		var go = new GameObject( parent, true, name );
+		go.Tags.Add( tag );
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = model;
 		collider.Static = isStatic;

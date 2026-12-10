@@ -53,6 +53,45 @@ public sealed partial class Doom3Weapon
 			smokeStartMs = weapon.ContinuousSmoke ? Doom3ParticleSystem.SmokeNow : 0;
 	}
 
+	/// <summary>When the strike smoke started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 for none.</summary>
+	int strikeStartMs;
+	int strikePreviousMs;
+	Vector3 strikeOrigin;
+
+	/// <summary>
+	/// A melee hit's smoke (<c>smoke_strike</c>, the chainsaw's), for everyone. The game's melee (gamex86.dll, the branch at
+	/// 0x100a5941 for what doesn't bleed, after the <c>snd_&lt;type&gt;</c> sound, only with <c>impact_damage_effect</c>) keeps
+	/// the time (+0xb40, 0x100a5a77), the trace's contact point (+0xb44, 0x100a5a8a..0x100a5ab7) and its end axis negated
+	/// (+0xb50, 0x100a5a4f..0x100a5b02) on every hit, so each hit starts the system again; PresentWeapon (0x100a66c5) lets
+	/// go what's due every frame with a new random diversity (0x100a66d9) until EmitSmoke says it's done (0x100a672c). The
+	/// melee trace is a point's, whose end axis is the identity: dhewm3's strikes on a wall straight ahead let go along
+	/// x (-1, 0, 0), y (0, -1, 0), z (0, 0, -1), at 0.25 units out from the wall (-855.75 for a wall at -856), restarted every
+	/// 100 ms while the saw cut (20 particles for the first start, 13 each after).
+	/// </summary>
+	[Rpc.Broadcast]
+	void BroadcastStrike( Vector3 origin )
+	{
+		if ( Application.IsDedicatedServer )
+			return;
+		strikeOrigin = origin;
+		strikeStartMs = Doom3ParticleSystem.SmokeNow;
+		strikePreviousMs = Doom3ParticleSystem.StartSmoke( strikeStartMs );
+	}
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeStrike = new( "Doom3Weapon.Strike" );
+
+	void UpdateStrike()
+	{
+		if ( strikeStartMs == 0 || Application.IsDedicatedServer || Weapon is not { SmokeStrike: { } smoke } || Game is not { } game
+			|| Doom3ParticleSystem.Get( Scene ) is not { } system )
+			return;
+		using ( ScopeStrike.Start() )
+		{
+			if ( !system.EmitSmoke( game, smoke, strikeStartMs, ref strikePreviousMs, System.Random.Shared.Float( 0, 1 ), strikeOrigin, Vector3.Backward, Vector3.Right, Vector3.Down ) )
+				strikeStartMs = 0;
+		}
+	}
+
 	/// <summary>
 	/// Where the smoke comes from: the <c>barrel</c> joint (else <c>flash</c>) of the view model in first person, else of the
 	/// world model, else the eye.
