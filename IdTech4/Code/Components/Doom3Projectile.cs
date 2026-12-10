@@ -171,15 +171,12 @@ public sealed class Doom3Projectile : Component
 
 	/// <summary>
 	/// What's drawn where a projectile detonates (idProjectile::Explode, gamex86.dll 0x1008fb9e): <c>model_detonate</c>, else
-	/// by the type of what it hit (the material's surface type, 0x1008fbc0): none, metal or stone <c>model_smokespark</c>,
-	/// ricochet <c>model_ricochet</c>, anything else <c>model_smoke</c>. The projectile takes it as its model with colour
-	/// 1, parm 4 minus the time and parm 5 a random -1..1 (0x1008fc66..0x1008fce0), and is removed after
-	/// <c>remove_time</c> but not before 3 seconds (0x1008fcef).
+	/// by the type of what it hit (the hit material's surface type, its flags at +0x64 and 15, 0x1008fbc0; metal if it hit
+	/// nothing with a material): none, metal or stone (0, 1, 2) <c>model_smokespark</c>, ricochet (9) <c>model_ricochet</c>,
+	/// anything else <c>model_smoke</c>, with no chance or angle to it. The projectile takes it as its model with colour 1,
+	/// parm 4 minus the time and parm 5 a random -1..1 (0x1008fc66..0x1008fce0), and is removed after <c>remove_time</c> but
+	/// not before 3 seconds (0x1008fcef). The type comes from <see cref="Doom3Surfaces.TypeOf(in SceneTraceResult)"/>.
 	/// </summary>
-	/// <remarks>
-	/// The mount's surfaces fold ricochet into metal (SurfaceTypes.FromDeclared), so a ricochet surface gets the smoke and
-	/// spark: a known difference.
-	/// </remarks>
 	internal static string DetonationEffect( ProjectileDescription description, string surfaceType )
 	{
 		if ( description.Effects.GetValueOrDefault( "model_detonate" ) is { Length: > 0 } detonate )
@@ -219,8 +216,10 @@ public sealed class Doom3Projectile : Component
 	}
 
 	/// <summary>
-	/// How it's turned where it detonates (0x1008faa8): <c>detonation_axis</c> made into axes if given (the game's
-	/// idVec3::ToMat3, taken here as a rotation looking along it: an assumption for the other two axes), else as it flew.
+	/// How it's turned where it detonates (0x1008faa8): <c>detonation_axis</c> made into axes if given, else as it flew. The
+	/// game's idVec3::ToMat3 (0x1014a610) makes x the vector, y (−y, x, 0) normalised, or (1, 0, 0) for a vector straight up
+	/// or down, and z x × y: a rotation looking along it with the world's up gives the same, and for the hand grenade's
+	/// <c>0 0 1</c> (its only user) z comes out (0, 1, 0) on both.
 	/// "As it flew" is the game's projectile axis, whose z is along the flight and x the flight's down (dhewm3 particle
 	/// trace on the test map: plasmaimpact's axis for a shot 20° down is x (-0.342, 0, -0.94), y (0, 1, 0), z (0.94, 0,
 	/// -0.342); straight down z (0.018, 0, -1)), not this object's own rotation, which looks along the flight: pitched 90°
@@ -238,9 +237,6 @@ public sealed class Doom3Projectile : Component
 		trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
 		firstTrail = true;
 		launchMs = trailStartMs;
-		// One that a late joiner first sees partway along its flight was launched that long before
-		if ( IsProxy && FliesStraight && Vector3.Dot( WorldPosition - LaunchOrigin, LaunchVelocity.Normal ) is var flown and > 0 )
-			launchMs -= (int)(flown / LaunchVelocity.Length * 1000);
 		BuildVisuals( description );
 		if ( Game.FindSound( description.Sounds.GetValueOrDefault( Tracer ? "snd_tracer" : "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
@@ -378,6 +374,7 @@ public sealed class Doom3Projectile : Component
 			return default;
 		using ( ScopePath.Start() )
 		{
+			CatchUp();
 			var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
 			var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( "trigger", "playerclip", "ragdoll" ).IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
@@ -389,6 +386,24 @@ public sealed class Doom3Projectile : Component
 			float flown = (tr.EndPosition - LaunchOrigin).Length / LaunchVelocity.Length - Formats.ParticleSmoke.TicMs / 1000f;
 			return new StraightPath( true, tr.EndPosition, true, launchMs + (int)MathF.Ceiling( flown * 1000 ) );
 		}
+	}
+
+	/// <summary>
+	/// On a machine that didn't launch it: one that this machine first sees partway along its flight (a late joiner) was
+	/// launched that long before it arrived, which the host's synced position shows once it's here. Checked every frame,
+	/// since at <see cref="OnStart"/> a late joiner's copy didn't yet show it (a rocket 142 units out was drawn and let its
+	/// trail go from 25 units, as if launched on arrival); the launch time only ever moves earlier, so a proxy that sees a
+	/// projectile from its launch (whose synced position trails the path by the network's interpolation) keeps its own.
+	/// </summary>
+	void CatchUp()
+	{
+		if ( !IsProxy || LaunchVelocity.Length <= 0.01f )
+			return;
+		float speed = LaunchVelocity.Length;
+		float flown = Vector3.Dot( WorldPosition - LaunchOrigin, LaunchVelocity / speed );
+		int launched = Doom3ParticleSystem.SmokeNow - (int)(flown / speed * 1000);
+		if ( flown > 0 && launched < launchMs )
+			launchMs = launched;
 	}
 
 	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
@@ -496,7 +511,7 @@ public sealed class Doom3Projectile : Component
 		if ( description.Splash is { } splash )
 			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct );
 
-		var type = hit is { } h ? Doom3Surfaces.TypeOf( h.Surface, h.GameObject ) : null;
+		var type = hit is { } h ? Doom3Surfaces.TypeOf( h ) : null;
 		// The damage's flesh sound is played on whoever's hit; the projectile's on everything else.
 		var sound = description.Sounds.GetValueOrDefault( "snd_explode" )
 			?? (type == "flesh" ? description.Damage?.Sounds.GetValueOrDefault( "snd_flesh" ) : null)
@@ -661,44 +676,4 @@ public sealed class Doom3Projectile : Component
 				body.ApplyImpulse( ((body.WorldPosition - origin).Normal + Vector3.Up) * splash.SplashPush * power * scale );
 		}
 	}
-}
-
-/// <summary>
-/// What the engine's surfaces are made of, as Doom 3 names it, for the sounds that it plays for them.
-/// </summary>
-static class Doom3Surfaces
-{
-	/// <summary>The game's name for what a surface is made of, or null if it doesn't say (which weapons take to be metal).</summary>
-	public static string TypeOf( Surface surface, GameObject hit )
-	{
-		for ( int depth = 0; surface is not null && depth < 8; depth++, surface = surface.GetBaseSurface() )
-		{
-			var name = surface.ResourceName?.ToLowerInvariant() ?? "";
-			// The engine's default surface says nothing of what a character is made of (players' capsules have it): a thing
-			// that bleeds is flesh, as an actor is in the game whose material doesn't say (SurfaceTypes.FromDeclared)
-			if ( name is "default" && Bleeds( hit ) )
-				return "flesh";
-			string type = name switch
-			{
-				_ when name.Contains( "flesh" ) || name.Contains( "player" ) || name.Contains( "meat" ) => "flesh",
-				_ when name.Contains( "metal" ) => "metal",
-				_ when name.Contains( "wood" ) => "wood",
-				_ when name.Contains( "glass" ) => "glass",
-				_ when name.Contains( "plastic" ) || name.Contains( "rubber" ) => "plastic",
-				_ when name.Contains( "cardboard" ) || name.Contains( "paper" ) => "cardboard",
-				_ when name.Contains( "water" ) || name.Contains( "slime" ) => "liquid",
-				_ when name is "default" || name.Contains( "concrete" ) || name.Contains( "stone" ) || name.Contains( "rock" ) || name.Contains( "brick" ) || name.Contains( "dirt" ) => "stone",
-				_ => null,
-			};
-			if ( type is not null )
-				return type;
-		}
-		// Characters that don't say are flesh, as they are in the game.
-		return Bleeds( hit ) ? "flesh" : null;
-	}
-
-	/// <summary>Whether something bleeds (the game's <c>bleed</c>), which characters, things that can be hurt and aren't loose, are taken to do. A player's controller moves by a rigidbody of its own, which doesn't make it loose.</summary>
-	public static bool Bleeds( GameObject hit ) =>
-		hit?.GetComponentInParent<Component.IDamageable>() is not null
-		&& (hit.GetComponentInParent<Rigidbody>() is null || hit.GetComponentInParent<PlayerController>() is not null);
 }

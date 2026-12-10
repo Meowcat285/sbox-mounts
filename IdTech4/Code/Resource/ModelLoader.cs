@@ -242,10 +242,7 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 			}
 		}
 
-		var solid = surfaces.Select( x => (Surface: x, Decl: Host.Decls.FindMaterial( x.Material )) ).Where( x => x.Decl is { IsNonSolid: false } ).ToArray();
-		// Models with something that's only for collisions collide with nothing else.
-		if ( solid.Any( x => x.Decl.IsCollisionOnly ) )
-			solid = solid.Where( x => x.Decl.IsCollisionOnly ).ToArray();
+		var solid = Solid( Host.Decls, surfaces );
 		if ( solid.Length == 0 )
 			return;
 
@@ -258,6 +255,25 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 			return;
 		}
 
+		AddMeshBodies( builder, solid );
+	}
+
+	/// <summary>
+	/// The surfaces of a model without a prop's hull that it collides with: those whose material isn't non-solid, and only
+	/// those that are only for collisions if it has any.
+	/// </summary>
+	internal static (Surface3D Surface, MaterialDecl Decl)[] Solid( Decls decls, IEnumerable<Surface3D> surfaces )
+	{
+		var solid = surfaces.Select( x => (Surface: x, Decl: decls.FindMaterial( x.Material )) ).Where( x => x.Decl is { IsNonSolid: false } ).ToArray();
+		// Models with something that's only for collisions collide with nothing else.
+		if ( solid.Any( x => x.Decl.IsCollisionOnly ) )
+			solid = solid.Where( x => x.Decl.IsCollisionOnly ).ToArray();
+		return solid;
+	}
+
+	/// <summary>A static body of triangle meshes for each surface (<see cref="SurfaceTypes.For"/>) of what collides.</summary>
+	internal static void AddMeshBodies( ModelBuilder builder, IEnumerable<(Surface3D Surface, MaterialDecl Decl)> solid )
+	{
 		foreach ( var group in solid.GroupBy( x => SurfaceTypes.For( x.Decl ) ) )
 		{
 			var body = builder.AddBody( 0, Surface.FindByName( group.Key ) );
