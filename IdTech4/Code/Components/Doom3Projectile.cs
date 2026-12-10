@@ -358,6 +358,9 @@ public sealed class Doom3Projectile : Component
 			UpdateTrail( PathNow() );
 	}
 
+	/// <summary>What shots pass through, as one array: a <c>params</c> list made a new one on every trace, every frame.</summary>
+	internal static readonly string[] PassedTags = ["trigger", "playerclip", "ragdoll"];
+
 	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
 	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
 
@@ -376,7 +379,7 @@ public sealed class Doom3Projectile : Component
 		{
 			CatchUp();
 			var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
-			var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( "trigger", "playerclip", "ragdoll" ).IgnoreGameObjectHierarchy( GameObject );
+			var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( PassedTags ).IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
 			var tr = trace.Run();
@@ -454,7 +457,7 @@ public sealed class Doom3Projectile : Component
 		var end = start + velocity * delta;
 
 		var trace = Scene.Trace.Ray( start, end ).Radius( MathF.Min( description.Radius, 4 ) )
-			.WithoutTags( "trigger", "playerclip", "ragdoll" )
+			.WithoutTags( PassedTags )
 			.IgnoreGameObjectHierarchy( GameObject );
 		if ( Attacker.IsValid() )
 			trace = trace.IgnoreGameObjectHierarchy( Attacker );

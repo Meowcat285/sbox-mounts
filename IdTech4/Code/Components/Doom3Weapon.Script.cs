@@ -106,6 +106,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		StopScript();
 		if ( flashlight.IsValid() ) flashlight.Enabled = false;
 		if ( flash.IsValid() ) flash.Enabled = false;
+		if ( flashRecord.IsValid() ) flashRecord.Enabled = false;
+		flashOn = false;
 		base.OnDisabled();
 	}
 
