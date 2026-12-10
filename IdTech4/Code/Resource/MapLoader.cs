@@ -344,12 +344,86 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			areaCasters.Add( (renderer, caster) );
 		}
 
-		if ( collision?.Models.GetValueOrDefault( CollisionMap.World ) is { } polygons && BuildModel( $"{prefix}/collision", null, polygons ) is { } solid )
+		if ( collision?.Models.GetValueOrDefault( CollisionMap.World ) is not { } polygons )
+			return;
+		if ( BuildModel( $"{prefix}/collision", null, polygons.Where( x => !IsRicochet( x.Material ) ).ToList() ) is { } solid )
 		{
 			var collider = world.AddComponent<ModelCollider>();
 			collider.Model = solid;
 			collider.Static = true;
 		}
+		if ( BuildModel( $"{prefix}/collision_ricochet", null, polygons.Where( x => IsRicochet( x.Material ) ).ToList() ) is { } ricochet )
+			AddRicochet( world, ricochet, true );
+	}
+
+	/// <summary>Whether a material is declared <c>ricochet</c> (see <see cref="Doom3Surfaces"/>).</summary>
+	bool IsRicochet( string material ) => Decls.FindMaterial( material )?.SurfaceType == "ricochet";
+
+	/// <summary>
+	/// What an object collides with that's declared <c>ricochet</c>: a collider on a child of its own, tagged
+	/// <see cref="Doom3Surfaces.RicochetTag"/>, which every shape of it takes (the engine gives a collider's shapes its
+	/// object's tags, and re-gives them on every tag change, so a tag can't be put on single shapes). Its surface is metal
+	/// as before. The child has no children, since children take their parents' tags. Every machine builds it.
+	/// </summary>
+	void AddRicochet( GameObject parent, Model model, bool isStatic )
+	{
+		var go = new GameObject( parent, true, "ricochet collision" );
+		go.Tags.Add( Doom3Surfaces.RicochetTag );
+		var collider = go.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Static = isStatic;
+	}
+
+	readonly Dictionary<string, (Model Others, Model Ricochet)?> ricochetSplits = [];
+
+	/// <summary>
+	/// What a brush model collides with apart from what's <c>ricochet</c> (<c>Others</c>, null if nothing), and that part
+	/// (<c>Ricochet</c>), as models of their own that only collide; null if none of its polygons is ricochet. Its drawn
+	/// model keeps all of them, which its bounds are taken from (doors, movers).
+	/// </summary>
+	(Model Others, Model Ricochet)? RicochetSplit( string key, IReadOnlyList<CollisionPolygon> polygons )
+	{
+		if ( polygons is null )
+			return null;
+		if ( ricochetSplits.TryGetValue( key, out var split ) )
+			return split;
+		var ricochet = polygons.Where( x => IsRicochet( x.Material ) ).ToList();
+		split = ricochet.Count == 0 || BuildModel( $"{prefix}/{key}_ricochet", null, ricochet ) is not { } model ? null
+			: (BuildModel( $"{prefix}/{key}_collision", null, polygons.Where( x => !IsRicochet( x.Material ) ).ToList() ), model);
+		return ricochetSplits[key] = split;
+	}
+
+	/// <summary>
+	/// The same for a model without a skeleton (an LWO or ASE file), from its own surfaces, where it isn't a prop (a prop
+	/// collides by one hull, which takes the surface of its largest part). The model that the mount gives the engine keeps
+	/// all of its collision, since it's used outside maps too.
+	/// </summary>
+	(Model Others, Model Ricochet)? RicochetSplit( string path )
+	{
+		if ( ricochetSplits.TryGetValue( path, out var split ) )
+			return split;
+		split = null;
+		if ( mount.Props?.Find( path ) is null && SurfacesOf( path ) is { } surfaces )
+		{
+			var solid = ModelLoader.Solid( Decls, surfaces );
+			var ricochet = solid.Where( x => x.Decl.SurfaceType == "ricochet" ).ToArray();
+			if ( ricochet.Length > 0 && CollisionModel( $"{prefix}/{path}_ricochet", ricochet ) is { } model )
+				split = (CollisionModel( $"{prefix}/{path}_collision", solid.Where( x => x.Decl.SurfaceType != "ricochet" ) ), model);
+		}
+		return ricochetSplits[path] = split;
+	}
+
+	/// <summary>A model that only collides, with these surfaces of a model file; null if there are none.</summary>
+	Model CollisionModel( string name, IEnumerable<(Surface3D Surface, MaterialDecl Decl)> solid )
+	{
+		var surfaces = solid.Where( x => x.Surface.Indices.Length >= 3 ).ToArray();
+		if ( surfaces.Length == 0 )
+			return null;
+		var builder = Model.Builder.WithName( name );
+		ModelLoader.AddMeshBodies( builder, surfaces );
+		var model = builder.Create();
+		kept.Add( model );
+		return model;
 	}
 
 	/// <summary>
@@ -1074,9 +1148,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			AddLastChild( go, lastModel, last, null );
 		if ( model?.Physics is not null )
 		{
-			var collider = go.AddComponent<ModelCollider>();
-			collider.Model = model;
-			collider.Static = !CollidesMoving( entity, spawnClass );
+			bool isStaticCollider = !CollidesMoving( entity, spawnClass );
+			var split = isSolid ? RicochetSplit( key, collision?.Models.GetValueOrDefault( key ) ) : null;
+			if ( split is not { Others: null } )
+			{
+				var collider = go.AddComponent<ModelCollider>();
+				collider.Model = split?.Others ?? model;
+				collider.Static = isStaticCollider;
+			}
+			if ( split?.Ricochet is { } ricochet )
+				AddRicochet( go, ricochet, isStaticCollider );
 		}
 		return go;
 	}
@@ -1382,15 +1463,23 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
 			return go;
 
-		var collider = go.AddComponent<ModelCollider>();
-		collider.Model = model;
 		if ( isPhysics )
 		{
+			go.AddComponent<ModelCollider>().Model = model;
 			go.AddComponent<Rigidbody>().StartAsleep = true;
 			physicsProps.Add( go );
+			return go;
 		}
-		else
-			collider.Static = !CollidesMoving( entity, spawnClass );
+		bool isStaticCollider = !CollidesMoving( entity, spawnClass );
+		var split = RicochetSplit( found.Path );
+		if ( split is not { Others: null } )
+		{
+			var collider = go.AddComponent<ModelCollider>();
+			collider.Model = split?.Others ?? model;
+			collider.Static = isStaticCollider;
+		}
+		if ( split?.Ricochet is { } ricochet )
+			AddRicochet( go, ricochet, isStaticCollider );
 		return go;
 	}
 

@@ -659,7 +659,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		ShootBullet( tr, damage.Damage, damage.Push > 0 ? damage.Push / 10 : BulletForce, ["melee"], false );
 		if ( weapon.ImpactDamageEffect )
 		{
-			var type = Doom3Surfaces.TypeOf( tr.Surface, tr.GameObject );
+			var type = Doom3Surfaces.TypeOf( tr );
 			sound = Doom3Surfaces.Bleeds( tr.GameObject ) ? damage.Sounds.GetValueOrDefault( "snd_hit" )
 				: (type is null ? null : damage.Sounds.GetValueOrDefault( $"snd_{type}" )) ?? damage.Sounds.GetValueOrDefault( "snd_metal" );
 		}

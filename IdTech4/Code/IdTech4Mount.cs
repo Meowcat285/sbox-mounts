@@ -205,10 +205,13 @@ public abstract class IdTech4Mount : BaseGameMount
 		}
 	}
 
+	/// <summary>The models that are props, which collide by one hull (see <see cref="ModelLoader"/>); null until mounted.</summary>
+	internal ModelProps Props { get; private set; }
+
 	void AddModels( MountContext context )
 	{
 		var skins = new ModelSkins( Decls );
-		var props = new ModelProps( Decls );
+		var props = Props = new ModelProps( Decls );
 		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".lwo" ) || x.EndsWith( ".ase" ) ).ToArray() )
 		{
 			var prop = props.Find( path );

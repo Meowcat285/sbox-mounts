@@ -309,12 +309,18 @@ static class Doom3EntityEvents
 		return float.TryParse( number, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f ) ? f : 0;
 	}
 
-	/// <summary>The box around what an entity collides with in its own space, else around what it draws, else nothing.</summary>
+	/// <summary>
+	/// The box around what an entity collides with in its own space (with what's <c>ricochet</c>, which collides through a
+	/// child, see <see cref="Doom3Surfaces.RicochetBounds"/>), else around what it draws, else nothing.
+	/// </summary>
 	static BBox LocalBounds( Doom3Entity entity )
 	{
 		var go = entity.GameObject;
+		var ricochet = Doom3Surfaces.RicochetBounds( go );
 		if ( go.Components.Get<ModelCollider>() is { Model: { Physics: not null } collided } )
-			return collided.PhysicsBounds;
+			return ricochet is { } r ? collided.PhysicsBounds.AddBBox( r ) : collided.PhysicsBounds;
+		if ( ricochet is { } only )
+			return only;
 		if ( go.Components.Get<BoxCollider>() is { } box )
 			return new BBox( box.Center - box.Scale * 0.5f, box.Center + box.Scale * 0.5f );
 		if ( go.Components.Get<ModelRenderer>() is { Model: { } drawn } )
