@@ -23,8 +23,8 @@ static class Dependencies
 public static class IdTech4Resources
 {
 	/// <summary>
-	/// Keep everything that's loaded until the game is unmounted, as the engine does by itself. Baking spawn icons
-	/// depends on it.
+	/// Keep everything that's loaded until the game is unmounted, as the engine does by itself. Models always are (see
+	/// <see cref="WeakLoader{T}.AlwaysKept"/>); this is for textures and materials.
 	/// </summary>
 	[ConVar( "idtech4_keep_resources" )]
 	public static bool KeepLoaded { get; set; }
@@ -44,6 +44,16 @@ public abstract class WeakLoader<T> : ResourceLoader<IdTech4Mount> where T : Res
 	/// <summary>Make the resource, which has to be named after the loader's path.</summary>
 	protected abstract T Create();
 
+	/// <summary>
+	/// Whether the engine is given the resource itself, which it then keeps until the game is unmounted, instead of a
+	/// stand-in. A loader whose resources the engine also loads asynchronously by path needs this:
+	/// <c>Model.LoadAsync</c> (spawn icons, spawning from the spawn menu) takes only a model as the result, and gives the
+	/// error model for a stand-in, without looking among the loaded resources as <c>Model.Load</c> does.
+	/// </summary>
+	protected virtual bool AlwaysKept => false;
+
+	bool Kept => AlwaysKept || IdTech4Resources.KeepLoaded;
+
 	/// <summary>The resource if it's loaded, or null.</summary>
 	internal T Loaded => loaded is { } weak && weak.TryGetTarget( out var resource ) && resource.IsValid() ? resource : null;
 
@@ -60,7 +70,7 @@ public abstract class WeakLoader<T> : ResourceLoader<IdTech4Mount> where T : Res
 			loaded = resource is null ? null : new WeakReference<T>( resource );
 		}
 
-		if ( IdTech4Resources.KeepLoaded || !CanFind( resource ) )
+		if ( Kept || !CanFind( resource ) )
 			return resource;
 
 		found = resource;
@@ -69,7 +79,7 @@ public abstract class WeakLoader<T> : ResourceLoader<IdTech4Mount> where T : Res
 
 	bool Renew()
 	{
-		if ( IdTech4Resources.KeepLoaded )
+		if ( Kept )
 			return false;
 
 		var resource = Loaded;

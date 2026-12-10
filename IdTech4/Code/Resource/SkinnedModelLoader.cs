@@ -20,6 +20,8 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 	const float Twist = 15;
 	const float MaxSwing = 89;
 
+	protected override bool AlwaysKept => true;
+
 	protected override Model Create()
 	{
 		Md5Mesh mesh;
