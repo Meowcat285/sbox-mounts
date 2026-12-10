@@ -1474,10 +1474,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		light.LightColor = new Color( Linear( color.x ), Linear( color.y ), Linear( color.z ) );
 		// Ambient lights cast none in the game, as fog and blend lights don't.
 		light.Shadows = kind == LightKind.Normal && !entity.Bool( "noshadows" );
-		// The game's shadows are stencil volumes, sharp-edged (dhewm3's pictures: the lounge's window frames on the floor). The
-		// engine's softest default blurred them and, from a light far off (light_4833 behind the lounge's windows, 1500 units
-		// out), let light past thin edges; hard, re-shot pairs moved toward the game on 11 of 13 (F3).
-		light.ShadowHardness = 1;
+		// Soft shadows, the engine's default (user, 2026-12-09). The game's stencil shadows are sharp-edged, and F3 made map
+		// lights hard to match (re-shot pairs moved toward the game on 11 of 13), but the user prefers the engine's softness.
 		var (image, falloff) = RecordImages( material, isProjected );
 		var (matrixS, matrixT) = Doom3LightRecord.MatrixOf( lightStage, 0, spawnParms );
 		int repeat = Doom3LightRecord.RepeatOf( lightStage, material );
