@@ -1,4 +1,5 @@
 using IdTech4.Formats;
+using Sandbox.Diagnostics;
 
 namespace IdTech4;
 
@@ -119,7 +120,7 @@ public sealed class Doom3Projectile : Component
 	/// system is done it starts again (0x1008a700), so the trail lasts as long as the flight. Explode clears it
 	/// (0x1008ac7c). What was let go lives its life out wherever it was let go. Each machine lets its own go.
 	/// </summary>
-	void UpdateTrail()
+	void UpdateTrail( in StraightPath path )
 	{
 		if ( trailStartMs == 0 || exploded || Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { } smoke || Doom3ParticleSystem.Get( Scene ) is not { } system )
 			return;
@@ -127,23 +128,44 @@ public sealed class Doom3Projectile : Component
 		var back = velocity.Length > 0.01f ? -velocity.Normal : WorldRotation.Backward;
 		// The game's Think moves the projectile before it lets go (physics, then 0x1008a5ab), already on the tic it's
 		// launched: dhewm3's trace has it 11.2 units on from its launch record on that tic (plasma bolt, 700 u/s), so the
-		// trail's particle 0 starts one tic of flight out. Here the first frame's move is however long that frame was
-		// (1.1 units in one logged run), so particle 0 is put a tic out from the launch point the host synced.
+		// trail's particle 0 starts one tic of flight out.
 		float tic = Formats.ParticleSmoke.TicMs / 1000f;
-		var origin = WorldPosition;
+		if ( path.Valid )
+		{
+			// One that flies straight (no gravity or friction, and it detonates on what it hits rather than bouncing) is let
+			// go along its launch path, from when it arrived, on every machine, a tic at a time as the game's Think does: from
+			// this system's last call up to now, each tic where the path is then (the start's tic a tic of flight out). A
+			// proxy's position trails the host's by the network's interpolation (on a client that fired, the plasma bolt sat
+			// at its launch point for about 0.1 s), and the host's moves only in fixed steps; and a frame isn't a tic: one
+			// long frame let go of everything due at one place, past the floor (a rocket let 8 go where dhewm3 lets 4 go, the
+			// last under the floor). Once the path has met something, nothing is let go from the tic it gets there: the game's
+			// projectile hits it and explodes in its move, before letting go.
+			using ( ScopeTrail.Start() )
+			{
+				int until = path.Blocked ? path.HitMs - 1 : Doom3ParticleSystem.SmokeNow;
+				var axis = Rotation.LookAt( back );
+				while ( trailPreviousMs < until )
+				{
+					int at = Math.Min( trailPreviousMs + Formats.ParticleSmoke.TicMs, until );
+					var origin = LaunchOrigin + LaunchVelocity * ((at - launchMs) / 1000f + tic);
+					// A new random diversity each tic (random 0..1, 0x1008a69a)
+					if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), origin, axis, at ) )
+						trailStartMs = at;
+					// On even when nothing was let go (no such decl), so the loop always ends
+					trailPreviousMs = at;
+				}
+			}
+			firstTrail = false;
+			return;
+		}
+		// Here the first frame's move is however long that frame was (1.1 units in one logged run), so particle 0 is put a
+		// tic out from the launch point the host synced.
+		var from = WorldPosition;
 		if ( firstTrail && LaunchVelocity.Length > 0.01f )
-			origin = LaunchOrigin + LaunchVelocity * tic;
-		// One that flies straight (no gravity or friction, and it detonates on what it hits rather than bouncing) is let go
-		// along its launch path, from when it arrived, on every machine. A proxy's position trails the host's by the
-		// network's interpolation (on a client that fired, the plasma bolt sat at its launch point for about 0.1 s, so the
-		// trail's next particle went 26 units from the eye); the host's moves only in fixed steps, starting the step after it
-		// arrived, so frames let go from where it was up to a step and more before (plasma particles 1-3 8-12 units nearer
-		// the eye than dhewm3's, which are where the bolt is on the tic they're let go).
-		else if ( FliesStraight )
-			origin = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + tic);
+			from = LaunchOrigin + LaunchVelocity * tic;
 		firstTrail = false;
 		// A new random diversity each frame (random 0..1, 0x1008a69a)
-		if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), origin, Rotation.LookAt( back ) ) )
+		if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), from, Rotation.LookAt( back ) ) )
 			trailStartMs = Doom3ParticleSystem.SmokeNow;
 	}
 
@@ -268,7 +290,7 @@ public sealed class Doom3Projectile : Component
 			modelParms.Bind( model );
 			modelParms.Set( 5, ShaderSpin );
 		}
-		UpdateVisuals();
+		UpdateVisuals( PathNow() );
 	}
 
 	ModelRenderer AddVisual( string path, string name )
@@ -288,7 +310,7 @@ public sealed class Doom3Projectile : Component
 	/// Each frame on every machine: the models' blended draws sorted as translucent, their parms, the BFG's spin, and where a
 	/// proxy draws them.
 	/// </summary>
-	void UpdateVisuals()
+	void UpdateVisuals( in StraightPath path )
 	{
 		if ( exploded )
 			return;
@@ -303,7 +325,7 @@ public sealed class Doom3Projectile : Component
 		// A trace for one that flies straight: only when there's a model to place (most bullets have none)
 		if ( !model.IsValid() && !modelTwo.IsValid() )
 			return;
-		var position = VisualPosition();
+		var position = path.Valid ? path.Position : WorldPosition;
 		if ( model.IsValid() )
 		{
 			model.WorldPosition = position;
@@ -324,22 +346,49 @@ public sealed class Doom3Projectile : Component
 	}
 
 	/// <summary>
-	/// Where its models are drawn. A proxy's position trails the host's by the network's interpolation (round 3 measured
-	/// about 0.1 s at the launch point, which is 200 units for a chaingun bullet), and the host's moves in fixed steps: one
-	/// that flies straight is drawn along its launch path from when it arrived here, as its trail is let go (see
-	/// <see cref="UpdateTrail"/>), so it stays at the head of its trail, stopped short of what's in the way until its
-	/// detonation.
+	/// Where one that flies straight is along its launch path this frame (<see cref="PathNow"/>); if the path has met
+	/// something (<c>Blocked</c>), when it got there (<c>HitMs</c>, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds).
 	/// </summary>
-	Vector3 VisualPosition()
+	readonly record struct StraightPath( bool Valid, Vector3 Position, bool Blocked, int HitMs );
+
+	/// <summary>
+	/// The trail's last tics, before it's marked exploded: the host's fixed step (or the detonation's message, on another
+	/// machine) can find the hit in a frame before the trail has let go what came due up to it, which the game, letting go
+	/// every tic, had let go (a rocket into the floor let go of 2 where dhewm3 lets go of 3).
+	/// </summary>
+	void FinishTrail()
 	{
-		if ( !FliesStraight )
-			return WorldPosition;
-		var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
-		var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( "trigger", "playerclip", "ragdoll" ).IgnoreGameObjectHierarchy( GameObject );
-		if ( Attacker.IsValid() )
-			trace = trace.IgnoreGameObjectHierarchy( Attacker );
-		var tr = trace.Run();
-		return tr.Hit ? tr.EndPosition : along;
+		if ( !exploded && !Application.IsDedicatedServer )
+			UpdateTrail( PathNow() );
+	}
+
+	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
+	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
+
+	/// <summary>
+	/// Where its models are drawn and its trail let go this frame. A proxy's position trails the host's by the network's
+	/// interpolation (round 3 measured about 0.1 s at the launch point, which is 200 units for a chaingun bullet), and the
+	/// host's moves in fixed steps: one that flies straight is placed along its launch path from when it arrived here, so the
+	/// models stay at the head of the trail, stopped short of what's in the way until its detonation (<c>Blocked</c>: the
+	/// path reached it). One trace a frame, only for one with a model or a trail; none for the rest (most bullets).
+	/// </summary>
+	StraightPath PathNow()
+	{
+		if ( exploded || !FliesStraight || (!model.IsValid() && !modelTwo.IsValid() && Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { Length: > 0 }) )
+			return default;
+		using ( ScopePath.Start() )
+		{
+			var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
+			var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( "trigger", "playerclip", "ragdoll" ).IgnoreGameObjectHierarchy( GameObject );
+			if ( Attacker.IsValid() )
+				trace = trace.IgnoreGameObjectHierarchy( Attacker );
+			var tr = trace.Run();
+			if ( !tr.Hit )
+				return new StraightPath( true, along, false, 0 );
+			// along = launch + velocity * (time since it arrived + a tic)
+			float flown = (tr.EndPosition - LaunchOrigin).Length / LaunchVelocity.Length - Formats.ParticleSmoke.TicMs / 1000f;
+			return new StraightPath( true, tr.EndPosition, true, launchMs + (int)MathF.Ceiling( flown * 1000 ) );
+		}
 	}
 
 	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
@@ -436,6 +485,7 @@ public sealed class Doom3Projectile : Component
 	{
 		if ( exploded || Description is not { } description )
 			return;
+		FinishTrail();
 		exploded = true;
 
 		if ( hit is { } tr && description.Damage is { } damage )
@@ -489,6 +539,7 @@ public sealed class Doom3Projectile : Component
 	[Rpc.Broadcast]
 	void BroadcastExplode( Vector3 position, string sound, string effect, Rotation axis, float diversity, float seconds )
 	{
+		FinishTrail();
 		exploded = true;
 		WorldPosition = position;
 		ShowDetonation( Scene, Mount, effect, position, axis, diversity, seconds );
@@ -523,8 +574,9 @@ public sealed class Doom3Projectile : Component
 
 	protected override void OnUpdate()
 	{
-		UpdateVisuals();
-		UpdateTrail();
+		var path = PathNow();
+		UpdateVisuals( path );
+		UpdateTrail( path );
 		if ( fadeStart < 0 || !light.IsValid() || Description is not { } description )
 			return;
 		float t = description.ExplodeLightFadeTime > 0 ? (Time.Now - fadeStart) / description.ExplodeLightFadeTime : 1;

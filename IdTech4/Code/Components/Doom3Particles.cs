@@ -273,15 +273,16 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// started at <paramref name="startMs"/> (in <see cref="SmokeNow"/>'s milliseconds), from <paramref name="origin"/>
 	/// along <paramref name="axis"/>. <paramref name="previousMs"/> is the time of this system's last call, kept by the
 	/// caller (see <see cref="ParticleSmoke.Emit"/>; <see cref="StartSmoke"/> gives the value for a new system). Gives
-	/// whether it has more to let go; false when it's done, or the decl isn't there.
+	/// whether it has more to let go; false when it's done, or the decl isn't there. <paramref name="nowMs"/> lets go what
+	/// was due by an earlier time than now (a caller stepping through the tics a frame covered); by default now.
 	/// </summary>
-	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, ref int previousMs, float diversity, Vector3 origin, Rotation axis )
+	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, ref int previousMs, float diversity, Vector3 origin, Rotation axis, int nowMs = int.MinValue )
 	{
 		if ( mount is null || string.IsNullOrEmpty( particle ) || Application.IsDedicatedServer )
 			return false;
 		if ( FindSmoke( mount, particle ) is not { } entry )
 			return false;
-		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axis.Forward, axis.Left, axis.Up, SmokeNow );
+		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axis.Forward, axis.Left, axis.Up, nowMs == int.MinValue ? SmokeNow : nowMs );
 	}
 
 	/// <summary>The <c>previousMs</c> of a smoke system started at <paramref name="startMs"/>: as if called a tic before.</summary>
