@@ -1692,7 +1692,8 @@ Open / differs
 
   The engine has no fallback that shrinks maps by light count: it sizes them by screen size (capped by `r.shadows.maxresolution` 2048); settings `r.shadows.max` 256, `r.shadows.updates` 8, a 512 MiB resident cap. What changed is the refresh: the engine redraws maps in turn within a fixed per-frame budget of faces and texels (`ShadowCache.cs` 168–176), so with 16 maps instead of 100 each visible one is redrawn far more often: the extra draws and GPU time (`Borealis Shadow Record` 2.32 → 3.50, `GPU.Shadow` 0.47 → 0.69 in one pair).
 - **Checks:** dhewm3's drawn lights (`lights=1`) at pairs 0001/0003/0005/0012/0021/0022 (26/7/19/8/15/15) against the mount's kept lights (30/15/24/16/23/18; the engine's frustum alone keeps up to 433): every light the game drew is kept but `light_5539` at 0022, outside the mount camera's frustum at that pose. Re-shoots off/on/on/off within noise apart from animated GUIs and the moving bioscanner. Not done: a walk-through by eye for pops, a door opening in play, other maps, moved volume-linked lights (swing lamps), `setRadius`/`setShader` re-linking, real render-target memory, multiplayer (nothing networked).
-- **For the user:** accept ~0.5 ms more GPU for fresher shadows or lower `r.shadows.updates`; the game never draws a flooded light with no area (4 kept on Mars City 1); the margins (16 units, 0.5 s) are guesses; fog/blend lights left uncut; `Doom3Light.MayBeSeen` could use the cull's answer.
+- **Decided by the user (2026-12-09): keep it as is** (~0.5 ms more GPU for fresher shadows; `r.shadows.updates` left alone).
+- **For the user:** the game never draws a flooded light with no area (4 kept on Mars City 1); the margins (16 units, 0.5 s) are guesses; fog/blend lights left uncut; `Doom3Light.MayBeSeen` could use the cull's answer.
 
 **Package G1: the GUI cursor's hand (2026-12-09; committed). The hand over clickable windows, per player; matched dhewm3 at 8 points on 3 panels.**
 
