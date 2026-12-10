@@ -121,6 +121,7 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>
 				lastPoint = point;
 				focused.Send( Doom3GuiEvent.Cursor, point.x, point.y );
 			}
+			focused.LocalCursor = point;
 			sinceHit = 0;
 		}
 		else if ( focused is not null && (sinceHit > Linger || !focused.IsValid() || !local.IsValid()) )

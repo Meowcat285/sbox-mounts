@@ -148,8 +148,12 @@ public sealed class GuiInstance
 	public float CursorX { get; private set; }
 	public float CursorY { get; private set; }
 
-	/// <summary>Which cursor is drawn: 0 the arrow, 1 the hand (a window's <c>cursor</c>).</summary>
-	public int CursorType { get; internal set; }
+	/// <summary>
+	/// Whether the cursor is drawn as the hand rather than the arrow with the cursor at a point of the GUI (in its 640 by
+	/// 480): over a window with <c>onAction</c> that would hear of the cursor (<see cref="GuiWindow.HandAt"/>), with the
+	/// desktop shown and taking events as for a move (0x53ea60). Nothing is kept, so each player's cursor can differ.
+	/// </summary>
+	public bool HandAt( float x, float y ) => Desktop.Visible[0] != 0 && (Desktop.Get( "noevents" )?[0] ?? 0) == 0 && Desktop.HandAt( x, y );
 
 	/// <summary>Whether it's been activated (focused) and not deactivated since; the cursor is drawn only then.</summary>
 	public bool IsActive { get; private set; }
@@ -202,8 +206,6 @@ public sealed class GuiInstance
 	{
 		CursorX = MathF.Max( CursorX + dx, 0 );
 		CursorY = MathF.Max( CursorY + dy, 0 );
-		// From 0x54f5a4: each event starts with the arrow.
-		CursorType = 0;
 		if ( dx != -2000 && dy != -2000 && Desktop.Visible[0] != 0 && (Desktop.Get( "noevents" )?[0] ?? 0) == 0 )
 			Desktop.RouteMouse( CursorX, CursorY );
 		return TakeCommands();
@@ -220,7 +222,6 @@ public sealed class GuiInstance
 	/// <summary>The first mouse button went down or up at the cursor. Gives the commands the windows' scripts gave.</summary>
 	public string MouseButton( bool down )
 	{
-		CursorType = 0;
 		bool ran = false;
 		Desktop.MouseButton( down, CursorX, CursorY, ref ran );
 		return TakeCommands();

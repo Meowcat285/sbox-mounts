@@ -99,6 +99,12 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>Whether the local player has it focused, so the cursor is drawn.</summary>
 	public bool LocallyFocused { get; internal set; }
 
+	/// <summary>
+	/// Where the local player last looked at it, in the GUI's 640 by 480, set by <see cref="Doom3GuiFocus"/> and never sent:
+	/// which cursor is drawn comes from it, so it's each player's own.
+	/// </summary>
+	public Vector2 LocalCursor { get; internal set; }
+
 	Panel root;
 	GuiPanel desktop;
 	Panel cursor;
@@ -172,6 +178,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	static readonly ProfileScope ScopeSync = new( "Doom3Gui.Sync" );
 	static readonly ProfileScope ScopeAtlas = new( "GuiTextAtlas.Update" );
 	static readonly ProfileScope ScopeSounds = new( "Doom3Gui.VideoSounds" );
+	static readonly ProfileScope ScopeCursor = new( "Doom3Gui.Cursor" );
 
 	protected override void OnUpdate()
 	{
@@ -261,7 +268,11 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			cursor.Style.BackgroundSizeY = Length.Percent( 100 );
 			root.AddChild( cursor );
 		}
-		int type = Gui.CursorType == 1 ? 1 : 0;
+		// Decided every frame, as the game moves the cursor (and so picks the cursor) every frame the GUI is focused: a click
+		// or a timeline can show or hide a button while the view rests.
+		int type;
+		using ( ScopeCursor.Start() )
+			type = Gui.HandAt( LocalCursor.x, LocalCursor.y ) ? 1 : 0;
 		if ( type != cursorType && GameMount?.Guis is { } resources )
 		{
 			cursorType = type;
