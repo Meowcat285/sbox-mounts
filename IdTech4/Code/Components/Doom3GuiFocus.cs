@@ -7,8 +7,9 @@ namespace IdTech4;
 /// <item>UpdateFocus (0x100715a0): a GUI is focused when the view hits it within 80 units (0x101B0A98) and it's
 /// interactive. While it's hit, the cursor is put where the view meets it every frame, and focus stays for 500 ms
 /// after the view leaves it (0x10071f33).</item>
-/// <item>Weapon_GUI (0x1007a2d0): while one is focused, attack doesn't fire the weapon but presses and releases the
-/// GUI's first mouse button. The game has no use key; Sandbox's use clicks too.</item>
+/// <item>Weapon_GUI (0x1007a2d0): in the game, while one is focused, attack doesn't fire the weapon but presses and
+/// releases the GUI's first mouse button. Here Sandbox's use key presses it instead, as Sandbox's own world panels are
+/// used, and attack stays the weapon's (user, 2026-12-09).</item>
 /// </list>
 /// Everything a click or a look does goes through <see cref="Doom3Gui.Send"/>, so it reaches the host and every client.
 /// It also keeps every GUI in the scene by its <see cref="Doom3Gui.Key"/>, for the events that come over the network.
@@ -79,7 +80,7 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>
 		if ( Scene.IsEditor || guis.Count == 0 && focused is null )
 			return;
 		var local = LocalPlayer();
-		bool down = Input.Down( "attack1" ) || Input.Down( "use", false );
+		bool down = Input.Down( "use", false );
 
 		Doom3Gui hit = null;
 		Vector2 point = default;
@@ -133,8 +134,7 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>
 		{
 			if ( down != buttonDown )
 				focused.Send( Doom3GuiEvent.Button, on: down );
-			// The weapon doesn't fire while a GUI is focused.
-			Input.Clear( "attack1" );
+			// Use clicks the GUI, so it doesn't also reach Sandbox's own use.
 			Input.Clear( "use" );
 		}
 		buttonDown = down;

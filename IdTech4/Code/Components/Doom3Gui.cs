@@ -44,7 +44,7 @@ public interface IDoom3GuiCommands
 /// enabled. Like the game, it only runs while it could be seen: nearer than <see cref="DrawDistance"/> and in front.
 /// <para>
 /// Players use it as in Doom 3 (<see cref="Doom3GuiFocus"/>): looking at it from near enough focuses it and puts the
-/// cursor where they look, and attack (or use) clicks. In multiplayer there's one GUI for everyone: whatever happens to it
+/// cursor where they look, and use clicks (Sandbox's way; attack stays the weapon's). In multiplayer there's one GUI for everyone: whatever happens to it
 /// goes to the host, which runs it, carries out the commands its scripts give (scripts run on the host only) and sends it
 /// on to every client, whose copy runs it too, so they stay the same. The host also keeps what happened to it (the last
 /// value of each state name, and the other events in order, up to <see cref="HistoryLimit"/>), which a client that joins
