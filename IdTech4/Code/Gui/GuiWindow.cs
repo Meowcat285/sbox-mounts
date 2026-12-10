@@ -231,10 +231,45 @@ public sealed class GuiWindow : IGuiScope
 	GuiWindow over;
 
 	/// <summary>
+	/// Whether the cursor is the hand while it's on this window: PostParse (Doom3.exe 0x541c40) sets the window's cursor
+	/// byte (0xd2) to the hand for a window with <c>onAction</c>. Nothing else in Doom3.exe writes that byte (the
+	/// constructor clears it, savegames keep it), and no <c>cursor</c> key is read from a file.
+	/// </summary>
+	bool ShowsHand => Decl.Events.ContainsKey( "onaction" );
+
+	/// <summary>
+	/// Whether the cursor is the hand with the cursor at a point, from RouteMouseCoords (0x548060): the topmost child that's
+	/// shown, takes events and has the point gives the GUI its cursor (0x54822c, before it's entered or exited), then the
+	/// same happens in that child, so the deepest such window decides; with none, the arrow (each event starts with it,
+	/// 0x54f5b4). The game gets that deep one level a move, and moves the cursor every frame a GUI is focused; this goes
+	/// straight down and changes nothing, so each player's own cursor can be drawn from it.
+	/// </summary>
+	internal bool HandAt( float x, float y )
+	{
+		bool hand = false;
+		for ( var window = this; window is not null; )
+		{
+			GuiWindow next = null;
+			for ( int i = window.Children.Count - 1; i >= 0; i-- )
+			{
+				var child = window.Children[i];
+				if ( child.IsSimple || !child.TakesEvents || !child.Contains( x, y ) )
+					continue;
+				next = child;
+				hand = child.ShowsHand;
+				break;
+			}
+			window = next;
+		}
+		return hand;
+	}
+
+	/// <summary>
 	/// The cursor moved, from RouteMouseCoords (Doom3.exe 0x548060). The topmost child that's shown, takes events and has
-	/// the cursor gets the cursor's type; if it isn't the child the cursor was over, that one's <c>onMouseExit</c> runs and
+	/// the cursor is the one; if it isn't the child the cursor was over, that one's <c>onMouseExit</c> runs and
 	/// this one's <c>onMouseEnter</c>, and that's all for this move (the windows inside it hear of the cursor on the next
-	/// move); if it is, the move goes on into it. With no such child, the one it was over has <c>onMouseExit</c>.
+	/// move); if it is, the move goes on into it. With no such child, the one it was over has <c>onMouseExit</c>. Which
+	/// cursor that shows is <see cref="HandAt"/>.
 	/// </summary>
 	internal void RouteMouse( float x, float y )
 	{
@@ -243,7 +278,6 @@ public sealed class GuiWindow : IGuiScope
 			var child = Children[i];
 			if ( child.IsSimple || !child.TakesEvents || !child.Contains( x, y ) )
 				continue;
-			Gui.CursorType = (int)(child.Get( "cursor" )?[0] ?? 0);
 			if ( child != over )
 			{
 				over?.MouseExit();
