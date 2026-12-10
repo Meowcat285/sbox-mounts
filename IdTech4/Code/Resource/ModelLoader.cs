@@ -201,6 +201,8 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 	/// <summary>Hulls that are more detailed than this are simplified.</summary>
 	const int MaxHullPoints = 64;
 
+	protected override bool AlwaysKept => true;
+
 	protected override Model Create()
 	{
 		List<Surface3D> surfaces;

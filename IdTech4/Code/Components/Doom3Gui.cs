@@ -64,6 +64,15 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// <summary>How big the cursor is drawn in the GUI's coordinates (DrawCursor 0x53eb30: 64, or 32 for menus).</summary>
 	const float CursorSize = 64;
 
+	/// <summary>How big the cursor images are, in pixels (<c>ui/assets/guicursor_arrow.tga</c>, <c>guicursor_hand.tga</c>).</summary>
+	const float CursorImageSize = 32;
+
+	/// <summary>
+	/// The pixel of a cursor image that points: the arrow's tip is its top left pixel, the hand's fingertip is at column 4
+	/// of the top row (both images in pak000.pk4).
+	/// </summary>
+	static Vector2 CursorTip( int type ) => type == 1 ? new Vector2( 4, 0 ) : Vector2.Zero;
+
 	[Property] public string Mount { get; set; } = "doom3";
 
 	/// <summary>The <c>.gui</c> file.</summary>
@@ -280,11 +289,14 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			var image = type == 1 ? "ui/assets/guicursor_hand" : "ui/assets/guicursor_arrow";
 			cursor.Style.BackgroundImage = resources.Material( image )?.Layers.FirstOrDefault()?.Texture;
 		}
-		// From DrawCursor (0x522480): the image's corner is at the cursor, which is kept on the GUI. Drawn where the local
-		// player aims, not at the shared cursor (the last event anyone sent), so each player sees their own.
+		// Drawn where the local player aims, not at the shared cursor (the last event anyone sent), so each player sees their
+		// own; kept on the GUI as the game keeps its cursor. DrawCursor (0x522480) puts the image's corner at the cursor;
+		// here the image's tip is put there instead, on purpose: the game hides its crosshair while a GUI is focused, but
+		// Sandbox's stays, and the hand's fingertip is CursorTip pixels in from the corner, which put it right of the aim.
+		var tip = CursorTip( type ) * (CursorSize / CursorImageSize);
 		cursor.Style.Display = DisplayMode.Flex;
-		cursor.Style.Left = Length.Pixels( Math.Clamp( LocalCursor.x, 0, Width ) );
-		cursor.Style.Top = Length.Pixels( Math.Clamp( LocalCursor.y, 0, Height ) );
+		cursor.Style.Left = Length.Pixels( Math.Clamp( LocalCursor.x, 0, Width ) - tip.x );
+		cursor.Style.Top = Length.Pixels( Math.Clamp( LocalCursor.y, 0, Height ) - tip.y );
 	}
 
 	/// <summary>
