@@ -581,7 +581,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, float radius )
 	{
 		var start = muzzle + eye.Rotation.Forward * 2;
-		var trace = Scene.Trace.Ray( eye.Position, start ).Radius( MathF.Min( radius, 4 ) ).WithoutTags( "trigger", "playerclip", "ragdoll" );
+		var trace = Scene.Trace.Ray( eye.Position, start ).Radius( MathF.Min( radius, 4 ) ).WithoutTags( Doom3Projectile.PassedTags );
 		if ( Holder?.GameObject is { } holder )
 			trace = trace.IgnoreGameObjectHierarchy( holder );
 		var tr = trace.Run();
@@ -686,7 +686,26 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	protected override void OnShootImpact( in ShotEffect shot ) { }
 
 	PointLight flash;
-	TimeUntil flashOff;
+	Doom3LightRecord flashRecord;
+
+	/// <summary>The flash light's material stage (<c>mtr_flashShader</c>), worked out once per material.</summary>
+	MaterialStage flashStage;
+	string flashStageOf;
+
+	/// <summary>The game time (ms) the light of the last shot came on, and when it goes off.</summary>
+	int flashStartMs, flashEndMs;
+	bool flashOn;
+
+	/// <summary>The light's parms: <c>flashColor</c>, 1, minus the time it came on (s), as dhewm3's light dumps show them.</summary>
+	readonly float[] flashParms = new float[Expression.ParmCount];
+
+	/// <summary>The flash light's images, held while the weapon is.</summary>
+	readonly List<Resource> flashImages = [];
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlashLight = new( "Doom3Weapon.FlashLight" );
+
+	/// <summary>What the lights' placing traces pass through, as one array (a <c>params</c> list was a new one every frame).</summary>
+	static readonly string[] LightPassesTags = ["trigger", "playerclip"];
 
 	/// <summary>The light of a shot, at the muzzle, for <c>flashTime</c>.</summary>
 	void ShowFlash()
@@ -701,19 +720,20 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>
 	/// Where the light of a shot is: as in the game (gamex86.dll), at the view model's <c>flash</c> bone, brought back
-	/// toward the eye by 8 units, and short of whatever's between. Without a view model, at the barrel.
+	/// toward the eye by 8 units, and short of whatever's between. Without a view model, at the barrel. Turned as the bone is (dhewm3's light dump: the pistol's muzzle light's axes are its flash joint's, forward along the
+	/// view); without one, as the weapon is.
 	/// </summary>
-	Vector3 FlashOrigin
+	Transform FlashTransform
 	{
 		get
 		{
 			if ( Holder is not PlayerController player || !ViewModel.IsValid() || ViewModel.GetComponent<SkinnedModelRenderer>() is not { } renderer
 				|| !renderer.TryGetBoneTransform( "flash", out var bone ) )
-				return Barrel;
+				return new Transform( Barrel, WorldRotation );
 			var eye = player.EyeTransform.Position;
-			var tr = Scene.Trace.Ray( eye, bone.Position ).WithoutTags( "trigger", "playerclip" ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
+			var tr = Scene.Trace.Ray( eye, bone.Position ).WithoutTags( LightPassesTags ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
 			var reach = tr.EndPosition - eye;
-			return eye + reach.Normal * MathF.Max( reach.Length - 8, 0 );
+			return new Transform( eye + reach.Normal * MathF.Max( reach.Length - 8, 0 ), bone.Rotation );
 		}
 	}
 
@@ -724,6 +744,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			return;
 		if ( IsProxy && Doom3WeaponTrace.Counting is { } counts )
 			counts.RemoteFlashes++;
+		if ( Doom3ScriptSystem.Get( Scene ) is not { } system )
+			return;
 		if ( !flash.IsValid() )
 		{
 			var go = new GameObject( GameObject, true, "muzzle flash" );
@@ -731,10 +753,64 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			flash = go.AddComponent<PointLight>();
 			flash.Shadows = false;
 		}
-		flash.Radius = weapon.FlashRadius;
-		flash.LightColor = weapon.FlashColor * LightScale;
-		flash.Enabled = true;
-		flashOff = weapon.FlashTime > 0 ? weapon.FlashTime : DefaultFlashTime;
+		// Its material's light stage and images, as an fx light's (Doom3Fx.MakeLight), once per material.
+		if ( flashStageOf != weapon.FlashShader && Game is { } mount )
+		{
+			flashStageOf = weapon.FlashShader;
+			var material = flashStageOf is null ? null : mount.Decls.FindDeclaredMaterial( flashStageOf );
+			flashStage = Doom3Light.LightStage( material );
+			if ( !flashRecord.IsValid() )
+				flashRecord = flash.GameObject.AddComponent<Doom3LightRecord>( false );
+			flashRecord.Enabled = false;
+			var (image, falloff) = MapBuilder.RecordImages( mount, flashStageOf is null ? null : mount.Decls.FindMaterial( flashStageOf ), false, flashImages );
+			flashRecord.Image = image?.Index ?? -1;
+			flashRecord.FalloffImage = falloff?.Index ?? -1;
+			flashRecord.Repeat = Doom3LightRecord.RepeatOf( flashStage, material );
+		}
+		if ( flashRecord.IsValid() )
+		{
+			var planes = LightPlanes.Point( new Vector3( weapon.FlashRadius ) );
+			(flashRecord.S, flashRecord.T, flashRecord.Q, flashRecord.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
+		}
+		flash.Radius = new Vector3( weapon.FlashRadius ).Length;
+		flash.WorldTransform = FlashTransform;
+		if ( flashRecord.IsValid() )
+		{
+			// Enabling makes its texture only the first time; written again here for this shot's place, planes and images.
+			flashRecord.Enabled = true;
+			flashRecord.Rewrite();
+		}
+		// The game's muzzle light (dhewm3's light dumps of the pistol and chaingun): parms flashColor, 1, minus the time it came
+		// on; its material (muzzleflash: a flicker table read from that time, 0.45, 1, 0.65 ... 0.30, 0 over 0.25 s) does the
+		// fading, and it's there for flashTime (0.25 s by default: 15 frames). On the scene's clock, as the view model's parms
+		// are (Doom3Weapon.Parms): the game clock stands still on a machine with nothing of Doom 3's to run (a client watching
+		// another player fire on an s&box map), where the light would never go out.
+		flashStartMs = FlashNowMs;
+		flashEndMs = flashStartMs + (int)((weapon.FlashTime > 0 ? weapon.FlashTime : DefaultFlashTime) * 1000);
+		(flashParms[0], flashParms[1], flashParms[2], flashParms[3], flashParms[4]) = (weapon.FlashColor.r, weapon.FlashColor.g, weapon.FlashColor.b, 1, -flashStartMs * 0.001f);
+		DrawFlash( system );
+	}
+
+	/// <summary>The muzzle light's clock: the scene's time in milliseconds.</summary>
+	static int FlashNowMs => (int)(Time.NowDouble * 1000);
+
+	/// <summary>The muzzle light now: its stage's colour from the parms at the scene's time, as Doom3Fx draws an fx light; off after flashTime.</summary>
+	void DrawFlash( Doom3ScriptSystem system )
+	{
+		using var profile = ScopeFlashLight.Start();
+		int now = FlashNowMs;
+		flashOn = now < flashEndMs;
+		if ( !flashOn )
+		{
+			// The record too, which would otherwise be written again every frame its holder moves.
+			flash.Enabled = false;
+			if ( flashRecord.IsValid() )
+				flashRecord.Enabled = false;
+			return;
+		}
+		var color = Doom3Light.StageColor( flashStage, now * 0.001f, flashParms, system.GlobalParms );
+		flash.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+		flash.Enabled = color.x > 0 || color.y > 0 || color.z > 0;
 	}
 
 	SpotLight flashlight;
@@ -762,11 +838,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// </summary>
 	void UpdateLights()
 	{
-		if ( flash.IsValid() && flash.Enabled )
+		if ( flash.IsValid() && flashOn && Doom3ScriptSystem.Get( Scene ) is { } system )
 		{
-			flash.WorldPosition = FlashOrigin;
-			if ( flashOff )
-				flash.Enabled = false;
+			flash.WorldTransform = FlashTransform;
+			DrawFlash( system );
 		}
 
 		bool shown = flashlightOn && IsActive && IsHeld && Weapon is { FlashIsPointLight: false } && !Application.IsDedicatedServer;
@@ -797,7 +872,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		var origin = eye.Position;
 		if ( Holder is PlayerController player )
 		{
-			var tr = Scene.Trace.Ray( origin, origin + eye.Forward * FlashlightAhead ).WithoutTags( "trigger", "playerclip" )
+			var tr = Scene.Trace.Ray( origin, origin + eye.Forward * FlashlightAhead ).WithoutTags( LightPassesTags )
 				.IgnoreGameObjectHierarchy( player.GameObject ).Run();
 			origin += eye.Forward * MathF.Max( tr.Distance - 4, 0 );
 		}

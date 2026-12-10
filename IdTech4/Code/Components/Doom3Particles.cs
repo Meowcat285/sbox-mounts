@@ -343,6 +343,9 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 
 	SmokeEntry FindSmoke( IdTech4Mount mount, string particle )
 	{
+		// By the name as asked for first: normalising it made two strings on every call (each tic of every trail).
+		if ( smokesByName.TryGetValue( (mount.Ident, particle), out var named ) )
+			return named;
 		var key = (mount.Ident, GameFiles.WithoutExtension( GameFiles.Normalize( particle ) ));
 		if ( !smokes.TryGetValue( key, out var entry ) )
 		{
@@ -357,14 +360,21 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 				entry.Draws.Add( new Doom3ParticleDraw( mount, holder, stage ) );
 			smokes[key] = entry;
 		}
+		smokesByName[(mount.Ident, particle)] = entry;
 		return entry;
 	}
+
+	/// <summary>The same entries as <c>smokes</c>, by the names they were asked for by.</summary>
+	readonly Dictionary<(string, string), SmokeEntry> smokesByName = [];
 
 	/// <summary>How many smoke particles are alive or waiting (tests).</summary>
 	internal int SmokeCount => smokes.Values.Sum( x => x.Smoke.Singles.Count );
 
 	/// <summary>A smoke decl's particles by stage this frame, as many lists as the most stages seen.</summary>
 	readonly List<List<ParticleGen>> perStage = [];
+
+	/// <summary>Sorts a smoke system's particles into <see cref="perStage"/>: made once (a lambda here was a new delegate per system per frame).</summary>
+	Action<int, ParticleGen> addToStage;
 
 	/// <summary>Tests only (frame time with and without, set by reflection): nothing is worked out or drawn while set.</summary>
 	internal static bool Disabled { get; set; }
@@ -438,7 +448,7 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 				perStage.Add( [] );
 			for ( int s = 0; s < stages; s++ )
 				perStage[s].Clear();
-			entry.Smoke.ForEach( now, ( index, g ) => perStage[index].Add( g ) );
+			entry.Smoke.ForEach( now, addToStage ??= ( index, g ) => perStage[index].Add( g ) );
 			for ( int s = 0; s < stages; s++ )
 			{
 				if ( perStage[s].Count == 0 )
@@ -458,6 +468,7 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 			entry.Holder?.Destroy();
 		}
 		smokes.Clear();
+		smokesByName.Clear();
 		base.Dispose();
 	}
 }

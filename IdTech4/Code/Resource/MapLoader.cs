@@ -1158,7 +1158,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var go = Place( entity, isStatic );
 		if ( model?.MeshCount > 0 )
-			go.AddComponent<ModelRenderer>().Model = model;
+		{
+			var renderer = go.AddComponent<ModelRenderer>();
+			renderer.Model = model;
+			// One that moves (a door, a mover, a plat) casts from both faces, as the game's shadows do, since what lights it
+			// can't be known when the map is built (ShadowFaces only looks at the map's lights, for what stays put). From one
+			// face, a light inside it lights both sides: fx/teleporter's lights/squareblast at func_door_161's origin (Alpha
+			// Labs 1; that door is a model, see AddModelEntity) lit the whole room in front of the shut door, which dhewm3
+			// leaves dark there (package P2 close-out).
+			if ( !isStatic && surfaces.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
+				renderer.RenderType = ShadowsOf( true, true );
+		}
 		// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
 		if ( lastModel is not null )
 			AddLastChild( go, lastModel, last, null );
@@ -1474,6 +1484,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( renderer.MaterialGroup );
 		if ( renderer is not null )
 			BakeParms( entity, go, renderer );
+		// A model that moves casts from both faces, as a moving brush entity does (see AddBrushEntity): func_door_161 is
+		// models/mapobjects/doors/jumbodoor/jumbodoortop.lwo, and fx/teleporter's light at its origin lit the room in front.
+		// Not props that roll around, nor characters.
+		if ( renderer is not null && !isStatic && !isPhysics && !found.IsSkinned && renderer.RenderType == ModelRenderer.ShadowRenderType.On )
+			renderer.RenderType = ShadowsOf( true, true );
 
 		// Characters and items don't collide with players in a way that the engine's models could.
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )

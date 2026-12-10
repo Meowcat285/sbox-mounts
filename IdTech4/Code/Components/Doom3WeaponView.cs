@@ -48,7 +48,7 @@ public sealed class Doom3WeaponView : Component
 		if ( serial != playSerial )
 		{
 			// Blend in from the pose as it was last drawn, as the game blends from what was playing.
-			blendFrom = playBlend > 0 && sequence is not null ? lastPose : null;
+			blendFrom = playBlend > 0 && sequence is not null && lastPose is not null ? CopyInto( ref blendFromBuffer, lastPose ) : null;
 			blendStart = Time.Now;
 			blendTime = playBlend;
 			serial = playSerial;
@@ -70,8 +70,27 @@ public sealed class Doom3WeaponView : Component
 		Renderer.Sequence.Time = time;
 	}
 
-	/// <summary>Every bone as it was last drawn, in the model's space, before the barrels' spin.</summary>
+	/// <summary>Every bone as it was last drawn, in the model's space, before the barrels' spin (one of the buffers below).</summary>
 	Transform[] lastPose;
+
+	// Kept from frame to frame, so that posing the bones allocates nothing (it made a few arrays of the bone count every
+	// frame, package P2 close-out): the pose, the blended pose, the spun copy, and the pose a blend comes from.
+	Transform[] poseBuffer, blendBuffer, spinBuffer, blendFromBuffer;
+	bool[] doneBuffer;
+
+	static T[] Sized<T>( ref T[] buffer, int length )
+	{
+		if ( buffer is null || buffer.Length != length )
+			buffer = new T[length];
+		return buffer;
+	}
+
+	static Transform[] CopyInto( ref Transform[] buffer, Transform[] from )
+	{
+		var to = Sized( ref buffer, from.Length );
+		Array.Copy( from, to, from.Length );
+		return to;
+	}
 
 	protected override void OnPreRender()
 	{
@@ -87,7 +106,7 @@ public sealed class Doom3WeaponView : Component
 		// bones were posed, before the camera moved it, and without the model's squash, which is put on what's overridden
 		// as on the rest. Taken from where the model is now, the bones would trail behind as the view turns.
 		var basis = animatedAt == default ? Renderer.WorldTransform.WithScale( 1 ) : animatedAt;
-		var pose = new Transform[model.BoneCount];
+		var pose = Sized( ref poseBuffer, model.BoneCount );
 		foreach ( var bone in model.Bones.AllBones )
 		{
 			if ( !Renderer.TryGetBoneTransformAnimation( bone, out var world ) )
@@ -101,8 +120,9 @@ public sealed class Doom3WeaponView : Component
 		// Blended with where it was, each bone from its parent, so that none stretches.
 		if ( blendFrom is not null && blendFrom.Length == pose.Length )
 		{
-			var blended = new Transform[pose.Length];
-			var done = new bool[pose.Length];
+			var blended = Sized( ref blendBuffer, pose.Length );
+			var done = Sized( ref doneBuffer, pose.Length );
+			Array.Clear( done );
 			foreach ( var bone in model.Bones.AllBones )
 				Blend( bone, pose, blendFrom, blended, done, blend );
 			pose = blended;
@@ -124,7 +144,7 @@ public sealed class Doom3WeaponView : Component
 		// The spinning bone and all under it, turned about it.
 		if ( spun is not null )
 		{
-			pose = pose.ToArray();
+			pose = CopyInto( ref spinBuffer, pose );
 			var pivot = pose[spun.Index];
 			var turn = Rotation.FromAxis( pivot.Rotation * axis, degrees );
 			foreach ( var child in model.Bones.AllBones )

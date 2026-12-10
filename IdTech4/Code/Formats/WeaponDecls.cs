@@ -192,6 +192,9 @@ public sealed record WeaponDescription
 	public float FlashTime { get; init; }
 	public bool FlashIsPointLight { get; init; } = true;
 
+	/// <summary>The light's material (<c>mtr_flashShader</c>: <c>muzzleflash</c>, the BFG's <c>lights/bfg_flare</c>), or null.</summary>
+	public string FlashShader { get; init; }
+
 	/// <summary>Where a projected light points and how far it spreads, from where it is.</summary>
 	public Vector3 FlashTarget { get; init; }
 	public Vector3 FlashUp { get; init; }
@@ -394,6 +397,7 @@ public static class WeaponDecls
 			FlashRadius = Number( Value( "flashRadius" ) ),
 			FlashTime = Number( Value( "flashTime" ) ),
 			FlashIsPointLight = isPointLight,
+			FlashShader = NonEmpty( Value( "mtr_flashShader" ) ),
 			FlashTarget = Vector( Value( "flashTarget" ) ),
 			FlashUp = Vector( Value( "flashUp" ) ),
 			FlashRight = Vector( Value( "flashRight" ) ),
