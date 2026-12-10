@@ -1679,6 +1679,7 @@ Open / differs
 - **Multiplayer, passed:** the host's pistol ricochet seen on the client; fists and chainsaw on binplug B with the game's sounds and the strike smoke on the client; client-fired pistol, shotgun, chaingun, plasma gun and BFG: the same 20 explosions at the same places and axes and the same smoke counts on both machines.
 - **Moveable hit:** dhewm3's laptop gave smoke-and-spark and the metal sound, but its material declares no type, so whether moveables take their material's type is unsettled. Props stay unmarked.
 - **Left (not blocking):** clip inside brush entities; the strike particle count; a real roof-edge re-shoot; other weapons' flashes in pictures; the chaingun's first-particle timing; flesh hits (NPCs).
+- **For later (user, 2026-12-10):** the different kinds of clip (player, monster, moveable, projectile clip and the rest) need a proper look of their own; only playerclip-only is split so far.
 - **For the user:** the projectile collision size (4-unit cap vs the def's size); whether moveables pass player clip in the game (props still collide with it); earlier defaults kept (`snd_ricochet` on ricochet surfaces; `fabric`, `slippy_wheels` as stone).
 
 **Package P1, last round (2026-12-10; committed, P1 still not finished). Ricochet surfaces give the game's ricochet effect and sound (by tagging, the user's choice); the chaingun smoke clock needed no change; a late joiner draws projectiles in flight at the right place.**
