@@ -344,9 +344,18 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	SmokeEntry FindSmoke( IdTech4Mount mount, string particle )
 	{
 		// By the name as asked for first: normalising it made two strings on every call (each tic of every trail).
-		if ( smokesByName.TryGetValue( (mount.Ident, particle), out var named ) )
+		if ( smokesByName.TryGetValue( (mount.Ident, particle), out var named ) && named.Holder.IsValid() )
 			return named;
 		var key = (mount.Ident, GameFiles.WithoutExtension( GameFiles.Normalize( particle ) ));
+		// A scene loaded into this one (DeleteEverything, as a map change does) takes the holders with everything else while
+		// this system stays: an entry whose holder is gone is made again, or that decl's smoke was never drawn again (seen:
+		// muzzle smoke gone on flatgrass after Alpha Labs 1)
+		if ( smokes.TryGetValue( key, out var stale ) && !stale.Holder.IsValid() )
+		{
+			foreach ( var draw in stale.Draws )
+				draw.Dispose();
+			smokes.Remove( key );
+		}
 		if ( !smokes.TryGetValue( key, out var entry ) )
 		{
 			var decl = mount.Decls.FindParticle( particle );

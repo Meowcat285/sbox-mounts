@@ -64,6 +64,23 @@ BoolAttribute( translucent, F_BLEND ? true : false );
 #define CODE_CONSTANT 13
 #define CODE_TIME 14
 #define CODE_LOOKUP 15
+// 15 to 18 are lookups (with their flags); then one of the parms of what's drawn, from the attributes below
+#define CODE_PARM 19
+
+// The twelve shader parms of what's drawn, for materials whose programs read them (an entity's live materials, see
+// MaterialLoader.cs LiveMaterial): the material's attributes, so a change of parms rebuilds nothing. Unset, a new render
+// entity's (parms 0 to 3 white, the rest 0). The time offset is added to the time those programs read (the game's clock
+// against the scene's).
+float4 g_vDoom3Parms0 < Attribute( "Doom3Parms0" ); Default4( 1.0, 1.0, 1.0, 1.0 ); >;
+float4 g_vDoom3Parms1 < Attribute( "Doom3Parms1" ); Default4( 0.0, 0.0, 0.0, 0.0 ); >;
+float4 g_vDoom3Parms2 < Attribute( "Doom3Parms2" ); Default4( 0.0, 0.0, 0.0, 0.0 ); >;
+float g_flDoom3TimeOffset < Attribute( "Doom3TimeOffset" ); Default( 0.0 ); >;
+
+float Doom3Parm( int index )
+{
+	float4 row = index < 4 ? g_vDoom3Parms0 : index < 8 ? g_vDoom3Parms1 : g_vDoom3Parms2;
+	return row[index & 3];
+}
 
 // What a light's record holds (Doom3LightRecord.cs)
 #define RECORD_TAG 5
@@ -130,11 +147,25 @@ float4 g_vHaze < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/70" ); >;
 // Kept by the mount for materials made before this shader; the stages are blended in full here
 float g_flBlendsAlpha < Default( 0.0 ); UiGroup( "Doom 3,10/71" ); >;
 
-// The game's framebuffer was gamma, and its numbers are too. The mount turns colours linear with this (MapLoader.cs).
+// The game's framebuffer was gamma, and its numbers are too: the bytes it wrote are what was shown. The engine encodes what
+// it draws as sRGB on the way out (piecewise: linear below 0.0031308), so colours are turned linear by the exact inverse,
+// and the byte shown is the game's. A plain power of 2.2 instead showed every dark value darker than the game (0.02 as
+// 1/255 instead of 5), the darker the more. Lights' colours are still raised to 2.2 (MapLoader.Linear): that's a light's
+// strength, not a byte shown.
 #define GAMMA 2.2
 
-float3 ToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ), 1.0 / GAMMA ); }
-float3 ToLinear( float3 gammaColor ) { return pow( max( gammaColor, 0.0 ), GAMMA ); }
+float3 ToGamma( float3 linearColor )
+{
+	float3 c = max( linearColor, 0.0 );
+	return lerp( c * 12.92, 1.055 * pow( c, 1.0 / 2.4 ) - 0.055, step( 0.0031308, c ) );
+}
+float3 ToLinear( float3 gammaColor )
+{
+	float3 c = max( gammaColor, 0.0 );
+	return lerp( c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ), step( 0.04045, c ) );
+}
+// A light's colour back to the game's numbers: MapLoader.Linear raised it to GAMMA (the engine's lights the same as before)
+float3 LightToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ), 1.0 / GAMMA ); }
 
 // What a translucent draw's colour is raised to on its way out, GAMMA unless the draw sets it: the mount's particle quads
 // whose material only adds set the same power as the engine's sprites drawing added particle stages
@@ -253,7 +284,8 @@ struct Program
 			int code = (int)instruction.x;
 			float result;
 			if ( code == CODE_CONSTANT ) result = instruction.y;
-			else if ( code == CODE_TIME ) result = g_flTime;
+			else if ( code == CODE_TIME ) result = g_flTime + g_flDoom3TimeOffset;
+			else if ( code == CODE_PARM ) result = Doom3Parm( (int)instruction.y );
 			else if ( code >= CODE_LOOKUP )
 			{
 				int flags = code - CODE_LOOKUP;
@@ -643,7 +675,7 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			float3 projected = LightImage( (int)images.x, uv, uvDdx, uvDdy, (int)matrixS.w );
 			float3 falloff = LightImage( (int)images.y, float2( f, 0.5 ), float2( dot( vPositionDdx, planeFalloff.xyz ), 0 ), float2( dot( vPositionDdy, planeFalloff.xyz ), 0 ), 1 );
 
-			lit = projected * falloff * ToGamma( light.Color );
+			lit = projected * falloff * LightToGamma( light.Color );
 			// Ambient lights bind a cube of one colour where the light's direction would be (Doom3.exe's _ambient)
 			if ( images.z > 0.5 ) toLightTs = float3( 0.5, 0.115, 0.8925 ) * 2.0 - 1.0;
 			else toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
@@ -657,7 +689,7 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			if ( flCone <= 0.0 )
 				continue;
 			float flMask = CalculateDistanceFalloff( flDistSq, light.LinearFalloff, light.QuadraticFalloff, light.FalloffBias, 1.0 ) * flCone * light.SpotLightInnerOuterConeCosines.z;
-			lit = ToGamma( light.Color * flMask );
+			lit = LightToGamma( light.Color * flMask );
 			toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
 		}
 
@@ -682,7 +714,7 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 		float3 toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
 		float3 vHalfWs = vToLightWs + vToEyeWs;
 		float3 halfTs = normalize( float3( dot( vTangentUWs, vHalfWs ), dot( vTangentVWs, vHalfWs ), dot( vNormalWs, vHalfWs ) ) );
-		float3 lit = ToGamma( g_DirectionalLightColor.rgb );
+		float3 lit = LightToGamma( g_DirectionalLightColor.rgb );
 		float3 sum = Interact( layer0, toLightTs, halfTs, lit, 1.0, 1.0 );
 		if ( twoLayers )
 			sum += Interact( layer1, toLightTs, halfTs, lit, 1.0, 1.0 );
@@ -994,7 +1026,9 @@ struct Doom3Output
 	o.vColor = float4( ToLinear( B.rgb ) * tint, 1.0 );
 #elif ( S_BLEND == 1 )
 	float keep = saturate( dot( B.rgb, 1.0 / 3.0 ) );
-	o.vColor = float4( pow( saturate( A.rgb ), g_flDoom3AddExponent ) * tint, 1.0 - keep );
+	// The shader's own (2.2, unless a particle draw sets its power) turns the colour linear as everything else does
+	float3 added = abs( g_flDoom3AddExponent - GAMMA ) < 0.001 ? ToLinear( saturate( A.rgb ) ) : pow( saturate( A.rgb ), g_flDoom3AddExponent );
+	o.vColor = float4( added * tint, 1.0 - keep );
 #else
 	float3 color = ToLinear( saturate( A.rgb ) ) * tint;
 	if ( g_bFogEnabled && !ToolsVis::WantsToolsVis() )

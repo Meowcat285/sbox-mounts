@@ -12,8 +12,8 @@ namespace IdTech4;
 /// <para>
 /// The map bakes each entity's parms from its keys into copies of its materials (see <c>Decls.WithParms</c>), which
 /// copies with the same parms share. Once its parms change, every material of its own renderers that reads parms gets a
-/// <see cref="LiveMaterial"/> of its own, put in place by index; later changes only write its numbers again, unless they
-/// change what else the material is (stages that a parm turns on or off).
+/// <see cref="LiveMaterial"/> of its own, put in place by index; later changes set its parm attributes, or for a material
+/// whose stage conditions read parms write its numbers again (made again if a stage turns on or off).
 /// </para>
 /// <para>
 /// The parms are changed on the host, which sends them to clients through <see cref="Doom3EntitySync"/> by entity number

@@ -572,14 +572,19 @@ public sealed class Doom3Projectile : Component
 			return;
 		if ( Game.FindSound( sound ) is { } shader )
 			Sound.Play( shader, position );
-		if ( description.ExplodeLightRadius > 0 )
+		// idProjectile::Explode (gamex86.dll 0x1008fd03..0x1008fe75): a light only with an explode light material; a point
+		// light of explode_light_radius, shadows on (noShadows isn't set), parms 0 to 2 explode_light_color, parm 3 1, parm 4
+		// minus the time, lit from now until explode_light_fadetime (0.5 by default) later.
+		if ( description.ExplodeLightRadius > 0 && description.ExplodeLightShader is { } lightShader && Game is { } mount )
 		{
 			light ??= AddComponent<PointLight>();
-			light.Radius = description.ExplodeLightRadius;
-			light.LightColor = description.ExplodeLightColor * LightScale;
-			light.Shadows = false;
+			// As the muzzle light's: the game's box of that radius every way, reached at its corners
+			light.Radius = new Vector3( description.ExplodeLightRadius ).Length;
+			light.Shadows = true;
+			explodeStage = Doom3Light.LightStage( mount.Decls.FindDeclaredMaterial( lightShader ) );
 			fadeStart = Time.Now;
-			fadeColor = light.LightColor;
+			fadeTime = description.ExplodeLightFadeTime > 0 ? description.ExplodeLightFadeTime : 0.5f;
+			DrawExplodeLight( description );
 		}
 		else if ( light.IsValid() )
 		{
@@ -587,8 +592,30 @@ public sealed class Doom3Projectile : Component
 		}
 	}
 
-	float fadeStart = -1;
-	Color fadeColor;
+	float fadeStart = -1, fadeTime;
+	MaterialStage explodeStage;
+	readonly float[] explodeParms = new float[Expression.ParmCount];
+
+	/// <summary>Profiler scope for the explosion light's colour, per frame while it's lit.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeExplodeLight = new( "Doom3Projectile.ExplodeLight" );
+
+	/// <summary>
+	/// The explosion light now. idProjectile's think (0x1008a851..0x1008a8cf) sets parms 0 to 2 to explode_light_color
+	/// lerped to black over the fade time (idVec3::Lerp 0x1014a760), and to black after; its material does the rest
+	/// (the rocket's <c>muzzleflash</c>: a flicker table read from <c>(time + parm4) * 4 * parm3</c>, clamped and ending at 0, so
+	/// it's dark after 0.25 s even though the fade lasts 0.5 s). On the scene's clock.
+	/// </summary>
+	void DrawExplodeLight( ProjectileDescription description )
+	{
+		using var _ = ScopeExplodeLight.Start();
+		float age = Time.Now - fadeStart;
+		float left = Math.Clamp( 1 - age / fadeTime, 0, 1 );
+		var c = description.ExplodeLightColor;
+		(explodeParms[0], explodeParms[1], explodeParms[2], explodeParms[3], explodeParms[4]) = (c.r * left, c.g * left, c.b * left, 1, -fadeStart);
+		var color = Doom3Light.StageColor( explodeStage, Time.Now, explodeParms, Doom3ScriptSystem.Get( Scene )?.GlobalParms );
+		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+		light.Enabled = age < fadeTime && (color.x > 0 || color.y > 0 || color.z > 0);
+	}
 
 	protected override void OnUpdate()
 	{
@@ -597,9 +624,7 @@ public sealed class Doom3Projectile : Component
 		UpdateTrail( path );
 		if ( fadeStart < 0 || !light.IsValid() || Description is not { } description )
 			return;
-		float t = description.ExplodeLightFadeTime > 0 ? (Time.Now - fadeStart) / description.ExplodeLightFadeTime : 1;
-		light.LightColor = fadeColor * MathF.Max( 0, 1 - t );
-		light.Enabled = t < 1;
+		DrawExplodeLight( description );
 	}
 
 	[Rpc.Broadcast]

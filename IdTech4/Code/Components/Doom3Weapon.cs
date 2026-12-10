@@ -751,7 +751,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			var go = new GameObject( GameObject, true, "muzzle flash" );
 			go.Flags |= GameObjectFlags.NotNetworked | GameObjectFlags.NotSaved;
 			flash = go.AddComponent<PointLight>();
-			flash.Shadows = false;
+			// The game's muzzle light casts shadows (its muzzleflash material isn't noshadows); one light per firing weapon
+			flash.Shadows = true;
 		}
 		// Its material's light stage and images, as an fx light's (Doom3Fx.MakeLight), once per material.
 		if ( flashStageOf != weapon.FlashShader && Game is { } mount )

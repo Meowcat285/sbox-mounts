@@ -156,8 +156,16 @@ public sealed class Doom3ParticleDraw : IDisposable
 		holder.Enabled = true;
 	}
 
-	/// <summary>What one of the game's colour bytes is in the engine's linear blending, as the mount's shader turns them (<c>ToLinear</c>).</summary>
-	static float Linear( float gamma ) => MathF.Pow( Math.Max( gamma, 0 ), 2.2f );
+	/// <summary>
+	/// What one of the game's colour bytes is in the engine's linear blending, as the mount's shader turns them
+	/// (<c>ToLinear</c>): the inverse of the sRGB encoding the engine puts its picture through, so the byte shown is the
+	/// game's (a power of 2.2 showed faint smoke near black: 0.06 as 7/255 instead of 15).
+	/// </summary>
+	static float Linear( float gamma )
+	{
+		gamma = Math.Max( gamma, 0 );
+		return gamma <= 0.04045f ? gamma / 12.92f : MathF.Pow( (gamma + 0.055f) / 1.055f, 2.4f );
+	}
 
 	readonly List<ParticleBillboard> billboards = [];
 
