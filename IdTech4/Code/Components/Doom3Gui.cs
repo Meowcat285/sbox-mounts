@@ -280,10 +280,11 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			var image = type == 1 ? "ui/assets/guicursor_hand" : "ui/assets/guicursor_arrow";
 			cursor.Style.BackgroundImage = resources.Material( image )?.Layers.FirstOrDefault()?.Texture;
 		}
-		// From DrawCursor (0x522480): the image's corner is at the cursor, which is kept on the GUI.
+		// From DrawCursor (0x522480): the image's corner is at the cursor, which is kept on the GUI. Drawn where the local
+		// player aims, not at the shared cursor (the last event anyone sent), so each player sees their own.
 		cursor.Style.Display = DisplayMode.Flex;
-		cursor.Style.Left = Length.Pixels( Math.Clamp( Gui.CursorX, 0, Width ) );
-		cursor.Style.Top = Length.Pixels( Math.Clamp( Gui.CursorY, 0, Height ) );
+		cursor.Style.Left = Length.Pixels( Math.Clamp( LocalCursor.x, 0, Width ) );
+		cursor.Style.Top = Length.Pixels( Math.Clamp( LocalCursor.y, 0, Height ) );
 	}
 
 	/// <summary>
