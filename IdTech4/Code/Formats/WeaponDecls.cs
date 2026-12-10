@@ -100,6 +100,12 @@ public sealed record ProjectileDescription
 	public float ExplodeLightRadius { get; init; }
 	public float ExplodeLightFadeTime { get; init; }
 
+	/// <summary>
+	/// The explosion light's material (<c>mtr_explode_light_shader</c>), or null: idProjectile::Explode (gamex86.dll
+	/// 0x1008fd03) only makes the light when it's given.
+	/// </summary>
+	public string ExplodeLightShader { get; init; }
+
 	/// <summary>The decal that it leaves where it hits, and how big that is.</summary>
 	public string DecalMaterial { get; init; }
 	public float DecalSize { get; init; }
@@ -329,6 +335,7 @@ public static class WeaponDecls
 			ExplodeLightColor = ToColor( Value( "explode_light_color" ) ),
 			ExplodeLightRadius = Number( Value( "explode_light_radius" ) ),
 			ExplodeLightFadeTime = Number( Value( "explode_light_fadetime" ) ),
+			ExplodeLightShader = Value( "mtr_explode_light_shader" ) is { Length: > 0 } explodeShader ? explodeShader.Trim() : null,
 			DecalMaterial = NonEmpty( Value( "mtr_detonate" ) ),
 			DecalSize = Number( Value( "decal_size" ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),

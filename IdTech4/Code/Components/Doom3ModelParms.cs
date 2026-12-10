@@ -5,7 +5,8 @@ namespace IdTech4;
 /// <summary>
 /// The twelve shader parms of one model that isn't a map entity (a weapon's view or world model, a projectile's), and the
 /// <see cref="LiveMaterial"/>s that draw them: each of its materials that reads parms gets one of its own, put in place by
-/// index and rewritten when the parms change. Their time is the scene's (time offset 0).
+/// index and given the parms again when they change (see <see cref="LiveMaterial"/>). Their time is the scene's (time
+/// offset 0).
 /// </summary>
 sealed class Doom3ModelParms
 {

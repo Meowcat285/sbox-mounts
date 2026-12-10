@@ -318,19 +318,36 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 
 /// <summary>
 /// A material of one entity's whose parms change at run time (scripts, targets, fades), so that it can't share the
-/// materials that the map baked its parms into (see <c>Decls.WithParms</c>). It's made from the material as declared, with
-/// the entity's parms bound in; when they change, only its numbers are written again if nothing else of it changed (the
-/// same stages, images and features), else it's made again. Its time is the game's (the script clock that parm 4's time
-/// offsets are taken from) rather than the scene's, which baked materials read.
+/// materials that the map baked its parms into (see <c>Decls.WithParms</c>). Two ways:
+/// <list type="bullet">
+/// <item>Most (1,243 of the 1,460 declarations that read parms): made once from the material as declared, with its parms
+/// left in; its program reads them from the material's own <c>Doom3Parms0..2</c> attributes, and the time offset from
+/// <c>Doom3TimeOffset</c>, so a change of parms sets four material attributes and makes nothing. It used to bind the parms
+/// into a new declaration and plan and write the whole material again on every change (~3 MiB over the plasma gun's 1.5 s
+/// nozzle fade). Built unbound, these 1,243 come out with the same features, images and stages as bound with the default
+/// parms, parm 7 at 1, parm 3 at 0 and parm 4 at -1, but for <c>textures/decals/sdirt1</c>'s image at parm 4 -1. The
+/// renderer's attributes aren't used: a static model took them once and ignored later changes (p2d's test).</item>
+/// <item>Those whose stage conditions read parms (217: stages and layers a parm turns on or off, which decide the
+/// material's features, images and stages): bound with the entity's parms as before, its numbers written again when they
+/// change, made again when what else it is changes.</item>
+/// </list>
+/// Its time is the game's (the script clock that parm 4's time offsets are taken from) rather than the scene's, which
+/// baked materials read.
 /// </summary>
 sealed class LiveMaterial
 {
+	/// <summary>Profiler scope for handing a live material new parms.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeUpdate = new( "LiveMaterial.Update" );
+
 	static int count;
 
 	/// <summary>How many live materials have been made in this session, for checking that changes don't make new ones.</summary>
 	public static int Made => count;
 
 	public Material Material { get; private set; }
+
+	/// <summary>Whether its parms are its attributes (the first way), rather than bound in.</summary>
+	bool takesParms;
 
 	string signature;
 	int width, height;
@@ -367,32 +384,55 @@ sealed class LiveMaterial
 		Material = null;
 	}
 
-	/// <summary>Made for a material as it's declared, bound with these parms and a time offset (see <see cref="Expression.Bind"/>).</summary>
+	/// <summary>Whether any stage's condition reads a parm (then the material is bound, see the class).</summary>
+	static bool ConditionsReadParms( MaterialDecl declared ) => declared.Stages.Any( x => x.Condition.HasParms );
+
+	/// <summary>Made for a material as it's declared, with these parms and a time offset.</summary>
 	public static LiveMaterial Build( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
 	{
-		var live = new LiveMaterial();
-		live.Make( mount, declared.Bind( declared.Name, parms, timeOffset ) );
+		var live = new LiveMaterial { takesParms = !ConditionsReadParms( declared ) };
+		if ( live.takesParms )
+		{
+			live.Make( mount, declared, false );
+			live.SetParms( parms, timeOffset );
+		}
+		else
+			live.Make( mount, declared.Bind( declared.Name, parms, timeOffset ), true );
 		return live;
 	}
 
-	void Make( IdTech4Mount mount, MaterialDecl bound )
+	void Make( IdTech4Mount mount, MaterialDecl decl, bool dynamic )
 	{
-		var builder = new MaterialBuilder( mount, bound );
-		Material = builder.Build( $"mount://{mount.Ident}/{bound.Name}@live{++count}.vmat", dynamic: true );
+		var builder = new MaterialBuilder( mount, decl );
+		Material = builder.Build( $"mount://{mount.Ident}/{decl.Name}@live{++count}.vmat", dynamic );
 		signature = builder.Signature;
 		values = builder.Values;
 		width = values.Width;
 		height = values.Height;
 	}
 
+	void SetParms( IReadOnlyList<float> parms, float timeOffset )
+	{
+		float P( int i ) => i < parms.Count ? parms[i] : Expression.DefaultParm( i );
+		Material.Set( "Doom3Parms0", new Vector4( P( 0 ), P( 1 ), P( 2 ), P( 3 ) ) );
+		Material.Set( "Doom3Parms1", new Vector4( P( 4 ), P( 5 ), P( 6 ), P( 7 ) ) );
+		Material.Set( "Doom3Parms2", new Vector4( P( 8 ), P( 9 ), P( 10 ), P( 11 ) ) );
+		Material.Set( "Doom3TimeOffset", timeOffset );
+	}
+
 	/// <summary>
 	/// Takes new parms. Gives whether <see cref="Material"/> is now another material, which then has to be put in place of
-	/// the old one (the old one is then released). Only a change of features, images or the number of stages drawn (a
-	/// parm turning a stage on or off), or numbers that outgrow the texture, makes a new one; everything else (the
-	/// program's numbers, colours, vertex colour modes, haze values) is set on the same material.
+	/// the old one (the old one is then released). Only for a bound one: a change of features, images or the number of
+	/// stages drawn, or numbers that outgrow the texture, makes a new one; else its numbers are written again.
 	/// </summary>
 	public bool Update( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
 	{
+		using var _ = ScopeUpdate.Start();
+		if ( takesParms )
+		{
+			SetParms( parms, timeOffset );
+			return false;
+		}
 		var bound = declared.Bind( declared.Name, parms, timeOffset );
 		var plan = new MaterialBuilder( mount, bound ).Plan();
 		if ( plan.Signature == signature && plan.Width <= width && plan.Height <= height && values.IsValid() )
@@ -411,7 +451,7 @@ sealed class LiveMaterial
 			return false;
 		}
 		Release();
-		Make( mount, bound );
+		Make( mount, bound, true );
 		return true;
 	}
 }

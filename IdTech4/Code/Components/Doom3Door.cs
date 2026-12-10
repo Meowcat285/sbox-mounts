@@ -150,6 +150,17 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 				LocalPosition = closed;
 		}
 
+		// idDoor's spawn (gamex86.dll 0x10061a73) posts a Lock event with its own locked key when that isn't 0, and Lock
+		// (0x10062630) gives every door of the team that value: a team is locked as a whole, so activating a member that has
+		// no key of its own still unlocks (Alpha Labs 1's tim_func_door_177, whose mate 178 has locked 2, only plays
+		// snd_unlocked in dhewm3). Lock also closes the team, which a door that's just been placed shut already is; a
+		// start_open locked door isn't closed here.
+		if ( Locked != 0 && Doom3EntitySync.IsAuthority )
+		{
+			foreach ( var door in TeamMembers() )
+				door.Locked = Locked;
+		}
+
 		if ( IsTeamMaster && !NoTouch && !ShootToOpen && Doom3EntitySync.IsAuthority )
 		{
 			var team = TeamMembers().ToArray();

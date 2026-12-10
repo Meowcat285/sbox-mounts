@@ -208,6 +208,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		world.AddComponent<Doom3TranslucentDraws>();
 		// Fog and blend lights (it draws nothing on a map without them)
 		world.AddComponent<Doom3FogLights>();
+		AddTonemapping( world );
 
 		using ( Sandbox.Diagnostics.ProfileScope.Open( "MapBuilder.AddEntities" ) )
 			for ( int number = 0; number < map.Entities.Count; number++ )
@@ -240,6 +241,25 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		SetNetworkModes( world.Scene );
 		// The one object of the map that the host sends to clients that join, which tells them what to build.
 		new GameObject( true, "map source" ).AddComponent<Doom3MapSource>().Path = scenePath;
+	}
+
+	/// <summary>
+	/// The map's own tone mapping, for every camera: the engine's <see cref="Tonemapping"/> in its <c>Linear</c> mode with no
+	/// auto exposure, in a post-process volume that covers everything (which is what makes a game's default tone mapping,
+	/// such as Sandbox's <c>DefaultTonemapping</c>, step aside). The game wrote its framebuffer's bytes as they were shown,
+	/// clamped and with no curve; a filmic curve with auto exposure (Sandbox's default: AgX, exposure 1 to 3) took the dark
+	/// rooms and everything unlit in them down to near black: on Alpha Labs 1 at dhewm3's camera the mount's frames were
+	/// half as bright as the game's (11 against 33 mean) and the shotgun's smoke, 15/255 in the game, came out 0 to 2. With
+	/// this the frames are 20 to 29 against the game's 21 to 33 and the smoke 14.
+	/// </summary>
+	static void AddTonemapping( GameObject world )
+	{
+		var go = new GameObject( world, true, "tone mapping" );
+		var volume = go.AddComponent<PostProcessVolume>();
+		volume.SceneVolume = new Sandbox.Volumes.SceneVolume { Type = Sandbox.Volumes.SceneVolume.VolumeTypes.Infinite };
+		var tonemapping = go.AddComponent<Tonemapping>();
+		tonemapping.Mode = Tonemapping.TonemappingMode.Linear;
+		tonemapping.AutoExposureEnabled = false;
 	}
 
 	/// <summary>Props that roll around, which may become network objects (see <see cref="SetNetworkModes"/>).</summary>

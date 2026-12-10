@@ -12,8 +12,9 @@ sealed class StageProgram
 	const int MinWidth = 64;
 	const int ValueRow = 0, SourceRow = 1, InstructionRow = 2, FirstTableRow = 3;
 
-	// Operations come first.
-	const int ConstantCode = 13, TimeCode = 14, LookupCode = 15;
+	// Operations come first. Lookups take 15 to 18 (with their flags); a parm of what's drawn reads the renderer's
+	// Doom3Parms attributes (see LiveMaterial).
+	const int ConstantCode = 13, TimeCode = 14, LookupCode = 15, ParmCode = 19;
 
 	readonly List<Vector4> instructions = [];
 	readonly Dictionary<Expression, int> registers = [];
@@ -66,6 +67,8 @@ sealed class StageProgram
 			// The mount plays no sound into materials: it's heard as silence.
 			Expression.Sound => new Vector4( ConstantCode, 0, 0, 0 ),
 			Expression.Global x => new Vector4( ConstantCode, Globals is not null && x.Index < Globals.Count ? Globals[x.Index] : 0, 0, 0 ),
+			// Only a live material's program still has parms (every other material is built with its parms bound in)
+			Expression.Parm x => new Vector4( ParmCode, x.Index, 0, 0 ),
 			Expression.Binary x => new Vector4( (int)x.Operation, Compile( x.A ), Compile( x.B ), 0 ),
 			Expression.Lookup x => Lookup( x ),
 			_ => throw new InvalidOperationException()
