@@ -116,6 +116,16 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		if ( initialized )
 			return;
 		initialized = true;
+		InitializeFromKeys();
+	}
+
+	/// <summary>
+	/// <see cref="Initialize"/>'s work, once. A method of its own: its local functions capture the entity and one is passed
+	/// on as a delegate, so the closure is made when the method is entered; in Initialize itself that was on every call,
+	/// before the check (every Draw of every animated light, and every light event a script calls: ~0.75 MiB per 2 s idle).
+	/// </summary>
+	void InitializeFromKeys()
+	{
 		var entity = Entity;
 		string Key( string key ) => entity is null ? null : Doom3EntityEvents.Value( entity, key );
 		int Whole( string key, int fallback ) => Key( key ) is { } text ? (int)Doom3EntityEvents.LeadingNumber( text, true ) : fallback;
@@ -194,27 +204,33 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	/// </summary>
 	Doom3SoundEmitter SoundSource()
 	{
+		// The search is a method of its own: its lambda captures the name, and a captured local declared here (a pattern
+		// variable in an if is the method's) makes the closure on every call, found or not (every frame for a sound-driven light).
 		if ( !soundSourceFound )
 		{
 			soundSourceFound = true;
-			if ( Entity is { EntityName: { Length: > 0 } name } entity && Scene is not null )
-			{
-				foreach ( var other in Scene.GetAllComponents<Doom3Light>() )
-				{
-					if ( other == this || other.Entity is not { } parent )
-						continue;
-					if ( !parent.Targets.Any( x => string.Equals( x, name, StringComparison.OrdinalIgnoreCase ) ) )
-						continue;
-					if ( Doom3EntityEvents.Value( parent, "s_shader" ) is not { Length: > 0 } || Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( parent, "s_waitfortrigger" ), true ) != 0 )
-						continue;
-					if ( lightParent?.Entity is not { } current || parent.Number > current.Number )
-						lightParent = other;
-				}
-			}
+			FindLightParent();
 		}
 		if ( lightParent.IsValid() && lightParent.Entity is { } p )
 			return p.Components.Get<Doom3SoundEmitter>();
 		return Entity?.Components.Get<Doom3SoundEmitter>();
+	}
+
+	void FindLightParent()
+	{
+		if ( Entity is not { EntityName: { Length: > 0 } name } || Scene is null )
+			return;
+		foreach ( var other in Scene.GetAllComponents<Doom3Light>() )
+		{
+			if ( other == this || other.Entity is not { } parent )
+				continue;
+			if ( !parent.Targets.Any( x => string.Equals( x, name, StringComparison.OrdinalIgnoreCase ) ) )
+				continue;
+			if ( Doom3EntityEvents.Value( parent, "s_shader" ) is not { Length: > 0 } || Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( parent, "s_waitfortrigger" ), true ) != 0 )
+				continue;
+			if ( lightParent?.Entity is not { } current || parent.Number > current.Number )
+				lightParent = other;
+		}
 	}
 
 	/// <summary>A global parm changed (sys.setShaderParm): its colour is worked out again.</summary>
@@ -810,10 +826,31 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		};
 		if ( radius <= 0 )
 			return true;
-		if ( !camera.GetFrustum().IsInside( light.WorldPosition, radius, partially: true ) )
+		if ( !FrustumOf( camera ).IsInside( light.WorldPosition, radius, partially: true ) )
 			return false;
 		return Doom3Areas.Get( Scene ) is not { HasMap: true } areas || areas.CanSeeBox( camera, BBox.FromPositionAndSize( light.WorldPosition, radius * 2 ) );
 	}
+
+	/// <summary>
+	/// The camera's frustum, worked out once a frame for every light (the engine makes it again on each call, through its
+	/// projection camera; every light with a moving image asked every frame).
+	/// </summary>
+	static Frustum FrustumOf( CameraComponent camera )
+	{
+		if ( camera != frustumCamera || Time.Now != frustumAt || camera.WorldTransform != frustumPlace )
+		{
+			frustumCamera = camera;
+			frustumAt = Time.Now;
+			frustumPlace = camera.WorldTransform;
+			frustum = camera.GetFrustum();
+		}
+		return frustum;
+	}
+
+	static CameraComponent frustumCamera;
+	static float frustumAt = float.NaN;
+	static Transform frustumPlace;
+	static Frustum frustum;
 
 	// ---- Fog and blend lights
 

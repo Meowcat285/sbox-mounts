@@ -123,9 +123,15 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		}
 	}
 
+	/// <summary>
+	/// Its world model hangs on the holder's hand bone, not under it, so it would outlive it: a machine that sees it destroyed
+	/// without being told it was put away first (a late joiner, when the host dropped the active weapon: the host's chaingun
+	/// stayed in its hand next to the rocket launcher) is left with it unless it goes here.
+	/// </summary>
 	protected override void OnDestroy()
 	{
 		StopScript();
+		DestroyWorldModel();
 		base.OnDestroy();
 	}
 

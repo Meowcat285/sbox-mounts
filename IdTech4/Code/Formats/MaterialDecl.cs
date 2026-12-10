@@ -102,7 +102,23 @@ public sealed class MaterialStage
 	/// The same, with the parms of what it's drawn on bound in, and <paramref name="timeOffset"/> added to the time it
 	/// reads (see <see cref="Expression.Bind"/>).
 	/// </summary>
-	public MaterialStage Bind( IReadOnlyList<float> parms, float timeOffset = 0 )
+	public MaterialStage Bind( IReadOnlyList<float> parms, float timeOffset = 0 ) => Bind( parms, timeOffset, false );
+
+	/// <summary>
+	/// The same with only its condition's parms bound in (no time offset), if its condition reads parms alone
+	/// (<see cref="HasParmCondition"/>): the rest still reads its parms, which a live material then takes as attributes
+	/// (see <see cref="MaterialDecl.BindConditions"/>). A material with a condition that reads parms and the time is bound
+	/// whole instead (<c>LiveMaterial</c>).
+	/// </summary>
+	public MaterialStage BindCondition( IReadOnlyList<float> parms ) => Bind( parms, 0, true );
+
+	/// <summary>
+	/// Whether its condition reads parms and nothing else that changes as it's drawn (the time, global parms, sound): one
+	/// that decides from the parms alone whether it's drawn.
+	/// </summary>
+	public bool HasParmCondition => Condition.HasParms && !Condition.HasTime && !Condition.HasGlobals && !Condition.HasSound;
+
+	MaterialStage Bind( IReadOnlyList<float> parms, float timeOffset, bool conditionOnly )
 	{
 		var stage = new MaterialStage
 		{
@@ -112,6 +128,15 @@ public sealed class MaterialStage
 		};
 		foreach ( var (index, map) in FragmentMaps )
 			stage.FragmentMaps[index] = map;
+		if ( conditionOnly )
+		{
+			stage.Color = Color;
+			stage.AlphaTest = AlphaTest;
+			stage.Condition = HasParmCondition ? Condition.Bind( parms ) : Condition;
+			stage.Matrix = Matrix;
+			stage.VertexParms = VertexParms;
+			return stage;
+		}
 		stage.Color = Color.Select( x => x.Bind( parms, timeOffset ) ).ToArray();
 		stage.AlphaTest = AlphaTest?.Bind( parms, timeOffset );
 		stage.Condition = Condition.Bind( parms, timeOffset );
@@ -255,7 +280,17 @@ public sealed class MaterialDecl
 	public int Spectrum { get; private set; }
 
 	/// <summary>Whether anything of it reads the parms of what it's drawn on.</summary>
-	public bool HasParms => Stages.Any( x => x.HasParms ) || DeformValues.Any( x => x.HasParms );
+	public bool HasParms => hasParms ??= Stages.Any( x => x.HasParms ) || DeformValues.Any( x => x.HasParms );
+
+	/// <summary>
+	/// Whether any stage's colour, condition, alpha test, matrix or vertex parms read the time. Both are worked out once,
+	/// when first asked after the declaration is read (they were queries run again on every parm change, every frame for an
+	/// entity whose parms keep changing).
+	/// </summary>
+	public bool ReadsTime => readsTime ??= Stages.Any( x => x.Color.Any( y => y.HasTime ) || x.Condition.HasTime || x.AlphaTest?.HasTime == true
+		|| x.Matrix.Rows.Any( y => y.HasTime ) || x.VertexParms.Values.Any( y => y.Any( z => z.HasTime ) ) );
+
+	bool? hasParms, readsTime;
 
 	/// <summary>Whether anything of it reads a global parm, which <c>sys.setShaderParm</c> changes while the map runs.</summary>
 	public bool HasGlobals => Stages.Any( x => x.HasGlobals );
@@ -277,6 +312,35 @@ public sealed class MaterialDecl
 		material.Stages = Stages.Select( x => x.Bind( parms, timeOffset ) ).ToList();
 		material.DeformValues = DeformValues.Select( x => x.Bind( parms, timeOffset ) ).ToArray();
 		return material;
+	}
+
+	/// <summary>
+	/// The same, under the same name, with only its stages' conditions bound to these parms: what stages it draws (and so its
+	/// features and images) is then fixed, and everything else still reads its parms, as a live material that takes them as
+	/// attributes needs (<c>LiveMaterial</c>).
+	/// </summary>
+	public MaterialDecl BindConditions( IReadOnlyList<float> parms )
+	{
+		var material = Bind( Name, parms );
+		material.Stages = Stages.Select( x => x.BindCondition( parms ) ).ToList();
+		material.DeformValues = DeformValues;
+		return material;
+	}
+
+	/// <summary>
+	/// Which parms its stages' conditions read when they don't read the time too (those are bound in by
+	/// <see cref="BindConditions"/>), a bit each (parm 0 is bit 0).
+	/// </summary>
+	public ulong ConditionParms
+	{
+		get
+		{
+			ulong mask = 0;
+			foreach ( var stage in Stages )
+				if ( stage.HasParmCondition )
+					mask |= stage.Condition.ParmsRead;
+			return mask;
+		}
 	}
 
 	/// <summary>What images that no material was declared for are drawn with.</summary>

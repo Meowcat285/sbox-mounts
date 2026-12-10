@@ -56,7 +56,18 @@ public sealed class FxEntity
 	public Action Changed { get; set; }
 
 	/// <summary>The time of the earliest kill posted, or null: when a client cleans up without waiting for the host.</summary>
-	public int? NextKill => posted.Where( x => x.Kind == EventKind.Kill ).Select( x => (int?)x.Due ).Min();
+	public int? NextKill
+	{
+		get
+		{
+			// A loop, not a query: it's read whenever an fx's state is written for clients (sparks start and stop all the time)
+			int? next = null;
+			foreach ( var x in posted )
+				if ( x.Kind == EventKind.Kill && (next is null || x.Due < next) )
+					next = x.Due;
+			return next;
+		}
+	}
 
 	public FxEntity( FxDecl decl )
 	{

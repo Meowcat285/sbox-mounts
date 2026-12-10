@@ -59,6 +59,7 @@ public sealed class Doom3Projectile : Component
 	/// <summary>The scene objects whose blended draws were sorted as translucent (see <see cref="SortVisuals"/>).</summary>
 	SceneObject modelSorted, modelTwoSorted;
 	Doom3ModelParms modelParms;
+	float[] spinParms;
 
 	TimeUntil fuse;
 	bool exploded;
@@ -282,9 +283,18 @@ public sealed class Doom3Projectile : Component
 		modelTwo = description.SpawnClass == "idBFGProjectile" ? AddVisual( description.ModelTwo, "model_two" ) : null;
 		if ( model.IsValid() && ShaderSpin != 0 )
 		{
-			modelParms = new Doom3ModelParms();
-			modelParms.Bind( model );
-			modelParms.Set( 5, ShaderSpin );
+			// Its parms never change after this: shared materials with the parms on the renderer, unless one of its materials
+			// can't be shared (then a material of its own, as every bolt had before)
+			var parms = spinParms ??= new float[Expression.ParmCount];
+			for ( int i = 0; i < parms.Length; i++ )
+				parms[i] = Expression.DefaultParm( i );
+			parms[5] = ShaderSpin;
+			if ( !Doom3ModelParms.ShareFixed( model, Game, parms ) )
+			{
+				modelParms = new Doom3ModelParms();
+				modelParms.Bind( model );
+				modelParms.Set( 5, ShaderSpin );
+			}
 		}
 		UpdateVisuals( PathNow() );
 	}
@@ -577,7 +587,15 @@ public sealed class Doom3Projectile : Component
 		// minus the time, lit from now until explode_light_fadetime (0.5 by default) later.
 		if ( description.ExplodeLightRadius > 0 && description.ExplodeLightShader is { } lightShader && Game is { } mount )
 		{
-			light ??= AddComponent<PointLight>();
+			// On an object of its own placed at the detonation, in the world: on a client the projectile's synced place is
+			// still catching up (a host rocket's light was drawn at y 862, 902, 945 and only then 951, the detonation, over
+			// its brightest 0.2 s). Its light in flight, if it has one, goes out.
+			if ( light.IsValid() )
+				light.Enabled = false;
+			var lightObject = new GameObject( GameObject, true, "explosion light" ) { NetworkMode = NetworkMode.Never };
+			lightObject.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked | GameObjectFlags.Absolute;
+			lightObject.WorldPosition = position;
+			light = lightObject.AddComponent<PointLight>();
 			// As the muzzle light's: the game's box of that radius every way, reached at its corners
 			light.Radius = new Vector3( description.ExplodeLightRadius ).Length;
 			light.Shadows = true;

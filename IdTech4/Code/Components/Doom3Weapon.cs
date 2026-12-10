@@ -470,10 +470,19 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( string.IsNullOrWhiteSpace( shaderOrKey ) || Game is not { } game )
 			return null;
-		if ( shaderOrKey.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) )
-			shaderOrKey = Weapon?.Sounds.GetValueOrDefault( shaderOrKey );
-		return game.FindSound( shaderOrKey );
+		// Kept per name: the mount's lookup trims, lowers and builds a path each time (every shot, on every machine)
+		if ( foundSounds.TryGetValue( shaderOrKey, out var found ) && found.Game == game )
+			return found.Sound;
+		var shader = shaderOrKey.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) ? Weapon?.Sounds.GetValueOrDefault( shaderOrKey ) : shaderOrKey;
+		var sound = game.FindSound( shader );
+		foundSounds[shaderOrKey] = (game, sound);
+		return sound;
 	}
+
+	readonly Dictionary<string, (IdTech4Mount Game, SoundEvent Sound)> foundSounds = [];
+
+	/// <summary>Profiler scope for starting a weapon sound on a machine (the broadcast's handler), per sound.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSound = new( "Doom3Weapon.Sound" );
 
 	/// <summary>The sound shader a key of the weapon names, or the shader itself; null if a key names none.</summary>
 	string SoundShader( string shaderOrKey ) =>
@@ -494,6 +503,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	[Rpc.Broadcast]
 	void BroadcastSound( string shader, int channel )
 	{
+		using var _ = ScopeSound.Start();
 		if ( Application.IsDedicatedServer || FindSound( shader ) is not { } sound )
 			return;
 		if ( IsProxy && Doom3WeaponTrace.Counting is { } counts )
@@ -553,23 +563,25 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>
 	/// Where the game has the barrel joint, its muzzle origin for <c>launchFromBarrel</c> projectiles (gamex86.dll
 	/// 0x100a6b58..0x100a6b71: the view weapon's joint in the world, 0x100a0f60): the view model's bone without the squash
-	/// that <see cref="Doom3WeaponView"/> puts on the model to fill the screen as the game's did. Else the eye.
+	/// that <see cref="Doom3WeaponView"/> puts on the model to fill the screen as the game's did, placed at the holder's eye
+	/// plus the model's offset, as the game's view weapon is. Not where the view model is drawn: that follows the camera
+	/// (<see cref="Doom3WeaponView.Place"/>), which isn't the eye when the camera is held elsewhere or in third person (a
+	/// camera held 20.8 units back launched rockets 20.8 units back). Else the eye.
 	/// </summary>
 	Vector3 GameBarrel
 	{
 		get
 		{
+			var eye = EyeTransform;
 			if ( ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } renderer } view
 				&& (renderer.TryGetBoneTransform( "barrel", out var barrel ) || renderer.TryGetBoneTransform( "flash", out barrel )) )
-			{
-				var model = renderer.WorldTransform;
-				// The model sits at the eye plus its offset, both squashed across the view (Doom3WeaponView.Place)
-				var origin = model.Position + model.Rotation * (view.Offset * (Vector3.One - model.Scale));
-				return origin + model.Rotation * model.PointToLocal( barrel.Position );
-			}
-			return Eye.Position;
+				return eye.Position + eye.Rotation * (view.Offset + renderer.WorldTransform.PointToLocal( barrel.Position ));
+			return eye.Position;
 		}
 	}
+
+	/// <summary>The eye of whoever holds it, turned as it looks (the aim ray's, for a holder that isn't a player).</summary>
+	Transform EyeTransform => Holder is PlayerController player ? player.EyeTransform : new Transform( AimRay.Position, Rotation.LookAt( AimRay.Forward ) );
 
 	/// <summary>
 	/// Where projectiles start (idWeapon's launch, gamex86.dll 0x100a7204..0x100a7433): 2 units on along the view from the
@@ -607,7 +619,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		TimeSinceShoot = 0;
 		ShowFlash();
 		ShotParms();
-		var eye = Holder is PlayerController player ? player.EyeTransform : new Transform( AimRay.Position, Rotation.LookAt( AimRay.Forward ) );
+		var eye = EyeTransform;
 		var origin = LaunchOrigin( projectile.LaunchFromBarrel ? GameBarrel : eye.Position, eye, projectile.Radius );
 		var velocity = Holder is PlayerController holder ? holder.Velocity : Vector3.Zero;
 		count = Math.Clamp( count, 1, 64 );

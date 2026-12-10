@@ -83,6 +83,20 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 		public bool Flows;
 		public int[] Areas = [];
 
+		/// <summary>
+		/// What its keys and material say, worked out again only when its shape version changes (a light bound to a mover moves
+		/// every frame and is shaped again each time: Alpha Labs 1's epd_light1..4 and light_5366).
+		/// </summary>
+		public int KeysVersion = int.MinValue;
+		public bool KeysValid;
+		public LightPlanes LocalPlanes;
+		public bool Shadowing, NoShadows, HasPrelight;
+
+		/// <summary>Kept between shapings: its areas as found, and its volume's corners.</summary>
+		public readonly List<int> Found = [];
+		public Vector3[] Corners = new Vector3[6 * MaxFacePoints];
+		public int[] LastAreas;
+
 		public bool Culled;
 		public RealTimeSince SinceSeen;
 	}
@@ -209,13 +223,21 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 				e.MayMove = engine.GameObject.Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is not null;
 			}
 			e.ShapeVersion = int.MinValue;
+			e.KeysVersion = int.MinValue;
 			entries.Add( e );
 		}
 		lit = new bool[entries.Count];
 		Array.Fill( lit, true );
 	}
 
-	/// <summary>Its volume, areas and what the game asks of it, from its keys and where it is now.</summary>
+	/// <summary>The most points one face of a light's volume keeps (a square clipped by up to five planes has at most nine).</summary>
+	const int MaxFacePoints = 32;
+
+	/// <summary>
+	/// Its volume, areas and what the game asks of it, from its keys and where it is now. What comes from its keys and
+	/// material is worked out again only when its shape version changed; a move only places it again, into buffers the entry
+	/// keeps, so a light bound to a mover costs no allocation per frame.
+	/// </summary>
 	void Shape( Doom3Areas areas, Entry e )
 	{
 		e.ShapeVersion = e.State.ShapeVersion;
@@ -224,33 +246,13 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 		e.Placed = go.WorldTransform;
 		e.Areas = null;
 		e.FaceCounts.AsSpan().Clear();
-		var entity = e.State.Components.GetInAncestorsOrSelf<Doom3Entity>();
-		if ( entity is null )
+		if ( e.KeysVersion != e.ShapeVersion || !e.LocalKnown )
+			ReadKeys( areas, e, go );
+		if ( !e.KeysValid )
 			return;
-		var spawn = new MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
-		if ( !e.LocalKnown )
-		{
-			var (origin, rotation) = MapBuilder.LightPlacement( spawn );
-			e.LocalOrigin = go.WorldTransform.PointToLocal( origin );
-			e.LocalTurn = go.WorldRotation.Inverse * rotation;
-			e.LocalKnown = true;
-		}
 		var worldOrigin = go.WorldTransform.PointToWorld( e.LocalOrigin );
 		var worldTurn = go.WorldRotation * e.LocalTurn;
-
-		LightPlanes planes;
-		if ( e.State.IsProjected )
-		{
-			var target = spawn.Vector( "light_target" ) ?? Vector3.Forward;
-			var end = spawn.Vector( "light_end" ) is { } en && !en.IsNearlyZero() ? en : target;
-			planes = LightPlanes.Projected( target, spawn.Vector( "light_right" ) ?? Vector3.Right, spawn.Vector( "light_up" ) ?? Vector3.Up, spawn.Vector( "light_start" ) ?? Vector3.Zero, end );
-		}
-		else
-		{
-			var size = e.State.RadiusOverride ?? spawn.Vector( "light_radius" ) ?? new Vector3( 300 );
-			planes = LightPlanes.Point( new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) ) );
-		}
-		var w = planes.ToWorld( worldTurn, worldOrigin );
+		var w = e.LocalPlanes.ToWorld( worldTurn, worldOrigin );
 		// Inside is 0..1 in s, t (over q) and falloff: six half-spaces a·(x, 1) ≥ 0.
 		Span<Vector4> halves = [w.S, w.Q - w.S, w.T, w.Q - w.T, w.Falloff, new Vector4( 0, 0, 0, 1 ) - w.Falloff];
 		Span<Plane> volume = stackalloc Plane[6];
@@ -267,37 +269,91 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 		if ( !Faces( e, volume, worldOrigin ) )
 			return;
 
-		var mount = entity.Game;
-		var material = mount?.Decls.FindMaterial( string.IsNullOrEmpty( e.State.CurrentShader ) ? e.State.IsProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" : e.State.CurrentShader );
-		bool shadowing = material?.IsShadowingLight ?? true;
 		var point = go.WorldPosition;
 		e.OriginArea = areas.AreaOf( point );
 		if ( e.OriginArea < 0 )
 			e.OriginArea = areas.AreaOf( worldOrigin );
-		e.ConnectTest = shadowing && !spawn.Bool( "noshadows" ) && e.OriginArea >= 0;
-		var name = (entity.EntityName ?? "").ToLowerInvariant();
-		e.Flows = shadowing && !e.Moved && e.OriginArea >= 0 && name.Length > 0 && areas.Proc is { } proc && proc.ShadowModels.Contains( $"_prelight_{name}" );
+		e.ConnectTest = e.Shadowing && !e.NoShadows && e.OriginArea >= 0;
+		e.Flows = e.Shadowing && !e.Moved && e.OriginArea >= 0 && e.HasPrelight;
 
 		// The game gives a flooded light whose points are both outside every area no areas (0x4b89d7), so it's never drawn;
 		// here such a light, like one whose flood gave up, is linked by its volume instead, which keeps it more often.
-		var found = new List<int>();
+		var found = e.Found;
 		if ( !e.Flows || !areas.LightAreas( point, e.OriginArea, volume, found ) )
 		{
-			var corners = new List<Vector3>();
+			int corners = 0;
 			for ( int f = 0; f < 6; f++ )
-				for ( int p = 0; p < e.FaceCounts[f]; p++ )
-					corners.Add( e.Faces[f][p] );
-			areas.AreasOfShape( corners.ToArray(), found );
+			{
+				e.Faces[f].AsSpan( 0, e.FaceCounts[f] ).CopyTo( e.Corners.AsSpan( corners ) );
+				corners += e.FaceCounts[f];
+			}
+			areas.AreasOfShape( e.Corners.AsSpan( 0, corners ), found );
 		}
-		e.Areas = found.ToArray();
+		// The same areas as last time keep their array (a light that moves within its areas, every frame)
+		var kept = e.LastAreas;
+		if ( kept is null || kept.Length != found.Count || !SameAreas( kept, found ) )
+			kept = e.LastAreas = found.ToArray();
+		e.Areas = kept;
 	}
+
+	static bool SameAreas( int[] kept, List<int> found )
+	{
+		for ( int i = 0; i < kept.Length; i++ )
+			if ( kept[i] != found[i] )
+				return false;
+		return true;
+	}
+
+	/// <summary>
+	/// What a light's keys and material give its shape (its place on its object, its planes in its own frame, whether it
+	/// casts shadows, whether the map has a prelight shadow model for it); worked out when it's first shaped and again when
+	/// its shape version changes (setRadius, setShader).
+	/// </summary>
+	static void ReadKeys( Doom3Areas areas, Entry e, GameObject go )
+	{
+		e.KeysVersion = e.ShapeVersion;
+		e.KeysValid = false;
+		var entity = e.State.Components.GetInAncestorsOrSelf<Doom3Entity>();
+		if ( entity is null )
+			return;
+		using var _ = ScopeKeys.Start();
+		var spawn = new MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
+		if ( !e.LocalKnown )
+		{
+			var (origin, rotation) = MapBuilder.LightPlacement( spawn );
+			e.LocalOrigin = go.WorldTransform.PointToLocal( origin );
+			e.LocalTurn = go.WorldRotation.Inverse * rotation;
+			e.LocalKnown = true;
+		}
+		if ( e.State.IsProjected )
+		{
+			var target = spawn.Vector( "light_target" ) ?? Vector3.Forward;
+			var end = spawn.Vector( "light_end" ) is { } en && !en.IsNearlyZero() ? en : target;
+			e.LocalPlanes = LightPlanes.Projected( target, spawn.Vector( "light_right" ) ?? Vector3.Right, spawn.Vector( "light_up" ) ?? Vector3.Up, spawn.Vector( "light_start" ) ?? Vector3.Zero, end );
+		}
+		else
+		{
+			var size = e.State.RadiusOverride ?? spawn.Vector( "light_radius" ) ?? new Vector3( 300 );
+			e.LocalPlanes = LightPlanes.Point( new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) ) );
+		}
+		var mount = entity.Game;
+		var material = mount?.Decls.FindMaterial( string.IsNullOrEmpty( e.State.CurrentShader ) ? e.State.IsProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" : e.State.CurrentShader );
+		e.Shadowing = material?.IsShadowingLight ?? true;
+		e.NoShadows = spawn.Bool( "noshadows" );
+		var name = (entity.EntityName ?? "").ToLowerInvariant();
+		e.HasPrelight = name.Length > 0 && areas.Proc is { } proc && proc.ShadowModels.Contains( $"_prelight_{name}" );
+		e.KeysValid = true;
+	}
+
+	/// <summary>Profiler scope for reading a light's keys for its shape (when it's first seen, and after setRadius or setShader).</summary>
+	static readonly ProfileScope ScopeKeys = new( "Doom3LightCull.Keys" );
 
 	/// <summary>Its volume's faces from its planes (each a big square on its plane clipped by the others), its middle and reach.</summary>
 	static bool Faces( Entry e, ReadOnlySpan<Plane> volume, Vector3 near )
 	{
 		if ( volume.Length < 4 )
 			return false;
-		Span<Vector3> a = stackalloc Vector3[32], b = stackalloc Vector3[32];
+		Span<Vector3> a = stackalloc Vector3[MaxFacePoints], b = stackalloc Vector3[MaxFacePoints];
 		var min = new Vector3( float.MaxValue );
 		var max = new Vector3( float.MinValue );
 		int total = 0;
@@ -323,9 +379,11 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 			}
 			if ( count < 3 )
 				continue;
-			e.Faces[f] = a[..count].ToArray();
+			// Into the entry's own buffer for the face, made once
+			var face = e.Faces[f] ??= new Vector3[MaxFacePoints];
+			a[..count].CopyTo( face );
 			e.FaceCounts[f] = count;
-			foreach ( var p in e.Faces[f] )
+			foreach ( var p in face.AsSpan( 0, count ) )
 			{
 				min = Vector3.Min( min, p );
 				max = Vector3.Max( max, p );

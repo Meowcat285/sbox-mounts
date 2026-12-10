@@ -328,8 +328,15 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 /// parms, parm 7 at 1, parm 3 at 0 and parm 4 at -1, but for <c>textures/decals/sdirt1</c>'s image at parm 4 -1. The
 /// renderer's attributes aren't used: a static model took them once and ignored later changes (p2d's test).</item>
 /// <item>Those whose stage conditions read parms (217: stages and layers a parm turns on or off, which decide the
-/// material's features, images and stages): bound with the entity's parms as before, its numbers written again when they
-/// change, made again when what else it is changes.</item>
+/// material's features, images and stages). Where such a condition reads the time, global parms or sound too (26, weapon
+/// flashes' <c>( time + parm4 ) * 8 &lt; 1.0</c>), the material is bound whole as before, its numbers written again when they
+/// change and made again when what else it is changes: the shader doesn't read parms in a condition (made unbound, the
+/// chaingun's flash didn't draw). The other 191 have only those conditions bound to the parms they read
+/// (<see cref="MaterialDecl.BindConditions"/>), the rest taking its parms as attributes as above, and are made again only
+/// when such a condition turns on or off; they used to be bound whole and planned and written again on every change
+/// (Alpha Labs 1's epd_emlight every frame). Checked against binding whole with six parm sets: the same features, images
+/// and stages for all but <c>textures/base_wall/jimtest1</c> (3 stages kept where whole binding drops 2) and
+/// <c>lights/xianspecial_stages</c> at parm 3 = 0.</item>
 /// </list>
 /// Its time is the game's (the script clock that parm 4's time offsets are taken from) rather than the scene's, which
 /// baked materials read.
@@ -346,12 +353,12 @@ sealed class LiveMaterial
 
 	public Material Material { get; private set; }
 
-	/// <summary>Whether its parms are its attributes (the first way), rather than bound in.</summary>
-	bool takesParms;
+	Texture values;
 
+	/// <summary>Bound whole (see <see cref="HasTimedParmCondition"/>), with what its build planned.</summary>
+	bool bound;
 	string signature;
 	int width, height;
-	Texture values;
 
 	/// <summary>
 	/// Numbers textures of materials that were put out of use, freed a little later, once nothing draws with them any more
@@ -384,24 +391,74 @@ sealed class LiveMaterial
 		Material = null;
 	}
 
-	/// <summary>Whether any stage's condition reads a parm (then the material is bound, see the class).</summary>
-	static bool ConditionsReadParms( MaterialDecl declared ) => declared.Stages.Any( x => x.Condition.HasParms );
+	/// <summary>Whether any stage's condition reads parms alone (then those conditions are bound, see the class).</summary>
+	static bool ConditionsReadParms( MaterialDecl declared ) => declared.ConditionParms != 0;
+
+	/// <summary>
+	/// Whether any stage's condition reads parms together with the time, global parms or sound (a weapon flash's
+	/// <c>( time + parm4 ) * 8 &lt; 1.0</c>): the shader doesn't read parms in a condition (made unbound, the chaingun's flash
+	/// stopped drawing), so the material is bound whole and its numbers written again as they change.
+	/// </summary>
+	static bool HasTimedParmCondition( MaterialDecl declared ) => declared.Stages.Any( x => x.Condition.HasParms && !x.HasParmCondition );
 
 	/// <summary>Made for a material as it's declared, with these parms and a time offset.</summary>
 	public static LiveMaterial Build( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
 	{
-		var live = new LiveMaterial { takesParms = !ConditionsReadParms( declared ) };
-		if ( live.takesParms )
+		var live = new LiveMaterial();
+		if ( HasTimedParmCondition( declared ) )
 		{
-			live.Make( mount, declared, false );
-			live.SetParms( parms, timeOffset );
+			live.bound = true;
+			live.Make( mount, declared.Bind( declared.Name, parms, timeOffset ), true );
+			return live;
+		}
+		if ( ConditionsReadParms( declared ) )
+		{
+			// Its conditions bound to the parms they read, the rest taken as attributes: made again only when one of those
+			// conditions turns on or off (Alpha Labs 1's epd_emlight, textures/sfx/flare_8 with "if ( parm7 == 0 )", had its
+			// colour parms change every frame and was planned and written again each time)
+			live.conditionMask = declared.ConditionParms;
+			live.conditionsOn = ConditionsOn( declared, parms );
+			live.Make( mount, declared.BindConditions( parms ) );
 		}
 		else
-			live.Make( mount, declared.Bind( declared.Name, parms, timeOffset ), true );
+			live.Make( mount, declared );
+		live.SetParms( parms, timeOffset );
 		return live;
 	}
 
-	void Make( IdTech4Mount mount, MaterialDecl decl, bool dynamic )
+	/// <summary>Which parms its stages' conditions read when they don't read the time (none for most).</summary>
+	ulong conditionMask;
+
+	/// <summary>Whether each stage's condition is on with the parms it was made with (for those that read parms but not the time).</summary>
+	bool[] conditionsOn;
+
+	static bool[] ConditionsOn( MaterialDecl declared, IReadOnlyList<float> parms )
+	{
+		var on = new bool[declared.Stages.Count];
+		for ( int i = 0; i < on.Length; i++ )
+			on[i] = declared.Stages[i].Condition.Evaluate( 0, parms ) != 0;
+		return on;
+	}
+
+	/// <summary>
+	/// Whether what it was made with still holds for these parms: each stage condition that reads parms (and not the time,
+	/// which is worked out as it's drawn) is on or off as it was. A fading parm that a condition reads (a weapon's nozzle)
+	/// doesn't make it again until the condition turns over.
+	/// </summary>
+	bool SameConditions( MaterialDecl declared, IReadOnlyList<float> parms )
+	{
+		if ( conditionMask == 0 )
+			return true;
+		for ( int s = 0; s < declared.Stages.Count && s < conditionsOn.Length; s++ )
+		{
+			var stage = declared.Stages[s];
+			if ( stage.HasParmCondition && (stage.Condition.Evaluate( 0, parms ) != 0) != conditionsOn[s] )
+				return false;
+		}
+		return true;
+	}
+
+	void Make( IdTech4Mount mount, MaterialDecl decl, bool dynamic = false )
 	{
 		var builder = new MaterialBuilder( mount, decl );
 		Material = builder.Build( $"mount://{mount.Ident}/{decl.Name}@live{++count}.vmat", dynamic );
@@ -421,20 +478,69 @@ sealed class LiveMaterial
 	}
 
 	/// <summary>
+	/// The same four values as <see cref="SetParms"/>, on a renderer's own attributes, which the shader reads before its
+	/// material's. For parms that are set once and never change (a projectile's): the engine took a static model's
+	/// attributes once and ignored later changes (p2d's test), so they're no use for parms that change.
+	/// </summary>
+	public static void SetAttributes( RenderAttributes attributes, IReadOnlyList<float> parms, float timeOffset )
+	{
+		float P( int i ) => i < parms.Count ? parms[i] : Expression.DefaultParm( i );
+		attributes.Set( "Doom3Parms0", new Vector4( P( 0 ), P( 1 ), P( 2 ), P( 3 ) ) );
+		attributes.Set( "Doom3Parms1", new Vector4( P( 4 ), P( 5 ), P( 6 ), P( 7 ) ) );
+		attributes.Set( "Doom3Parms2", new Vector4( P( 8 ), P( 9 ), P( 10 ), P( 11 ) ) );
+		attributes.Set( "Doom3TimeOffset", timeOffset );
+	}
+
+	/// <summary>
+	/// One material per declaration, shared by every model whose parms are fixed when it's made and given through its
+	/// renderer's attributes (<see cref="SetAttributes"/>), or null for a declaration whose stage conditions read parms (the
+	/// bound way, which needs a material per set of parms). The plasma gun's bolts each made a material of their own for
+	/// their random parm 5 (~2.8 MiB per 2 s of fire); now the first bolt makes it and the rest share it.
+	/// </summary>
+	public static Material Shared( IdTech4Mount mount, MaterialDecl declared )
+	{
+		var byName = sharedByMount.GetOrCreateValue( mount );
+		if ( !byName.TryGetValue( declared.Name, out var live ) )
+		{
+			live = ConditionsReadParms( declared ) || HasTimedParmCondition( declared ) ? null : Build( mount, declared, DefaultParms, 0 );
+			byName[declared.Name] = live;
+		}
+		return live?.Material;
+	}
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IdTech4Mount, Dictionary<string, LiveMaterial>> sharedByMount = new();
+	static readonly float[] DefaultParms = Enumerable.Range( 0, Expression.ParmCount ).Select( Expression.DefaultParm ).ToArray();
+
+	/// <summary>
 	/// Takes new parms. Gives whether <see cref="Material"/> is now another material, which then has to be put in place of
-	/// the old one (the old one is then released). Only for a bound one: a change of features, images or the number of
-	/// stages drawn, or numbers that outgrow the texture, makes a new one; else its numbers are written again.
+	/// the old one (the old one is then released): only when a parm that a stage condition reads changed, as what it draws
+	/// may then change. Otherwise its four attributes are set and nothing is made.
 	/// </summary>
 	public bool Update( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
 	{
 		using var _ = ScopeUpdate.Start();
-		if ( takesParms )
+		if ( bound )
+			return UpdateBound( mount, declared, parms, timeOffset );
+		if ( SameConditions( declared, parms ) )
 		{
 			SetParms( parms, timeOffset );
 			return false;
 		}
-		var bound = declared.Bind( declared.Name, parms, timeOffset );
-		var plan = new MaterialBuilder( mount, bound ).Plan();
+		Release();
+		conditionsOn = ConditionsOn( declared, parms );
+		Make( mount, declared.BindConditions( parms ) );
+		SetParms( parms, timeOffset );
+		return true;
+	}
+
+	/// <summary>
+	/// A bound one: bound again and planned; with the same features, images and stages and numbers that fit, its numbers
+	/// are written again into the texture it has; else it's made again.
+	/// </summary>
+	bool UpdateBound( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
+	{
+		var boundDecl = declared.Bind( declared.Name, parms, timeOffset );
+		var plan = new MaterialBuilder( mount, boundDecl ).Plan();
 		if ( plan.Signature == signature && plan.Width <= width && plan.Height <= height && values.IsValid() )
 		{
 			// Into a texture of the size it has: the rest stays zero, which the shader never reads.
@@ -451,7 +557,7 @@ sealed class LiveMaterial
 			return false;
 		}
 		Release();
-		Make( mount, bound, true );
+		Make( mount, boundDecl, true );
 		return true;
 	}
 }
