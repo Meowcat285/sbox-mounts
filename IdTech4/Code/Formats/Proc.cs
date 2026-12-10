@@ -11,6 +11,14 @@ public sealed class Proc
 	/// <summary>Surfaces by the name of their model, which is in lower case.</summary>
 	public readonly Dictionary<string, List<Surface3D>> Models = [];
 
+	/// <summary>
+	/// The names of its <c>shadowModel</c>s (lower case), which the map's compiler made for lights that don't move, each
+	/// named <c>_prelight_</c> and the light's name. idLight::Spawn looks one up for every named light (gamex86.dll
+	/// 0x1004f80b–0x1004f830, renderLight.prelightModel), and the renderer floods only a light that has one through the portals
+	/// for the areas it lights (Doom3.exe 0x4cb759; see <see cref="Doom3LightCull"/>).
+	/// </summary>
+	public readonly HashSet<string> ShadowModels = [];
+
 	/// <summary>How many areas there are, which are what portals join up.</summary>
 	public int AreaCount { get; private set; }
 
@@ -35,6 +43,11 @@ public sealed class Proc
 					break;
 				case "nodes":
 					ReadNodes( scanner );
+					break;
+				case "shadowmodel":
+					// Shadows cast by lights that don't move, named _prelight_<light>: only the name is kept (see ShadowModels).
+					ShadowModels.Add( scanner.Next().ToLowerInvariant() );
+					scanner.SkipBlock();
 					break;
 				default:
 					// Shadows cast by lights that don't move.

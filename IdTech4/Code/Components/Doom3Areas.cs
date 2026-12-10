@@ -89,7 +89,75 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		public int Version = -1;
 		public bool All;
 		public bool[] Seen;
+
+		/// <summary>How many times it's been worked out (see <see cref="FloodStamp"/>).</summary>
+		public int Floods;
 	}
+
+	/// <summary>
+	/// What's told about each area a camera's flood reaches, with the view's sides there, as the game's renderer adds the
+	/// lights of each area it reaches (Doom3.exe 0x4b8ae0; see <see cref="Doom3LightCull"/>).
+	/// </summary>
+	internal interface IVisitor
+	{
+		/// <summary>
+		/// A flood starts. <paramref name="connected"/>: each area joined to the camera's through portals that aren't shut,
+		/// whatever the view (the game's viewDef connectedAreas, 0x4b75a0); null when everything is taken as seen.
+		/// </summary>
+		void Begin( bool[] connected );
+
+		/// <summary>
+		/// An area is reached with these sides of the view (planes through the eye, facing in; none in the camera's own area,
+		/// where the engine's own frustum test is left to do it). An area may be reached more than once, through other portals.
+		/// </summary>
+		void Visit( int area, Plane[] sides, int count );
+
+		/// <summary>The flood is done; <paramref name="all"/> when everything is to be taken as seen.</summary>
+		void End( bool all );
+	}
+
+	IVisitor visitor;
+	CameraComponent visitorCamera;
+
+	/// <summary>Sets what's told about the floods of one camera (or none); that camera's view is worked out again.</summary>
+	internal void SetVisitor( CameraComponent camera, IVisitor what )
+	{
+		if ( visitor == what && visitorCamera == camera )
+			return;
+		visitor = what;
+		visitorCamera = camera;
+		if ( camera is not null && views.TryGetValue( camera, out var view ) )
+			view.Version = -1;
+	}
+
+	/// <summary>
+	/// The camera's view brought up to date; gives how many times it has been worked out, which goes up whenever its visitor
+	/// was told anew. -1 when there's no map to go by.
+	/// </summary>
+	internal int FloodStamp( CameraComponent camera )
+	{
+		if ( camera is null || MapNow() is not { } current )
+			return -1;
+		return Look( current, camera ).Floods;
+	}
+
+	/// <summary>Every camera's view is worked out again when next asked (what a visitor goes by changed).</summary>
+	internal void Invalidate()
+	{
+		if ( map is not null )
+			map.Version++;
+	}
+
+	/// <summary>The area a point in the scene is in, or -1 (in something solid, outside every area, or no map).</summary>
+	internal int AreaOf( Vector3 point )
+	{
+		if ( MapNow() is not { } current )
+			return -1;
+		return current.Proc.AreaAt( current.Frame.PointToLocal( point ) ) is { } area ? area : -1;
+	}
+
+	/// <summary>How many areas the map has (0 without one).</summary>
+	internal int AreaCount => MapNow()?.Proc.AreaCount ?? 0;
 
 	readonly Dictionary<CameraComponent, View> views = [];
 	float frameTime = float.NaN;
@@ -343,9 +411,48 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		view.Size = size;
 		if ( view.Seen.Length != current.Proc.AreaCount )
 			view.Seen = new bool[current.Proc.AreaCount];
+		view.Floods++;
 		using ( ScopeFlood.Start() )
+		{
+			visiting = visitor is not null && camera == visitorCamera ? visitor : null;
 			Flood( current, camera, view );
+			visiting?.End( view.All );
+			visiting = null;
+		}
 		return view;
+	}
+
+	/// <summary>The visitor told about the flood being worked out now, if any.</summary>
+	IVisitor visiting;
+
+	/// <summary>Areas joined to the camera's through portals that aren't shut (see <see cref="IVisitor.Begin"/>), kept between floods.</summary>
+	bool[] connected = [];
+	readonly Stack<int> connectStack = new();
+
+	void Connect( Map current, int start )
+	{
+		if ( connected.Length != current.Proc.AreaCount )
+			connected = new bool[current.Proc.AreaCount];
+		Array.Clear( connected );
+		connected[start] = true;
+		connectStack.Clear();
+		connectStack.Push( start );
+		while ( connectStack.Count > 0 )
+		{
+			int area = connectStack.Pop();
+			foreach ( var index in current.AreaPortals[area] )
+			{
+				if ( current.Shut[index] )
+					continue;
+				var portal = current.Proc.Portals[index];
+				int other = portal.Positive == area ? portal.Negative : portal.Positive;
+				if ( (uint)other < (uint)connected.Length && !connected[other] )
+				{
+					connected[other] = true;
+					connectStack.Push( other );
+				}
+			}
+		}
 	}
 
 	// The flood's working space: the view's planes at each depth and the portal being clipped, kept between floods.
@@ -363,10 +470,16 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		if ( current.Proc.AreaAt( eyeMap ) is not { } start || start < 0 || start >= view.Seen.Length )
 		{
 			view.All = true;
+			visiting?.Begin( null );
 			return;
 		}
 		if ( onWay.Length != view.Seen.Length )
 			onWay = new bool[view.Seen.Length];
+		if ( visiting is not null )
+		{
+			Connect( current, start );
+			visiting.Begin( connected );
+		}
 		var frustum = camera.GetFrustum();
 		var first = PlanesAt( 0 );
 		first[0] = frustum.LeftPlane;
@@ -374,6 +487,7 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		first[2] = frustum.TopPlane;
 		first[3] = frustum.BottomPlane;
 		planeCounts[0] = 4;
+		sideCounts[0] = 0;
 		steps = 0;
 		Through( current, view, start, 0 );
 		if ( steps > MaxSteps )
@@ -386,14 +500,23 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		{
 			planeStack.Add( new Plane[MaxPlanes] );
 			planeCounts.Add( 0 );
+			sideCounts.Add( 0 );
 		}
 		return planeStack[depth];
 	}
+
+	/// <summary>
+	/// How many of the planes at each depth are the view's sides, for a visitor (the first ones: the portal's own plane after
+	/// them isn't one, as the game's light test leaves the last plane of its stack out, 0x4b7ecb; the camera's own frustum
+	/// isn't given either).
+	/// </summary>
+	readonly List<int> sideCounts = [];
 
 	/// <summary>An area is seen with the view's planes at a depth; on through its portals.</summary>
 	void Through( Map current, View view, int area, int depth )
 	{
 		view.Seen[area] = true;
+		visiting?.Visit( area, planeStack[depth], sideCounts[depth] );
 		if ( ++steps > MaxSteps )
 			return;
 		onWay[area] = true;
@@ -421,6 +544,7 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 			{
 				Array.Copy( planes, next, count );
 				planeCounts[depth + 1] = count;
+				sideCounts[depth + 1] = sideCounts[depth];
 			}
 			else
 			{
@@ -446,6 +570,7 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 						normal = -normal;
 					next[made++] = new Plane( eye, normal );
 				}
+				sideCounts[depth + 1] = made;
 				var beyond = area == portal.Positive ? plane.Normal : -plane.Normal;
 				next[made++] = new Plane( beyond, Vector3.Dot( beyond, plane.Normal ) * plane.Distance );
 				planeCounts[depth + 1] = made;
@@ -455,6 +580,174 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 				break;
 		}
 		onWay[area] = false;
+	}
+
+	/// <summary>The map's compiled file, for what else it holds (null without a map).</summary>
+	internal Proc Proc => MapNow()?.Proc;
+
+	// The light flood's working space (it never runs inside a camera's flood).
+	readonly List<Plane[]> lightPlanes = [];
+	readonly List<int> lightCounts = [];
+	bool[] lightOnWay = [], lightReached = [];
+
+	/// <summary>
+	/// The areas a light lights, flooded from its area through the portals as the game does for a light with a shadow model
+	/// (FlowLightThroughPortals 0x4b89c0 → 0x4b82b0): the flood starts in <paramref name="start"/> with the light's six planes
+	/// (<paramref name="volume"/>, facing in); a portal is skipped when the light's point is more than 0.1 behind it or it's
+	/// already on the way, gone through unclipped within 1 of it, else clipped to the planes so far, which become those through
+	/// the light's point and the clipped portal's edges and the portal's own. Doors don't stop it: the game's flood never reads
+	/// a portal's state (a light's areas are worked out once, when it's made or moved). Gives false if it gave up (too many
+	/// steps), when the caller should take a looser answer.
+	/// </summary>
+	internal bool LightAreas( Vector3 point, int start, ReadOnlySpan<Plane> volume, List<int> areas )
+	{
+		areas.Clear();
+		if ( MapNow() is not { } current || (uint)start >= (uint)current.Proc.AreaCount )
+			return false;
+		if ( lightReached.Length != current.Proc.AreaCount )
+			lightReached = new bool[current.Proc.AreaCount];
+		if ( lightOnWay.Length != current.Proc.Portals.Count )
+			lightOnWay = new bool[current.Proc.Portals.Count];
+		Array.Clear( lightReached );
+		var first = LightPlanesAt( 0 );
+		int count = Math.Min( volume.Length, MaxPlanes );
+		volume[..count].CopyTo( first );
+		lightCounts[0] = count;
+		steps = 0;
+		LightThrough( current, point, start, 0 );
+		Array.Clear( lightOnWay );
+		for ( int i = 0; i < lightReached.Length; i++ )
+			if ( lightReached[i] )
+				areas.Add( i );
+		return steps <= MaxSteps;
+	}
+
+	Plane[] LightPlanesAt( int depth )
+	{
+		while ( lightPlanes.Count <= depth )
+		{
+			lightPlanes.Add( new Plane[MaxPlanes] );
+			lightCounts.Add( 0 );
+		}
+		return lightPlanes[depth];
+	}
+
+	void LightThrough( Map current, Vector3 point, int area, int depth )
+	{
+		lightReached[area] = true;
+		if ( ++steps > MaxSteps )
+			return;
+		foreach ( var index in current.AreaPortals[area] )
+		{
+			if ( lightOnWay[index] || current.Points[index] is not { } points )
+				continue;
+			var portal = current.Proc.Portals[index];
+			int other = portal.Positive == area ? portal.Negative : portal.Positive;
+			if ( (uint)other >= (uint)lightReached.Length )
+				continue;
+			var plane = current.Planes[index];
+			float distance = plane.GetDistance( point );
+			if ( area == portal.Positive )
+				distance = -distance;
+			if ( distance < -Behind )
+				continue;
+			var planes = lightPlanes[depth];
+			int count = lightCounts[depth];
+			var next = LightPlanesAt( depth + 1 );
+			if ( distance < Near )
+			{
+				Array.Copy( planes, next, count );
+				lightCounts[depth + 1] = count;
+			}
+			else
+			{
+				int left = Clip( points, planes, count );
+				if ( left < 3 )
+					continue;
+				var middle = Vector3.Zero;
+				for ( int p = 0; p < left; p++ )
+					middle += winding[p];
+				middle /= left;
+				int made = 0;
+				for ( int p = 0; p < left && made < MaxPlanes - 1; p++ )
+				{
+					var normal = Vector3.Cross( winding[p] - point, winding[(p + 1) % left] - point );
+					if ( normal.LengthSquared < 1e-6f )
+						continue;
+					normal = normal.Normal;
+					if ( Vector3.Dot( normal, middle - point ) < 0 )
+						normal = -normal;
+					next[made++] = new Plane( point, normal );
+				}
+				var beyond = area == portal.Positive ? plane.Normal : -plane.Normal;
+				next[made++] = new Plane( beyond, Vector3.Dot( beyond, plane.Normal ) * plane.Distance );
+				lightCounts[depth + 1] = made;
+			}
+			lightOnWay[index] = true;
+			LightThrough( current, point, other, depth + 1 );
+			lightOnWay[index] = false;
+			if ( steps > MaxSteps )
+				return;
+		}
+	}
+
+	/// <summary>
+	/// The areas a convex shape (its corners, in the scene) reaches into, from the area tree: both sides of a node it
+	/// straddles, as the game links a light without a shadow model into the areas its volume touches (0x4afaa0, from 0x4cb7d2).
+	/// </summary>
+	internal void AreasOfShape( ReadOnlySpan<Vector3> corners, List<int> areas )
+	{
+		areas.Clear();
+		if ( MapNow() is not { } current || current.Proc.Nodes.Count == 0 )
+			return;
+		Span<Vector3> local = stackalloc Vector3[corners.Length];
+		for ( int i = 0; i < corners.Length; i++ )
+			local[i] = current.Frame.PointToLocal( corners[i] );
+		if ( lightReached.Length != current.Proc.AreaCount )
+			lightReached = new bool[current.Proc.AreaCount];
+		Array.Clear( lightReached );
+		var nodes = current.Proc.Nodes;
+		int top = 0;
+		nodeStack[top++] = 0;
+		while ( top > 0 )
+		{
+			var (plane, positive, negative) = nodes[nodeStack[--top]];
+			bool front = false, back = false;
+			foreach ( var c in local )
+			{
+				float d = plane.x * c.x + plane.y * c.y + plane.z * c.z + plane.w;
+				if ( d > 0 )
+					front = true;
+				else
+					back = true;
+			}
+			for ( int side = 0; side < 2; side++ )
+			{
+				if ( side == 0 ? !front : !back )
+					continue;
+				int child = side == 0 ? positive : negative;
+				if ( child < 0 )
+				{
+					int area = -1 - child;
+					if ( (uint)area < (uint)lightReached.Length )
+						lightReached[area] = true;
+				}
+				else if ( child > 0 && child < nodes.Count )
+				{
+					// A tree deeper than the stack: every area, as CanSeeBox takes it as seen.
+					if ( top >= nodeStack.Length )
+					{
+						Array.Fill( lightReached, true );
+						top = 0;
+						break;
+					}
+					nodeStack[top++] = child;
+				}
+			}
+		}
+		for ( int i = 0; i < lightReached.Length; i++ )
+			if ( lightReached[i] )
+				areas.Add( i );
 	}
 
 	/// <summary>Clips a portal's points to the planes (keeping what's in front of each) into <see cref="winding"/>. Gives how many are left.</summary>

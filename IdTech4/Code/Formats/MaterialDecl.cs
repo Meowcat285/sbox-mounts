@@ -167,6 +167,15 @@ public sealed class MaterialDecl
 	public bool CastsShadows => declaresShadows && !IsTranslucent;
 	bool declaresShadows = true;
 
+	/// <summary>Whether it's <c>forceShadows</c> (Doom3.exe 0x48a843 sets +0x68 bit 8).</summary>
+	public bool HasForceShadows { get; private set; }
+
+	/// <summary>
+	/// Whether a light with it casts shadows as the renderer asks it (Doom3.exe 0x4cb76f and 0x4b8b3e): <c>forceShadows</c>, or
+	/// none of <c>fogLight</c>, <c>blendLight</c>, <c>ambientLight</c> and the noShadows bit (<see cref="CastsShadows"/>).
+	/// </summary>
+	public bool IsShadowingLight => HasForceShadows || LightKind == LightKind.Normal && CastsShadows;
+
 	/// <summary>
 	/// Whether the game draws it over what's behind it. The last of <c>translucent</c>, <c>forceOpaque</c> and a stage's
 	/// <c>alphaTest</c> decides, as in the game: the video disk's disc is translucent and then alpha-tested, and the game draws
@@ -262,7 +271,7 @@ public sealed class MaterialDecl
 			DeclaredCoverage = DeclaredCoverage, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
 			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
 			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
-			HasUnsmoothedTangents = HasUnsmoothedTangents, HasRenderBump = HasRenderBump, declaresShadows = declaresShadows, Repeat = Repeat, Deform = Deform,
+			HasUnsmoothedTangents = HasUnsmoothedTangents, HasRenderBump = HasRenderBump, declaresShadows = declaresShadows, HasForceShadows = HasForceShadows, Repeat = Repeat, Deform = Deform,
 			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage, Spectrum = Spectrum,
 		};
 		material.Stages = Stages.Select( x => x.Bind( parms, timeOffset ) ).ToList();
@@ -313,6 +322,7 @@ public sealed class MaterialDecl
 			case "nonsolid": IsNonSolid = true; break;
 			case "collision": IsCollisionOnly = true; break;
 			case "noshadows": declaresShadows = false; break;
+			case "forceshadows": HasForceShadows = true; break;
 			case "unsmoothedtangents": HasUnsmoothedTangents = true; break;
 			case "renderbump":
 				HasRenderBump = lexer.IsSameLine && !lexer.Peek.Is( "{" ) && !lexer.Peek.Is( "}" );
