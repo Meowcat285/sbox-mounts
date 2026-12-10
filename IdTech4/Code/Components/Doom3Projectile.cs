@@ -133,11 +133,13 @@ public sealed class Doom3Projectile : Component
 		var origin = WorldPosition;
 		if ( firstTrail && LaunchVelocity.Length > 0.01f )
 			origin = LaunchOrigin + LaunchVelocity * tic;
-		// A proxy's position trails the host's by the network's interpolation: on a client that fired, the plasma bolt sat
-		// at its launch point for about 0.1 s, so the trail's next particle went 26 units from the eye. One that flies
-		// straight (no gravity or friction, and it detonates on what it hits rather than bouncing) is let go along the synced
-		// launch path instead, from when it arrived.
-		else if ( IsProxy && FliesStraight )
+		// One that flies straight (no gravity or friction, and it detonates on what it hits rather than bouncing) is let go
+		// along its launch path, from when it arrived, on every machine. A proxy's position trails the host's by the
+		// network's interpolation (on a client that fired, the plasma bolt sat at its launch point for about 0.1 s, so the
+		// trail's next particle went 26 units from the eye); the host's moves only in fixed steps, starting the step after it
+		// arrived, so frames let go from where it was up to a step and more before (plasma particles 1-3 8-12 units nearer
+		// the eye than dhewm3's, which are where the bolt is on the tic they're let go).
+		else if ( FliesStraight )
 			origin = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + tic);
 		firstTrail = false;
 		// A new random diversity each frame (random 0..1, 0x1008a69a)
@@ -197,9 +199,14 @@ public sealed class Doom3Projectile : Component
 	/// <summary>
 	/// How it's turned where it detonates (0x1008faa8): <c>detonation_axis</c> made into axes if given (the game's
 	/// idVec3::ToMat3, taken here as a rotation looking along it: an assumption for the other two axes), else as it flew.
+	/// "As it flew" is the game's projectile axis, whose z is along the flight and x the flight's down (dhewm3 particle
+	/// trace on the test map: plasmaimpact's axis for a shot 20° down is x (-0.342, 0, -0.94), y (0, 1, 0), z (0.94, 0,
+	/// -0.342); straight down z (0.018, 0, -1)), not this object's own rotation, which looks along the flight: pitched 90°
+	/// under it, as the projectile's model is. So a stage with <c>orientation z</c> (plasmaimpact's ring) faces back along
+	/// the shot, and cones (<c>direction cone</c>, along z) open along it.
 	/// </summary>
 	static Rotation DetonationAxis( ProjectileDescription description, Rotation flying ) =>
-		description.DetonationAxis is { } axis && axis.Length > 0 ? Rotation.LookAt( axis.Normal ) : flying;
+		description.DetonationAxis is { } axis && axis.Length > 0 ? Rotation.LookAt( axis.Normal ) : flying * Rotation.FromPitch( 90 );
 
 	protected override void OnStart()
 	{
@@ -293,6 +300,9 @@ public sealed class Doom3Projectile : Component
 		// yaw together, and model_two's axis is (b, b, 0) with b = -(time & 2047) * 0.17578125 (0x1008c817..0x1008c899), twice
 		// as fast; model_two is kept where the projectile is (0x1008c79c..0x1008c7de). Time is the game's in milliseconds,
 		// here this machine's scene clock. dhewm3's entity trace: -10.5469, -12.041, -13.5352 ... a tic apart.
+		// A trace for one that flies straight: only when there's a model to place (most bullets have none)
+		if ( !model.IsValid() && !modelTwo.IsValid() )
+			return;
 		var position = VisualPosition();
 		if ( model.IsValid() )
 		{
@@ -315,13 +325,14 @@ public sealed class Doom3Projectile : Component
 
 	/// <summary>
 	/// Where its models are drawn. A proxy's position trails the host's by the network's interpolation (round 3 measured
-	/// about 0.1 s at the launch point, which is 200 units for a chaingun bullet): one that flies straight is drawn along its
-	/// synced launch path from when it arrived here, as its trail is let go (see <see cref="UpdateTrail"/>), stopped short of
-	/// what's in the way until the host's detonation arrives.
+	/// about 0.1 s at the launch point, which is 200 units for a chaingun bullet), and the host's moves in fixed steps: one
+	/// that flies straight is drawn along its launch path from when it arrived here, as its trail is let go (see
+	/// <see cref="UpdateTrail"/>), so it stays at the head of its trail, stopped short of what's in the way until its
+	/// detonation.
 	/// </summary>
 	Vector3 VisualPosition()
 	{
-		if ( !IsProxy || !FliesStraight )
+		if ( !FliesStraight )
 			return WorldPosition;
 		var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
 		var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( "trigger", "playerclip", "ragdoll" ).IgnoreGameObjectHierarchy( GameObject );
