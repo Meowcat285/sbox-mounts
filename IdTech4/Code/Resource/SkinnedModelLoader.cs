@@ -40,7 +40,10 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 			builder.AddBone( joint.Name, joint.Pose.Position, joint.Pose.Rotation, joint.Parent < 0 ? null : mesh.Joints[joint.Parent].Name );
 
 		var meshes = new MeshBuilder( Host, builder );
-		meshes.Add( mesh.Surfaces, names => skins.Find( path, names ) );
+		// A weapon's world model draws what faces the viewer (its muzzle flash) on a joint of its own (IdTech4Mount.SpriteJoints,
+		// Doom3Weapon.AddWorldSprites); elsewhere a skinned sprite stays a card that moves with the mesh.
+		var surfaces = Host.IsWeaponWorldMesh( path ) ? mesh.Surfaces.Where( x => !IdTech4Mount.FacesViewer( Host.Decls.FindMaterial( x.Material ) ) ).ToList() : mesh.Surfaces;
+		meshes.Add( surfaces, names => skins.Find( path, names ) );
 		AddAnimations( builder, mesh );
 		AddFigure( builder, mesh );
 		var model = builder.Create();

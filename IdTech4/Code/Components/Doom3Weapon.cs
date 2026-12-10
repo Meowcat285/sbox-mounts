@@ -290,6 +290,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		worldParms.Reset();
 		worldParms.Bind( renderer );
 		WorldModel = go;
+		AddWorldSprites( renderer, path );
 	}
 
 	/// <summary>
@@ -660,8 +661,12 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( weapon.ImpactDamageEffect )
 		{
 			var type = Doom3Surfaces.TypeOf( tr );
-			sound = Doom3Surfaces.Bleeds( tr.GameObject ) ? damage.Sounds.GetValueOrDefault( "snd_hit" )
+			bool bleeds = Doom3Surfaces.Bleeds( tr.GameObject );
+			sound = bleeds ? damage.Sounds.GetValueOrDefault( "snd_hit" )
 				: (type is null ? null : damage.Sounds.GetValueOrDefault( $"snd_{type}" )) ?? damage.Sounds.GetValueOrDefault( "snd_metal" );
+			// What doesn't bleed smokes where it was struck (see BroadcastStrike), 0.25 back along the trace as dhewm3 has it
+			if ( !bleeds && weapon.SmokeStrike is not null )
+				BroadcastStrike( tr.HitPosition - tr.Direction * 0.25f );
 		}
 		PlaySound( sound, Weapons.SoundChannel.Body2 );
 		return true;
@@ -827,6 +832,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		UpdateLights();
 		UpdateModelParms();
 		UpdateSmoke();
+		UpdateStrike();
 	}
 
 	protected override bool OnDrop()

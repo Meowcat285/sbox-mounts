@@ -285,6 +285,17 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axis.Forward, axis.Left, axis.Up, nowMs == int.MinValue ? SmokeNow : nowMs );
 	}
 
+	/// <summary>
+	/// The same with axes that needn't be a rotation: the chainsaw's strike smoke goes along the negated identity (see
+	/// <see cref="Doom3Weapon"/>'s strike smoke), which turns no way a rotation can.
+	/// </summary>
+	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, ref int previousMs, float diversity, Vector3 origin, Vector3 axisX, Vector3 axisY, Vector3 axisZ )
+	{
+		if ( mount is null || string.IsNullOrEmpty( particle ) || Application.IsDedicatedServer || FindSmoke( mount, particle ) is not { } entry )
+			return false;
+		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axisX, axisY, axisZ, SmokeNow );
+	}
+
 	/// <summary>The <c>previousMs</c> of a smoke system started at <paramref name="startMs"/>: as if called a tic before.</summary>
 	internal static int StartSmoke( int startMs ) => startMs - ParticleSmoke.TicMs;
 

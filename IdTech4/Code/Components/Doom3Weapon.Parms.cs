@@ -106,6 +106,7 @@ public sealed partial class Doom3Weapon
 				worldSorted = sceneObject;
 			}
 			worldParms.Apply( Game );
+			UpdateWorldSprites();
 		}
 	}
 
@@ -180,6 +181,7 @@ public sealed partial class Doom3Weapon
 	{
 		worldParms.Release();
 		worldSorted = null;
+		RemoveWorldSprites();
 		base.DestroyWorldModel();
 	}
 }
