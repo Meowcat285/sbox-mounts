@@ -1667,6 +1667,33 @@ Open / differs
   - Every `+set` of an archived cvar ends up in the user's `dhewm.cfg`. Restore it after each run, not after a batch.
   - Bioscanner texture looks like wall: hide the models before blaming a wall.
 
+**Package V2: map lights the camera can't see are left out of its view (2026-12-09; committed). Lights holding a shadow map on `mc1_perf` ~100 → 16 (peak 225 → 35); frame time unchanged, GPU +0.47 ms (the engine refreshes the fewer maps more often).**
+
+- **Reviewed by the main session:** the diff read in part (`Doom3LightCull.cs` new, the camera tag handling; `Doom3Areas`, `Doom3Light`, `MaterialDecl`, `Proc` additions); the emptied temporary `PerfAB.cs` removed; built offline (0 errors). Everything else is the agent's; scratch `v2\`.
+- **The game's rule (Doom3.exe;** defaults `r_useLightPortalFlow` 1, `r_useLightCulling` 3, `r_useLightScissors` 1):
+  1. Light refs (0x4cb721): its area is that of its light point (origin + `light_center`), else its origin's. A shadow-casting light (material `forceShadows`, bit 8 at 0x48a843, or none of fog/blend/ambient and not noShadows, bit 4 at 0x48a7a4) with a `prelightModel` (lightDef +0x94; idLight::Spawn sets it to the `.proc`'s `_prelight_<name>`, gamex86 0x1004f80b–0x1004f830) is flooded from that area through the portals (0x4b89c0 → 0x4b82b0) with its 6 frustum planes, skipping portals the point is >0.1 behind or already on the chain, crossing within 1 unit unclipped, else clipping (0x6787b0); the flood never reads portal blocking bits, so shut doors don't stop light refs; a flooded light with area −1 gets none (0x4b89d7). Any other light is linked by its volume through the area tree (0x4afaa0).
+  2. Per view (0x4b8ae0), for each area the view's flood reaches, with that visit's portal stack: a shadow-casting light (and not `parms.noShadows`, +0x3c) is skipped if its area isn't in `viewDef->connectedAreas` (0x4b75a0: a flood from the view's area through every portal not `PS_BLOCK_VIEW`, ignoring the frustum; this is how doors stop a light); then CullLightByPortals (0x4b7d80) clips the light's eye-facing frustum faces (planes +0x184, windings +0x1e0) by the stack's planes but the last; nothing left → skipped, else added (0x4c7e60).
+- **Design:** a culled light gets the tag `doom3_light_culled`, which `Scene.Camera.RenderExcludeTags` holds (so it stays `Enabled` and keeps its shadow-cache entry; disabling would delete the scene light). Reflection probes render with their own exclude tags, so they see every map light at load and on any re-capture (the user's constraint; no wait needed). `Doom3Light.Draw` still owns `Light.Enabled` (script on/off, colour, parms, fades); the cull only touches the tag; per machine, nothing sent. Runs at FinishUpdate after cameras are composed, inside V1's flood (a visitor hook), re-done only on a re-flood, a light shape change (`Doom3Light.ShapeVersion`) or a bound light moving. Refs: 259 of 463 Mars City 1 lights flooded (`Doom3Areas.LightAreas`, `.proc` shadow-model names kept in `Proc.ShadowModels`), the rest by volume (`AreasOfShape`). All 6 light-volume faces tested; none in the camera's own area. Margins: view sides 16 units looser (screen shake), a light comes on the frame it can be seen and goes out after 0.5 s unseen. Fog/blend lights not culled (`Doom3FogLights` writes one record for every camera before the cull; no shadow maps). Ambient lights culled like normal ones. Left alone: fx, projectile, weapon, flashlight and s&box lights. Scopes `Doom3LightCull.Cull/Shape/Gather`.
+- **Before/after** (`mc1_perf`, 3 rounds, fresh play sessions, alternated; shadow counts from each light's `ShadowStatus` every 10th frame; memory estimated as resolution² × 6 × 2 bytes):
+
+  | | old | new |
+  |---|---|---|
+  | lights with a shadow map | 99.8 | 16.1 |
+  | peak | 225 | 35 |
+  | est. shadow depth memory | 219.7 MiB | 119.7 MiB |
+  | lights waiting for a first shadow draw | 2.22 | 0.17 |
+  | map lights culled | 0 | 407 of 443 |
+  | frame p50 | 5.68 (4.92–6.55) | 5.70 (4.46–7.17) |
+  | frame p95 | 11.4 | 10.9 |
+  | GPU | 1.90 | 2.37 |
+  | draw calls | 986 | 2,453 |
+  | render-thread record | 1.83 | 1.83 |
+  | `Doom3LightCull.Cull` | – | 0.123 ms |
+
+  The engine has no fallback that shrinks maps by light count: it sizes them by screen size (capped by `r.shadows.maxresolution` 2048); settings `r.shadows.max` 256, `r.shadows.updates` 8, a 512 MiB resident cap. What changed is the refresh: the engine redraws maps in turn within a fixed per-frame budget of faces and texels (`ShadowCache.cs` 168–176), so with 16 maps instead of 100 each visible one is redrawn far more often: the extra draws and GPU time (`Borealis Shadow Record` 2.32 → 3.50, `GPU.Shadow` 0.47 → 0.69 in one pair).
+- **Checks:** dhewm3's drawn lights (`lights=1`) at pairs 0001/0003/0005/0012/0021/0022 (26/7/19/8/15/15) against the mount's kept lights (30/15/24/16/23/18; the engine's frustum alone keeps up to 433): every light the game drew is kept but `light_5539` at 0022, outside the mount camera's frustum at that pose. Re-shoots off/on/on/off within noise apart from animated GUIs and the moving bioscanner. Not done: a walk-through by eye for pops, a door opening in play, other maps, moved volume-linked lights (swing lamps), `setRadius`/`setShader` re-linking, real render-target memory, multiplayer (nothing networked).
+- **For the user:** accept ~0.5 ms more GPU for fresher shadows or lower `r.shadows.updates`; the game never draws a flooded light with no area (4 kept on Mars City 1); the margins (16 units, 0.5 s) are guesses; fog/blend lights left uncut; `Doom3Light.MayBeSeen` could use the cull's answer.
+
 **Package G1: the GUI cursor's hand (2026-12-09; committed). The hand over clickable windows, per player; matched dhewm3 at 8 points on 3 panels.**
 
 - **Reviewed by the main session:** the diff read (`GuiWindow.HandAt`/`ShowsHand`, `GuiInstance.HandAt`, `Doom3Gui.LocalCursor` and the cursor choice, `Doom3GuiFocus`); built offline (0 errors). Everything else is the agent's; scratch `g1\`.

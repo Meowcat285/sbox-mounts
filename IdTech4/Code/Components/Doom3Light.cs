@@ -939,9 +939,19 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		};
 	}
 
+	/// <summary>
+	/// Goes up whenever its radius or material changes (setRadius, setShader, breaking, or the host's state with either), so
+	/// that <see cref="Doom3LightCull"/> works its shape out again.
+	/// </summary>
+	internal int ShapeVersion { get; private set; }
+
+	/// <summary>A radius set by a script, if any (see <see cref="SetRadius"/>).</summary>
+	internal Vector3? RadiusOverride => radiusOverride;
+
 	/// <summary>A new radius or material, here: the engine light's size and the record the mount's shader lights by.</summary>
 	void ApplyRecord()
 	{
+		ShapeVersion++;
 		if ( Entity is not { } entity || entity.Game is not { } mount || Components.Get<Light>( FindMode.EverythingInSelf ) is not { } light )
 			return;
 		var spawn = new MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
