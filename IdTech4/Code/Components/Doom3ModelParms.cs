@@ -77,6 +77,37 @@ sealed class Doom3ModelParms
 		}
 	}
 
+	/// <summary>
+	/// For a model whose parms are set once when it's made and never change (a projectile's): each of its materials that reads
+	/// parms is the one material shared for its declaration (<see cref="LiveMaterial.Shared"/>), and the parms are the
+	/// renderer's attributes. Gives false, and changes nothing, if any of them can't be shared (its stage conditions read
+	/// parms); then the model needs a <see cref="Doom3ModelParms"/> of its own.
+	/// </summary>
+	public static bool ShareFixed( ModelRenderer renderer, IdTech4Mount mount, IReadOnlyList<float> values )
+	{
+		if ( mount is null || renderer?.Model is not { } model )
+			return false;
+		var all = model.Materials;
+		Span<int> indices = stackalloc int[Math.Min( all.Length, 64 )];
+		Material[] shared = null;
+		int count = 0;
+		for ( int i = 0; i < all.Length && i < indices.Length; i++ )
+		{
+			if ( Doom3ShaderParms.DeclOf( mount, renderer.Materials.GetOverride( i ) ?? all[i] ) is not { HasParms: true } declared )
+				continue;
+			if ( LiveMaterial.Shared( mount, declared ) is not { } material )
+				return false;
+			shared ??= new Material[all.Length];
+			shared[i] = material;
+			indices[count++] = i;
+		}
+		foreach ( var i in indices[..count] )
+			renderer.Materials.SetOverride( i, shared[i] );
+		if ( count > 0 )
+			LiveMaterial.SetAttributes( renderer.Attributes, values, 0 );
+		return true;
+	}
+
 	/// <summary>Puts back the materials it replaced and lets its live materials go.</summary>
 	public void Release()
 	{

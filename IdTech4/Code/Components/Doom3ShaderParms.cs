@@ -102,17 +102,24 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	/// </summary>
 	public float[] ParmsAt( int time )
 	{
+		var result = new float[Stored.Length];
+		ParmsInto( time, result );
+		return result;
+	}
+
+	/// <summary><see cref="ParmsAt"/> into an array of the parms' length.</summary>
+	void ParmsInto( int time, float[] result )
+	{
 		Settle( time );
-		var result = Stored.ToArray();
+		Stored.CopyTo( result.AsSpan() );
 		Vector4 color;
 		if ( fading && time >= fadeStart )
 			color = Mix( fadeFrom, fadeTo, fadeStart, fadeEnd, time );
 		else if ( Light.IsValid() && Light.ModelColorAt( time ) is { } fromLight )
 			color = fromLight;
 		else
-			return result;
+			return;
 		(result[0], result[1], result[2], result[3]) = (color.x, color.y, color.z, color.w);
-		return result;
 	}
 
 	/// <summary>
@@ -368,13 +375,19 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	/// </summary>
 	float TimeOffset => System( Scene ) is { } system ? (float)(system.GameTimeAt( Time.NowDouble ) * 0.001 - Time.Now) : 0;
 
+	/// <summary>The parms worked out for a frame, kept between frames (it's looked at every frame while it keeps changing).</summary>
+	float[] drawValues;
+
 	void Draw( int time )
 	{
-		var values = ParmsAt( time );
+		var values = drawValues ??= new float[Stored.Length];
+		ParmsInto( time, values );
 		float offset = TimeOffset;
 		// The offset drifts by a little each frame; only a change of parms, or a frame's worth of drift, is drawn again.
 		if ( applied is not null && values.AsSpan().SequenceEqual( applied ) && MathF.Abs( offset - appliedOffset ) < 0.02f )
 			return;
+		// A copy of its own when drawn: what it's drawn with may keep it
+		values = values.ToArray();
 		applied = values;
 		appliedOffset = offset;
 		if ( Entity?.Game is not { } mount )
@@ -401,8 +414,7 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 		{
 			if ( DeclOf( mount, materials[i] ) is not { HasParms: true } declared )
 				continue;
-			readsTime |= declared.Stages.Any( x => x.Color.Any( y => y.HasTime ) || x.Condition.HasTime || x.AlphaTest?.HasTime == true
-				|| x.Matrix.Rows.Any( y => y.HasTime ) || x.VertexParms.Values.Any( y => y.Any( z => z.HasTime ) ) );
+			readsTime |= declared.ReadsTime;
 			var current = entry.Materials[i];
 			if ( current is null )
 			{

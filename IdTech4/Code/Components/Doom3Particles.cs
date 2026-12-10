@@ -159,6 +159,9 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 
 	readonly List<ParticleGen> scratch = [];
 
+	/// <summary><c>scratch.Add</c> as a delegate, made once (a method group passed on makes a new one every time: per stage, per frame).</summary>
+	Action<ParticleGen> addScratch;
+
 	/// <summary>The scene time at which its object is destroyed (a detonation's effect), or below 0 for never.</summary>
 	public double DestroyAt { get; set; } = -1;
 
@@ -203,7 +206,7 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		{
 			var draw = draws[i];
 			scratch.Clear();
-			ParticleSim.ForEachInModel( draw.Stage, now, timeOffset, diversity, stopTime, scratch.Add );
+			ParticleSim.ForEachInModel( draw.Stage, now, timeOffset, diversity, stopTime, addScratch ??= scratch.Add );
 			if ( scratch.Count == 0 )
 				draw.Clear();
 			else

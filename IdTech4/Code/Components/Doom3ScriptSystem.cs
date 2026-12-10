@@ -98,6 +98,10 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	readonly List<IDoom3Physics> physics = [];
 	readonly List<Doom3Rotating> rotaters = [];
 
+	/// <summary>Copies of <see cref="physics"/> and <see cref="rotaters"/> for running a frame over, kept between frames.</summary>
+	readonly List<IDoom3Physics> physicsNow = [];
+	readonly List<Doom3Rotating> rotatersNow = [];
+
 	/// <summary>What changes its look over game time (fades, lights whose material reads the time), brought up to date each update.</summary>
 	readonly List<IDoom3Animated> animated = [];
 	double time, accumulated;
@@ -380,12 +384,20 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 					ServicePosted( now );
 			using ( ScopePhysics.Start() )
 			{
-				foreach ( var mover in physics.ToArray() )
+				// Copied first (a mover may come or go as one runs), into lists kept for it: a new array every game frame
+				// before (Doom3Scripts.MoverPhysics was ~0.3 MiB per 2 s idle on Alpha Labs 1).
+				physicsNow.Clear();
+				physicsNow.AddRange( physics );
+				foreach ( var mover in physicsNow )
 					if ( mover is Component { IsValid: true } && (runs || mover.RunsEverywhere) )
 						mover.RunPhysics( now );
-				foreach ( var rotater in rotaters.ToArray() )
+				physicsNow.Clear();
+				rotatersNow.Clear();
+				rotatersNow.AddRange( rotaters );
+				foreach ( var rotater in rotatersNow )
 					if ( rotater.IsValid() )
 						rotater.RunFrame( frame );
+				rotatersNow.Clear();
 			}
 			if ( runs )
 				using ( ScopeThreads.Start() )
@@ -910,6 +922,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>Fx entities, which run their fx in every game frame on every machine (see <see cref="Doom3Fx"/>).</summary>
 	readonly List<Doom3Fx> fxs = [];
+	readonly List<Doom3Fx> fxsNow = [];
 
 	internal void AddFx( Doom3Fx fx )
 	{
@@ -932,13 +945,17 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( fxs.Count == 0 )
 			return;
 		long started = System.Diagnostics.Stopwatch.GetTimestamp();
-		var all = fxs.ToArray();
+		// Copied into a list kept for it (an fx may come or go as they run)
+		var all = fxsNow;
+		all.Clear();
+		all.AddRange( fxs );
 		foreach ( var fx in all )
 			if ( fx.IsValid() )
 				fx.Think( now );
 		foreach ( var fx in all )
 			if ( fx.IsValid() )
 				fx.Service( now );
+		all.Clear();
 		FxTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
 		FxFrames++;
 	}

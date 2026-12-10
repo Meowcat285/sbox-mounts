@@ -30,8 +30,10 @@ public sealed class Doom3Ammo : Component
 			return;
 		var box = Components.Get<BoxCollider>();
 		var bounds = box is null ? BBox.FromPositionAndSize( WorldPosition ) : BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform );
-		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		foreach ( var player in PlayersNow( Scene ) )
 		{
+			if ( !player.IsValid() )
+				continue;
 			// As close as the inventory reaches for weapons (its touch pickup).
 			var inventory = player.GameObject.Components.GetInDescendantsOrSelf<BaseInventoryComponent>();
 			if ( !inventory.IsValid() || bounds.ClosestPoint( inventory.WorldPosition ).Distance( inventory.WorldPosition ) > inventory.PickupRadius )
@@ -46,6 +48,26 @@ public sealed class Doom3Ammo : Component
 			return;
 		}
 	}
+
+	/// <summary>
+	/// The scene's players, looked up once per fixed update for every ammo item (each item asking the scene every fixed update
+	/// made a query object per item per tick: ~0.2 MiB per 2 s idle on Alpha Labs 1).
+	/// </summary>
+	static List<PlayerController> PlayersNow( Scene scene )
+	{
+		if ( playersScene != scene || playersAt != Time.Now )
+		{
+			playersScene = scene;
+			playersAt = Time.Now;
+			players.Clear();
+			players.AddRange( scene.GetAllComponents<PlayerController>() );
+		}
+		return players;
+	}
+
+	static readonly List<PlayerController> players = [];
+	static Scene playersScene;
+	static float playersAt = float.NaN;
 
 	/// <summary>The sound of a pickup, for everyone. By value, as a bound item is a different object on each machine.</summary>
 	[Rpc.Broadcast( NetFlags.HostOnly )]

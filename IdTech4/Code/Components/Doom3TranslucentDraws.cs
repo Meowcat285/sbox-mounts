@@ -15,6 +15,12 @@ namespace IdTech4;
 public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 {
 	readonly HashSet<SceneObject> done = [];
+
+	/// <summary>
+	/// Scene objects already found to have no blended mount material, with the model that was looked at: they're passed over
+	/// until their model changes (looking again read each material's shader path, a new string each time, every half second).
+	/// </summary>
+	readonly Dictionary<SceneObject, Model> plain = [];
 	TimeSince sinceLook;
 
 	protected override void OnStart() => Look();
@@ -32,14 +38,41 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 	{
 		using var profile = ScopeLook.Start();
 		sinceLook = 0;
-		done.RemoveWhere( x => !x.IsValid() );
+		done.RemoveWhere( IsGone );
+		if ( plain.Count > 0 )
+		{
+			gone.Clear();
+			foreach ( var sceneObject in plain.Keys )
+				if ( !sceneObject.IsValid() )
+					gone.Add( sceneObject );
+			foreach ( var sceneObject in gone )
+				plain.Remove( sceneObject );
+		}
 		foreach ( var renderer in Scene.GetAllComponents<ModelRenderer>() )
 		{
 			if ( renderer.SceneObject is not { } sceneObject || !sceneObject.IsValid() || done.Contains( sceneObject ) )
 				continue;
+			if ( plain.TryGetValue( sceneObject, out var looked ) && looked == renderer.Model )
+				continue;
 			if ( Reclassify( renderer ) )
+			{
 				done.Add( sceneObject );
+				plain.Remove( sceneObject );
+			}
+			else if ( renderer.MaterialOverride is null && renderer.Model is { } model && !HasTranslucent( model ) )
+				plain[sceneObject] = model;
 		}
+	}
+
+	static readonly Predicate<SceneObject> IsGone = x => !x.IsValid();
+	readonly List<SceneObject> gone = [];
+
+	static bool HasTranslucent( Model model )
+	{
+		foreach ( var material in model.Materials )
+			if ( IsTranslucent( material ) )
+				return true;
+		return false;
 	}
 
 	/// <summary>
@@ -71,6 +104,19 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 		return true;
 	}
 
-	static bool IsTranslucent( Material material ) =>
-		material is not null && material.Shader?.ResourcePath?.Contains( "idtech4/surface" ) == true && material.GetFeature( "F_BLEND" ) != 0;
+	/// <summary>Whether a material is the mount's surface shader blending; kept per material (its shader path is a new string each time it's read).</summary>
+	static bool IsTranslucent( Material material )
+	{
+		if ( material is null )
+			return false;
+		if ( translucent.TryGetValue( material, out var known ) )
+			return known == Yes;
+		bool blends = material.Shader?.ResourcePath?.Contains( "idtech4/surface" ) == true && material.GetFeature( "F_BLEND" ) != 0;
+		translucent.AddOrUpdate( material, blends ? Yes : No );
+		return blends;
+	}
+
+	/// <summary>Material to whether it blends (<see cref="Yes"/> or <see cref="No"/>), without keeping the material alive.</summary>
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Material, object> translucent = new();
+	static readonly object Yes = new(), No = new();
 }

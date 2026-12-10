@@ -133,6 +133,15 @@ public abstract record Expression
 		_ => throw new InvalidOperationException()
 	};
 
+	/// <summary>Which parms it reads, a bit each (parm 0 is bit 0).</summary>
+	public ulong ParmsRead => this switch
+	{
+		Parm x => x.Index is >= 0 and < 64 ? 1UL << x.Index : 0,
+		Binary x => x.A.ParmsRead | x.B.ParmsRead,
+		Lookup x => x.Index.ParmsRead,
+		_ => 0
+	};
+
 	/// <summary>Whether it reads <c>sound</c>.</summary>
 	public bool HasSound => this switch
 	{
