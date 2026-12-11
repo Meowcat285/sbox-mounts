@@ -189,13 +189,36 @@ public sealed class HoldRetarget
 	public Transform[] Frame( Func<string, Transform?> source, string attach, Hands hands )
 	{
 		var world = new Transform[bones.Length];
-		for ( int i = 0; i < bones.Length; i++ )
+		Place( null );
+
+		// The spine's lean: each segment follows its partner's direction, but the marine's waist-to-chest and chest-to-neck
+		// segments are split differently from spine_0 and spine_1 + spine_2 (8.7 / 14.1 in against 4.4 / 13), so where the
+		// chest bends over the waist the body leaned further than the marine (chaingun_fire: 16° against 11°). spine_1 is
+		// turned by the rest of the way, so the line from spine_0 to the neck lies along the marine's Waist to loneckcontrol.
+		int s0 = IndexOf( "spine_0" ), s1 = IndexOf( "spine_1" ), neck = IndexOf( "neck_0" );
+		if ( s0 >= 0 && s1 >= 0 && neck >= 0 && source( "Waist" ) is { } waist && source( "loneckcontrol" ) is { } sourceNeck )
 		{
-			int parent = bones[i].Parent;
-			var placed = parent < 0 ? restLocal[i] : world[parent].ToWorld( restLocal[i] );
-			if ( partner[i] is { } joint && source( joint ) is { } s )
-				placed = placed.WithRotation( s.Rotation * correction[i] );
-			world[i] = placed;
+			var want = (sourceNeck.Position - waist.Position).Normal;
+			var have = world[neck].Position - world[s0].Position;
+			var target = world[s0].Position + want * have.Length;
+			var from = world[neck].Position - world[s1].Position;
+			var to = target - world[s1].Position;
+			if ( from.Length > 0.01f && to.Length > 0.01f )
+				Place( (s1, Rotation.FromToRotation( from.Normal, to.Normal ) * world[s1].Rotation) );
+		}
+
+		void Place( (int Bone, Rotation Rotation)? turned )
+		{
+			for ( int i = 0; i < bones.Length; i++ )
+			{
+				int parent = bones[i].Parent;
+				var placed = parent < 0 ? restLocal[i] : world[parent].ToWorld( restLocal[i] );
+				if ( turned is { } t && t.Bone == i )
+					placed = placed.WithRotation( t.Rotation );
+				else if ( partner[i] is { } joint && source( joint ) is { } s )
+					placed = placed.WithRotation( s.Rotation * correction[i] );
+				world[i] = placed;
+			}
 		}
 
 		int hand = IndexOf( hands.WeaponHand ), off = IndexOf( hands.OffHand );
