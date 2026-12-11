@@ -1,5 +1,6 @@
 using IdTech4.Formats;
 using Sandbox.Diagnostics;
+using Sandbox.Physics;
 
 namespace IdTech4;
 
@@ -17,7 +18,7 @@ namespace IdTech4;
 /// debris, decals, angular velocity and the BFG's beams aren't.
 /// </remarks>
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
-public sealed class Doom3Projectile : Component
+public sealed class Doom3Projectile : Component, Component.ICollisionListener
 {
 	/// <summary>What the game multiplies every light by (<c>r_lightScale</c>).</summary>
 	const float LightScale = 2;
@@ -232,6 +233,8 @@ public sealed class Doom3Projectile : Component
 
 	protected override void OnStart()
 	{
+		if ( !IsProxy && Description is { } flown && Tumbles( flown ) )
+			MakeBody( flown );
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
 		trailStartMs = Doom3ParticleSystem.SmokeNow;
@@ -252,6 +255,7 @@ public sealed class Doom3Projectile : Component
 
 	protected override void OnDestroy()
 	{
+		RemoveBodyFilters();
 		if ( fly.IsValid() )
 			fly.Stop();
 		modelParms?.Release();
@@ -379,13 +383,130 @@ public sealed class Doom3Projectile : Component
 	/// The axes of its clip model for a projectile turned as <paramref name="rotation"/> (forward along its flight): the
 	/// game's projectile axis has its z along the flight and its x pitched 90 degrees down from it (dhewm3: a shot along +x
 	/// has angles (90, 0, 0), one 30 degrees down (60, 180, 180), i.e. (120, 0, 0)), which is why the rocket's long side
-	/// (<c>mins</c>/<c>maxs</c> z ±6) is its z. Here the axes stay as launched; in dhewm3 the grenade tumbles
-	/// (<c>angular_velocity</c> 10 -10 10) and the BFG's axes turn ~1.5° a tic although its def's is 0 (cause not looked into).
+	/// (<c>mins</c>/<c>maxs</c> z ±6) is its z. The BFG's are its spin's: idBFGProjectile::Think's SetAngles (see
+	/// <see cref="UpdateVisuals"/>) turns its physics axis, and with it the clip cone, ~1.465° a tic (dhewm3: (50.62, 50.62, 0)
+	/// then (49.15, 49.15, 0)). A tumbling projectile (<see cref="Tumbles"/>) turns with its rigid body instead.
 	/// </summary>
-	static Rotation ClipAxes( Rotation rotation )
+	static Rotation ClipAxes( ProjectileDescription description, Rotation rotation )
 	{
+		if ( description.SpawnClass == "idBFGProjectile" )
+			return SpinRotation( 4095, -0.087890625f );
 		var angles = rotation.Angles();
 		return Rotation.From( new Angles( angles.pitch + 90, angles.yaw, 0 ) );
+	}
+
+	/// <summary>
+	/// Whether it's flown as a rigid body here: one that bounces off the world instead of detonating (the grenade). The game
+	/// flies every projectile as a rigid body (idPhysics_RigidBody at +0x3a8); only these bounce, so only for these does the
+	/// tumble it gets from its contacts change where it goes (dhewm3's grenade lies every way after its first bounce, 4.0-4.5
+	/// over the floor where its 0..11 cylinder, kept along the throw, rode 6.7).
+	/// </summary>
+	static bool Tumbles( ProjectileDescription description ) =>
+		description.HasClip && description.Bounce > 0 && !description.DetonateOnWorld;
+
+	/// <summary>Its rigid body (<see cref="Tumbles"/>), on the host only; others see it through its synced transform.</summary>
+	Rigidbody body;
+	readonly List<PhysicsJoint> bodyFilters = [];
+
+	/// <summary>
+	/// The rigid body of one that tumbles, as idProjectile::Launch sets its physics up (gamex86.dll 0x10089b60..0x1008a30d):
+	/// its clip model (the hull of <see cref="ProjectileDescription.ClipCorners"/>, in <see cref="ClipAxes"/>, which is its own
+	/// rotation pitched 90°), mass, <c>linear_friction</c> and <c>angular_friction</c> as damping, <c>contact_friction</c>,
+	/// <c>bounce</c>, <c>gravity</c> along the world's, its speed, and its spin: the def's <c>angular_velocity</c> angles made a
+	/// rotation (0x1014ac80), its axis times its angle in radians (0x1014b3a0), in the launch axes (0x1008a25b..0x1008a2d3),
+	/// about 0.3 rad/s for the grenade's (10, -10, 10); the tumble comes from its contacts, so the hull must count towards its
+	/// mass (with <see cref="ColliderFlags.IgnoreMass"/> the body had no inertia and never turned). It passes whoever threw it
+	/// (the game's pass entity) and the maps' player clip (filter joints, removed with it); traces don't see it.
+	/// </summary>
+	/// <remarks>
+	/// Contact friction 0 and elasticity 1 instead of the def's 0.1 and 0.9: s&box blends a contact's values with the
+	/// surface's (Alpha Labs 1's floor is metal, friction 0.7, elasticity 0.1), where the game uses the body's own. With the
+	/// def's values the grenade stopped dead at y 868 by 1.6 s; with these it goes as dhewm3's does, off the door, back to the
+	/// wall behind (~1.8 s, dhewm3 1.5 s) and out again (y 684-699 at the fuse, dhewm3 730). An assumption fitted to that one
+	/// throw, not a rule from the game.
+	/// </remarks>
+	void MakeBody( ProjectileDescription description )
+	{
+		var collider = AddComponent<HullCollider>();
+		collider.Type = HullCollider.PrimitiveType.Points;
+		var toBody = Rotation.FromPitch( 90 );
+		collider.Points = description.ClipCorners().Select( x => toBody * x ).ToList();
+		collider.Friction = 0;
+		collider.Elasticity = 1;
+		collider.ColliderFlags = ColliderFlags.IgnoreTraces;
+		body = AddComponent<Rigidbody>();
+		body.RigidbodyFlags = RigidbodyFlags.DisableCollisionSounds;
+		body.EnableImpactDamage = false;
+		body.MassOverride = description.Mass > 0 ? description.Mass : 1;
+		body.LinearDamping = description.LinearFriction;
+		body.AngularDamping = description.AngularFriction;
+		float world = Scene.PhysicsWorld.Gravity.Length;
+		body.GravityScale = world > 0 ? description.Gravity / world : 0;
+		body.Velocity = Velocity;
+		var spin = Rotation.From( new Angles( description.AngularVelocity.x, description.AngularVelocity.y, description.AngularVelocity.z ) );
+		float half = MathF.Acos( Math.Clamp( spin.w, -1, 1 ) );
+		var axis = MathF.Sin( half ) > 1e-5f ? new Vector3( spin.x, spin.y, spin.z ) / MathF.Sin( half ) : Vector3.Zero;
+		body.AngularVelocity = ClipAxes( description, WorldRotation ) * (axis * half * 2);
+		if ( body.PhysicsBody is not { } physics )
+			return;
+		foreach ( var other in PassedBodies() )
+		{
+			if ( other.IsValid() && other != physics && other.World == physics.World )
+				bodyFilters.Add( PhysicsJoint.CreateFilter( physics, other ) );
+		}
+	}
+
+	IEnumerable<PhysicsBody> PassedBodies()
+	{
+		if ( Attacker.IsValid() )
+		{
+			foreach ( var rb in Attacker.Components.GetAll<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) )
+				if ( rb.PhysicsBody is { } p ) yield return p;
+			if ( Attacker.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is { Body.PhysicsBody: { } player } )
+				yield return player;
+		}
+		foreach ( var clip in Scene.FindAllWithTag( MapBuilder.PlayerClipTag ) )
+		{
+			foreach ( var collider in clip.Components.GetAll<Collider>() )
+				if ( collider.KeyframeBody is { } clipBody ) yield return clipBody;
+		}
+	}
+
+	void RemoveBodyFilters()
+	{
+		foreach ( var joint in bodyFilters )
+		{
+			if ( joint.IsValid() )
+				joint.Remove();
+		}
+		bodyFilters.Clear();
+	}
+
+	/// <summary>
+	/// A tumbling one's contact (host): an actor it detonates on (<c>detonate_on_actor</c>) sets it off, at its origin plus
+	/// twice the contact's normal as Explode places it; off anything else it bounces (the body does), with <c>snd_bounce</c>
+	/// above 20 units a second as before.
+	/// </summary>
+	void ICollisionListener.OnCollisionStart( Collision collision )
+	{
+		if ( !body.IsValid() || exploded || IsProxy || Description is not { } description )
+			return;
+		var other = collision.Other.GameObject;
+		bool isActor = other?.GetComponentInParent<IDamageable>() is not null;
+		if ( isActor && description.DetonateOnActor )
+		{
+			var normal = (WorldPosition - collision.Contact.Point).Normal;
+			var tr = Scene.Trace.Ray( WorldPosition, collision.Contact.Point - normal * 4 ).IgnoreGameObjectHierarchy( GameObject ).Run();
+			Explode( WorldPosition + normal * 2, normal, tr.Hit ? tr : null, other );
+			return;
+		}
+		if ( body.Velocity.Length > 20 && description.Sounds.GetValueOrDefault( "snd_bounce" ) is { } bounce )
+		{
+			if ( GameObject.Network.Active )
+				BroadcastSound( bounce, WorldPosition );
+			else
+				BroadcastImpactSound( Mount, bounce, WorldPosition );
+		}
 	}
 
 	/// <summary>
@@ -399,7 +520,7 @@ public sealed class Doom3Projectile : Component
 	{
 		if ( Doom3ProjectileShapes.Get( scene )?.Find( description ) is not { } body )
 			return scene.Trace.Ray( start, end );
-		return scene.Trace.Body( body, new Transform( start, ClipAxes( rotation ) ), end );
+		return scene.Trace.Body( body, new Transform( start, ClipAxes( description, rotation ) ), end );
 	}
 
 	/// <summary>
@@ -489,6 +610,13 @@ public sealed class Doom3Projectile : Component
 			return;
 		}
 
+		// A tumbling one is flown by its rigid body (MakeBody)
+		if ( body.IsValid() )
+		{
+			Velocity = body.Velocity;
+			return;
+		}
+
 		float delta = Time.Delta;
 		var velocity = Velocity;
 		velocity += Vector3.Down * description.Gravity * delta;
@@ -553,6 +681,10 @@ public sealed class Doom3Projectile : Component
 			return;
 		FinishTrail();
 		exploded = true;
+		// A tumbling one stops where it went off; its filter joints go before its body does
+		RemoveBodyFilters();
+		if ( body.IsValid() )
+			body.MotionEnabled = false;
 
 		if ( hit is { } tr && description.Damage is { } damage )
 		{
