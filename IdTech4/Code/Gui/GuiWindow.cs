@@ -329,11 +329,60 @@ public sealed class GuiWindow : IGuiScope
 			if ( Gui.CommandLength != before )
 				return;
 		}
+		// A list takes the row under the cursor as its selection before its onAction runs (the PDA's lists read it in their
+		// onAction through the game's updatepda).
+		if ( down && !ran && IsList && Contains( x, y ) )
+			SelectRowAt( y );
 		if ( !ran && Decl.Events.TryGetValue( down ? "onaction" : "onactionrelease", out var script ) )
 		{
 			ran = true;
 			Run( script );
 		}
+	}
+
+	// ---- listDef: a list of rows the game gives through the GUI's state (the PDA's PDAs, emails, audio logs and videos).
+
+	/// <summary>Whether it's a <c>listDef</c>.</summary>
+	public bool IsList => Decl.Kind.Equals( "listDef", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>The list's <c>listName</c>: its rows are the state's <c>&lt;listName&gt;_item_&lt;n&gt;</c> and its selection <c>&lt;listName&gt;_sel_0</c>.</summary>
+	public string ListName => IsList ? Get( "listname" )?.ReadText( Gui ) ?? "" : "";
+
+	/// <summary>
+	/// How tall a row is in the GUI's units, set by whoever draws the list (it depends on the font), so that clicks find the
+	/// row that's drawn under the cursor.
+	/// </summary>
+	public float ListRowHeight { get; set; } = 16;
+
+	/// <summary>The most rows read (the PDA's lists are cleared up to 128 by the game).</summary>
+	public const int MaxListRows = 128;
+
+	/// <summary>The list's rows: its items from the state, up to the first that's missing or empty.</summary>
+	public int ListCount()
+	{
+		var name = ListName;
+		if ( name.Length == 0 )
+			return 0;
+		int count = 0;
+		while ( count < MaxListRows && Gui.State.Get( $"{name}_item_{count}" ).Length > 0 )
+			count++;
+		return count;
+	}
+
+	public string ListItem( int row ) => Gui.State.Get( $"{ListName}_item_{row}" );
+
+	/// <summary>The selected row, or -1.</summary>
+	public int ListSelection => Lexer.TryParse( Gui.State.Get( $"{ListName}_sel_0" ), out float sel ) ? (int)sel : -1;
+
+	/// <summary>Where its first row starts below its top, set with <see cref="ListRowHeight"/>.</summary>
+	public float ListFirstRow { get; set; } = 5;
+
+	void SelectRowAt( float y )
+	{
+		int row = (int)MathF.Floor( (y - ScreenRect.Top - ListFirstRow) / MathF.Max( ListRowHeight, 1 ) );
+		if ( row < 0 || row >= ListCount() )
+			return;
+		Gui.State.Set( $"{ListName}_sel_0", row.ToString() );
 	}
 
 	/// <summary>Whether it or a window inside it has <c>onAction</c>, which is what makes a GUI interactive (0x543050).</summary>

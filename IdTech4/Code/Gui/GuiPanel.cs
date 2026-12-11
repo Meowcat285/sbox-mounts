@@ -191,7 +191,7 @@ public class GuiPanel : Panel
 			materialName = name;
 			material = resources.Material( name );
 		}
-		drawsAnything = Window.BackColor[3] > 0 || material is not null && Window.MatColor[3] > 0 || Text is not null
+		drawsAnything = Window.IsList || Window.BackColor[3] > 0 || material is not null && Window.MatColor[3] > 0 || Text is not null
 			|| (Window.Get( "bordersize" )?[0] ?? 0) > 0 && Window.BorderColor[3] > 0;
 	}
 
@@ -235,7 +235,83 @@ public class GuiPanel : Panel
 
 		DrawBorder( painter, bounds );
 		using ( ScopeDrawText.Start() )
+		{
 			DrawText( painter );
+			if ( Window.IsList )
+				DrawList( painter, bounds );
+		}
+	}
+
+	string listFontName;
+	GuiFont listFont;
+
+	/// <summary>
+	/// A <c>listDef</c>'s rows (<see cref="GuiWindow.ListItem"/>), each split at tabs into the columns of its
+	/// <c>tabstops</c>, the selected one on a bar of its <c>bordercolor</c>. Measured on dhewm3's pda.gui (PDA FILES, fonts/an
+	/// at 0.25): the bar is the border colour at its alpha, rows 14 apart from 5 below the list's top, text 4 in. Not
+	/// done: scrolling (the game's scroll bar child), hover, and other row heights than that one (row = line height + 2,
+	/// an assumption fitted to it).
+	/// </summary>
+	void DrawList( Painter painter, Rect bounds )
+	{
+		int count = Window.ListCount();
+		var fontName = Window.Get( "font" )?.ReadText( Window.Gui );
+		if ( fontName != listFontName || listFont is null )
+		{
+			listFontName = fontName;
+			listFont = resources.Font( fontName );
+		}
+		if ( listFont is null )
+			return;
+		var style = new GuiTextStyle( listFont, Window.TextScale[0], 0, true );
+		var size = listFont.For( style.Scale );
+		int lineHeight = (int)(style.Scale * size.GlyphScale * size.MaxHeight);
+		float rowHeight = lineHeight + 2;
+		const float firstRow = 5, textLeft = 4;
+		Window.ListRowHeight = rowHeight;
+		Window.ListFirstRow = firstRow;
+		if ( count == 0 )
+			return;
+		var color = ColorOf( Window.ForeColor );
+		var bar = ColorOf( Window.BorderColor );
+		int selected = Window.ListSelection;
+		var stops = ListStops();
+		using var scope = painter.Scope();
+		painter.Clip( bounds );
+		for ( int row = 0; row < count; row++ )
+		{
+			float top = firstRow + row * rowHeight;
+			if ( top > bounds.Bottom )
+				break;
+			if ( row == selected && bar.a > 0 )
+			{
+				painter.Fill = bar;
+				painter.Rect( new Rect( 0, top, bounds.Width, rowHeight ) );
+			}
+			var columns = Window.ListItem( row ).Split( '\t' );
+			for ( int c = 0; c < columns.Length; c++ )
+			{
+				float left = c < stops.Length ? stops[c] : c == 0 ? 0 : stops[^1];
+				float right = c + 1 < stops.Length ? stops[c + 1] : bounds.Width;
+				var rect = new Rect( left + textLeft, top - 2, MathF.Max( right - left - textLeft, 1 ), rowHeight );
+				GuiText.Draw( painter, resources, columns[c], rect, style, color, true, rect );
+			}
+		}
+	}
+
+	float[] listStops;
+	string listStopsText;
+
+	/// <summary>The list's <c>tabstops</c>: where each column starts, in its own units.</summary>
+	float[] ListStops()
+	{
+		var text = Window.Get( "tabstops" )?.ReadText( Window.Gui ) ?? "";
+		if ( text != listStopsText || listStops is null )
+		{
+			listStopsText = text;
+			listStops = GuiVariable.ParseNumbers( text );
+		}
+		return listStops;
 	}
 
 	static Color ColorOf( GuiVariable variable ) => new( variable[0], variable[1], variable[2], Math.Clamp( variable[3], 0, 1 ) );

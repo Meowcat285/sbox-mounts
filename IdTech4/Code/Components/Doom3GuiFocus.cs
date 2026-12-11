@@ -79,6 +79,14 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>
 	{
 		if ( Scene.IsEditor || guis.Count == 0 && focused is null )
 			return;
+		// The PDA's screen takes the player's clicks instead (the game's weapon update: the PDA's GUI if it's open, else the
+		// focused one, gamex86.dll ~0x1007a5bd).
+		if ( Doom3Pda.Get( Scene ) is { IsOpen: true } )
+		{
+			Unfocus();
+			buttonDown = false;
+			return;
+		}
 		var local = LocalPlayer();
 		bool down = Input.Down( "use", false );
 

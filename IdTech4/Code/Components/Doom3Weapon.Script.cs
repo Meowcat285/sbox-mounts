@@ -83,6 +83,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		switchPending = false;
 		switchTarget = null;
 		base.OnEquipped();
+		WatchSwitches();
 		if ( RunsScript && Doom3ScriptSystem.Get( Scene ) is { } system )
 		{
 			needsConstruct = true;
@@ -95,6 +96,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	{
 		// Sounds first: its destroy may start one (the chainsaw's putaway).
 		StopAllSounds();
+		ClosePda();
 		StopScript();
 		ReleaseHold();
 		flashlightOn = false;
@@ -104,6 +106,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	protected override void OnDisabled()
 	{
 		StopAllSounds();
+		ClosePda();
 		StopScript();
 		ReleaseHold();
 		// Casings still to come are dropped: OnUpdate stops while it's put away, and they'd come out when it's taken out again
@@ -134,6 +137,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// </summary>
 	protected override void OnDestroy()
 	{
+		ClosePda();
+		UnwatchSwitches();
 		StopScript();
 		ReleaseHold();
 		DestroyWorldModel();
@@ -174,7 +179,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		else
 			(attack, reload) = (attackDown || attackPressed, reloadPressed);
 		attackPressed = reloadPressed = false;
-		var input = new WeaponInput { Attack = attack, Reload = reload, WantsSwitch = switchPending };
+		var input = new WeaponInput { Attack = attack, Reload = reload, WantsSwitch = switchPending, InPda = IsPda && Doom3Pda.Get( Scene ) is { } pda && pda.IsOpenFor( this ) };
 		if ( switchedFrames >= 0 && ++switchedFrames <= 60 )
 			return;
 		switchedFrames = -1;
@@ -427,12 +432,14 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	string IWeaponWorld.IdealWeapon => switchPending ? (switchTarget as Doom3Weapon)?.Definition ?? "" : Definition;
 
-	/// <summary>Not kept: none of the base game's weapon scripts asks.</summary>
-	string IWeaponWorld.PreviousWeapon => "";
+	/// <summary>Kept only for the PDA, whose script is the only one that asks (see <c>Doom3Weapon.Pda.cs</c>).</summary>
+	string IWeaponWorld.PreviousWeapon => IsPda ? PdaPreviousWeapon : "";
 
 	void IWeaponWorld.SelectWeapon( string definition )
 	{
-		if ( FindCarried( definition ) is { } weapon )
+		if ( IsPda )
+			PdaSelectWeapon( definition );
+		else if ( FindCarried( definition ) is { } weapon )
 			RequestSwitch( weapon );
 	}
 

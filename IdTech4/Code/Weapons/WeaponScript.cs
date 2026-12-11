@@ -97,6 +97,15 @@ public interface IWeaponWorld
 	string PreviousWeapon { get; }
 	void SelectWeapon( string definition );
 
+	/// <summary>
+	/// The owner's <c>openPDA</c> (idPlayer, base gamex86.dll 0x1007c2e0): outside multiplayer it toggles the PDA's screen
+	/// (TogglePDA 0x1007b690), so it opens it from the PDA's Idle and would close it if it were open.
+	/// </summary>
+	void TogglePda() { }
+
+	/// <summary>The owner's <c>inPDA</c> (0x1006dad0): whether the PDA's screen is open (idPlayer +0x141C).</summary>
+	bool InPda => false;
+
 	/// <summary>Radius damage from the weapon by a damage entityDef.</summary>
 	void RadiusDamage( string damage );
 
@@ -118,6 +127,12 @@ public struct WeaponInput
 
 	/// <summary>Another weapon is to be held (the player's ideal weapon isn't this one).</summary>
 	public bool WantsSwitch;
+
+	/// <summary>
+	/// The PDA's screen is open: the player's weapon update and fire don't run (the game runs Weapon_GUI instead, base
+	/// gamex86.dll ~0x1007a5bd → 0x1007a2d0, whose clicks go to the screen), but the weapon's script does.
+	/// </summary>
+	public bool InPda;
 }
 
 /// <summary>
@@ -323,6 +338,12 @@ public sealed class WeaponScript : IScriptEventHandler
 			// 0x1007a0a0: the new weapon's def taken, then Raise (0x100a13d0), which sets WEAPON_RAISEWEAPON.
 			Set( raise, true );
 		}
+		else if ( input.InPda )
+		{
+			// With the PDA's screen open the player runs Weapon_GUI instead of the weapon update and fire (~0x1007a5bd), and
+			// while it's the PDA that's open, not even its StopFiring and LowerWeapon: a switch asked for waits for the
+			// screen to close. The script still runs (PresentWeapon), so the PDA's Idle sees inPDA turn false.
+		}
 		else if ( input.WantsSwitch )
 		{
 			// 0x10079f24: lowered while it's ready (IsReady, 0x1009f7d0: ready, out of ammo or reloading), every frame until
@@ -344,7 +365,11 @@ public sealed class WeaponScript : IScriptEventHandler
 
 		// FireWeapon (0x10079120) while the button is down: only when it's ready, and the best other weapon instead when
 		// there's nothing in the clip or to load (0x100791db..0x10079216); on release (0x1007a1a3), EndAttack.
-		if ( input.Attack )
+		if ( input.InPda )
+		{
+			// Attack clicks the screen instead (Weapon_GUI).
+		}
+		else if ( input.Attack )
 		{
 			if ( IsReady )
 			{
@@ -364,7 +389,8 @@ public sealed class WeaponScript : IScriptEventHandler
 			Torso?.AttackHeld( false );
 			EndAttack();
 		}
-		wasAttacking = input.Attack;
+		if ( !input.InPda )
+			wasAttacking = input.Attack;
 
 		UpdateScript();
 		ServiceAnims();
@@ -870,6 +896,12 @@ public sealed class WeaponScript : IScriptEventHandler
 					return true;
 				case "selectWeapon":
 					weapon.World.SelectWeapon( c.String( 0 ) );
+					return true;
+				case "openPDA": // 0x1007c2e0
+					weapon.World.TogglePda();
+					return true;
+				case "inPDA": // 0x1006dad0
+					c.Return( weapon.World.InPda ? 1f : 0f );
 					return true;
 				case "getWeaponEntity":
 					c.Return( weapon.Entity );

@@ -104,7 +104,8 @@ public sealed class GuiInstance
 				}
 			}
 		}
-		return drawing.Contains( window );
+		// A list draws the rows the state gives it.
+		return drawing.Contains( window ) || window.IsList;
 	}
 
 	static IEnumerable<GuiCommand> Flatten( GuiCommand[] script ) =>
