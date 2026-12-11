@@ -78,6 +78,11 @@ public sealed record ProjectileDescription
 	/// <summary>How much of its speed it loses to the air each second.</summary>
 	public float LinearFriction { get; init; }
 
+	/// <summary>Its rigid body's <c>angular_friction</c>, <c>contact_friction</c> and <c>mass</c> (idProjectile::Launch 0x10089c67..0x10089d18).</summary>
+	public float AngularFriction { get; init; }
+	public float ContactFriction { get; init; }
+	public float Mass { get; init; }
+
 	public bool DetonateOnFuse { get; init; }
 	public bool DetonateOnWorld { get; init; }
 	public bool DetonateOnActor { get; init; }
@@ -414,6 +419,9 @@ public static class WeaponDecls
 			Fuse = Number( Value( "fuse" ) ),
 			Bounce = Number( Value( "bounce" ) ),
 			LinearFriction = Number( Value( "linear_friction" ) ),
+			AngularFriction = Number( Value( "angular_friction" ) ),
+			ContactFriction = Number( Value( "contact_friction" ) ),
+			Mass = Number( Value( "mass" ) ),
 			DetonateOnFuse = Number( Value( "detonate_on_fuse" ) ) != 0,
 			DetonateOnWorld = Number( Value( "detonate_on_world" ) ) != 0,
 			DetonateOnActor = Number( Value( "detonate_on_actor" ) ) != 0,
