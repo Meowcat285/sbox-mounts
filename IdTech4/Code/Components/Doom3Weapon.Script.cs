@@ -104,6 +104,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	{
 		StopAllSounds();
 		StopScript();
+		// Casings still to come are dropped: OnUpdate stops while it's put away, and they'd come out when it's taken out again
+		brassPending = 0;
 		if ( flashlight.IsValid() ) flashlight.Enabled = false;
 		if ( flash.IsValid() ) flash.Enabled = false;
 		if ( flashRecord.IsValid() ) flashRecord.Enabled = false;

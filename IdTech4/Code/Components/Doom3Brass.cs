@@ -1,0 +1,199 @@
+using IdTech4.Formats;
+using Sandbox.Diagnostics;
+using Sandbox.Physics;
+
+namespace IdTech4;
+
+/// <summary>
+/// A casing thrown out by a weapon (an idDebris such as <c>debris_brass</c>), made by each machine for itself and never
+/// networked: in the game it's cosmetic (idDebris never asks to be synced, unlike projectiles, whose constructor sets
+/// networkSync at 0x1008cea6). It moves with the engine's physics, set up from the def as idDebris::Launch (gamex86.dll
+/// 0x1008ee40) sets up its rigid body; its first touch plays <c>snd_bounce</c>, once (idDebris::Collide 0x10089680: the
+/// sound is forgotten after it's played); at <c>fuse</c> it's gone at once, with no fade (Explode 0x1008cc20: hidden, then
+/// removed). The game sets no limit on how many there are.
+/// </summary>
+/// <remarks>
+/// <para>
+/// What it collides with: the game gives it no contents (nothing hits it) and a clip mask of solid and moveable clip, so it
+/// passes through players, monsters and player clip. Here traces never see it (<see cref="ColliderFlags.IgnoreTraces"/>:
+/// shots, player movement and light placing go past), it has no weight against what it hits
+/// (<see cref="ColliderFlags.IgnoreMass"/>), and filter joints keep it off every player's body (it starts inside the
+/// shooter's) and the maps' player clip. The project's collision rules aren't touched: they belong to the game the mount
+/// runs in.
+/// </para>
+/// <para>
+/// dhewm3 (entity trace of the four weapons on the test map): it falls at <c>gravity</c> (666 units/s², the speed's z
+/// dropping 11.1 a tic), its speed shrinks by <c>linear_friction</c> a second (x0.99 a tic), it's removed 180 tics after it
+/// appeared, and the bounce sound comes with its first touch of the floor.
+/// </para>
+/// </remarks>
+public sealed class Doom3Brass : Component, Component.ICollisionListener
+{
+	/// <summary>The sound of its first touch, null once played.</summary>
+	internal SoundEvent BounceSound;
+
+	/// <summary>When it's removed, on the scene's clock.</summary>
+	internal double RemoveAt;
+
+	/// <summary>
+	/// Its filter joints, removed with it (<see cref="Doom3BrassSystem"/>): the engine keeps filter joints out of a body's
+	/// joint list (PhysicsBodyInternal.AddJoint), so whether removing the body takes them along isn't visible from here.
+	/// </summary>
+	internal readonly List<PhysicsJoint> Filters = [];
+
+	/// <summary>Remove its filter joints (before its body goes).</summary>
+	internal void RemoveFilters()
+	{
+		foreach ( var joint in Filters )
+		{
+			if ( joint.IsValid() )
+				joint.Remove();
+		}
+		Filters.Clear();
+	}
+
+	protected override void OnDestroy() => RemoveFilters();
+
+	void ICollisionListener.OnCollisionStart( Collision collision )
+	{
+		if ( BounceSound is not { } sound )
+			return;
+		BounceSound = null;
+		Sound.Play( sound, WorldPosition );
+	}
+}
+
+/// <summary>
+/// The casings of a scene (see <see cref="Doom3Brass"/>): made by <see cref="Eject"/>, removed when their fuse is out.
+/// </summary>
+public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
+{
+	readonly List<Doom3Brass> live = [];
+
+	/// <summary>Bodies casings mustn't touch: players' and the maps' player clip, found again now and then.</summary>
+	readonly List<PhysicsBody> passed = [];
+	double passedFoundAt = double.MinValue;
+
+	static readonly ProfileScope ScopeUpdate = new( "Doom3Brass.Update" );
+	static readonly ProfileScope ScopeEject = new( "Doom3Brass.Eject" );
+
+	public Doom3BrassSystem( Scene scene ) : base( scene )
+	{
+		Listen( Stage.FinishUpdate, 0, Update, "Doom3Brass" );
+	}
+
+	public static new Doom3BrassSystem Get( Scene scene ) => scene?.GetSystem<Doom3BrassSystem>();
+
+	/// <summary>How many casings there are now (for tests).</summary>
+	internal int Count => live.Count;
+
+	void Update()
+	{
+		if ( live.Count == 0 )
+			return;
+		using ( ScopeUpdate.Start() )
+		{
+			double now = Time.NowDouble;
+			for ( int i = live.Count - 1; i >= 0; i-- )
+			{
+				var brass = live[i];
+				if ( brass.IsValid() && now < brass.RemoveAt )
+					continue;
+				live.RemoveAt( i );
+				if ( brass.IsValid() )
+				{
+					brass.RemoveFilters();
+					brass.GameObject.Destroy();
+				}
+			}
+		}
+	}
+
+	/// <summary>
+	/// Throw out a casing (EjectBrass, gamex86.dll 0x100a3140): the debris made at the joint, turned as it is, then its
+	/// speed set to 40 along the view's forward, left and up summed (0x100a324d..0x100a32c9: the player's view axes,
+	/// idPlayer +0x14d4, copied to the weapon at 0x100a62f5) and its spin to one random number in [-10, 10) on all three
+	/// axes (0x100a32dd..0x100a3308), both replacing what the def's <c>velocity</c> and <c>angular_velocity</c> gave it.
+	/// dhewm3: (-40, 40, 40) for a view looking along +y.
+	/// </summary>
+	internal void Eject( IdTech4Mount game, string mount, DebrisDescription debris, Vector3 origin, Rotation axis, Rotation view )
+	{
+		if ( Application.IsDedicatedServer || debris is null || game is null )
+			return;
+		using var _ = ScopeEject.Start();
+		var model = debris.Model is null ? null : Model.Load( $"mount://{mount}/{debris.Model}.vmdl" );
+		if ( model is null || model.IsError )
+			return;
+
+		var go = new GameObject( false, $"brass {debris.Name}" ) { NetworkMode = NetworkMode.Never };
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.WorldTransform = new Transform( origin, axis );
+
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = model;
+
+		// idDebris::Launch (0x1008f210..0x1008f2c1) makes its clip model from a trace model of <c>clipmodel</c>, else of
+		// <c>model</c>, and only if that fails from the def's box: here the model's bounds as a box, else the def's box
+		var collider = go.AddComponent<BoxCollider>();
+		var bounds = model.Bounds;
+		bool fromModel = bounds.Size.x > 0 && bounds.Size.y > 0 && bounds.Size.z > 0;
+		collider.Scale = fromModel ? bounds.Size : debris.Maxs - debris.Mins;
+		collider.Center = fromModel ? bounds.Center : (debris.Mins + debris.Maxs) * 0.5f;
+		collider.Friction = debris.ContactFriction;
+		collider.Elasticity = debris.Bounce;
+		collider.ColliderFlags = ColliderFlags.IgnoreTraces | ColliderFlags.IgnoreMass;
+
+		var body = go.AddComponent<Rigidbody>();
+		body.RigidbodyFlags = RigidbodyFlags.DisableCollisionSounds;
+		body.EnableImpactDamage = false;
+		body.MassOverride = debris.Mass > 0 ? debris.Mass : 1;
+		body.LinearDamping = debris.LinearFriction;
+		body.AngularDamping = debris.AngularFriction;
+		// Along the world's gravity at the def's strength (0x1008f0ca..0x1008f36c)
+		float world = Scene.PhysicsWorld.Gravity.Length;
+		body.GravityScale = world > 0 ? debris.Gravity / world : 0;
+
+		var brass = go.AddComponent<Doom3Brass>();
+		brass.BounceSound = debris.BounceSound is null ? null : game.FindSound( debris.BounceSound );
+		brass.RemoveAt = Time.NowDouble + debris.Fuse;
+
+		go.Enabled = true;
+		if ( body.PhysicsBody is { } physics )
+		{
+			KeepOff( physics, brass.Filters );
+			body.Velocity = (view.Forward + view.Left + view.Up) * 40;
+			float spin = System.Random.Shared.Float( -10, 10 );
+			body.AngularVelocity = new Vector3( spin, spin, spin );
+		}
+		live.Add( brass );
+	}
+
+	/// <summary>Filter joints between a casing and every body it mustn't touch, kept in <paramref name="filters"/> to be removed with it.</summary>
+	void KeepOff( PhysicsBody body, List<PhysicsJoint> filters )
+	{
+		double now = Time.NowDouble;
+		if ( now - passedFoundAt > 2 || passed.Exists( x => !x.IsValid() ) )
+		{
+			passedFoundAt = now;
+			passed.Clear();
+			foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+			{
+				if ( player.Body?.PhysicsBody is { } playerBody )
+					passed.Add( playerBody );
+			}
+			foreach ( var clip in Scene.FindAllWithTag( MapBuilder.PlayerClipTag ) )
+			{
+				foreach ( var collider in clip.Components.GetAll<Collider>() )
+				{
+					if ( collider.KeyframeBody is { } clipBody )
+						passed.Add( clipBody );
+				}
+			}
+		}
+		foreach ( var other in passed )
+		{
+			if ( other.IsValid() && other != body && other.World == body.World )
+				filters.Add( PhysicsJoint.CreateFilter( body, other ) );
+		}
+	}
+}

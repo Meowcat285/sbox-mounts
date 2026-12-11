@@ -66,6 +66,9 @@ public interface IWeaponWorld
 
 	void LaunchProjectiles( int count, float spread, float fuseOffset, float launchPower, float damagePower );
 
+	/// <summary>Throw out a casing now (<c>ejectBrass</c>; the game's EjectBrass, gamex86.dll 0x100a3140).</summary>
+	void EjectBrass() { }
+
 	/// <summary>A melee attack; whether something was hit.</summary>
 	bool Melee();
 
@@ -717,7 +720,8 @@ public sealed class WeaponScript : IScriptEventHandler
 			case "isInvisible": // 0x1009fd50: the owner's invisibility powerup
 				c.Return( World.IsInvisible );
 				return true;
-			case "ejectBrass": // 0x100a3140: brass isn't made yet
+			case "ejectBrass": // 0x100a3140, the same function the delay after a shot runs (no base-game script calls it)
+				World.EjectBrass();
 				return true;
 			case "startSound":
 				World.StartSound( c.String( 0 ), (int)c.Float( 1 ) );

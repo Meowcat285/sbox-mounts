@@ -136,6 +136,40 @@ public sealed record ProjectileDescription
 /// <summary>
 /// A weapon that players can carry, from an entityDef such as <c>weapon_pistol</c>, and the script that it's run by.
 /// </summary>
+/// <summary>An idDebris entityDef: thrown-out pieces such as brass (see <see cref="WeaponDecls.ReadDebris"/>).</summary>
+public sealed record DebrisDescription
+{
+	public string Name { get; init; }
+
+	/// <summary>The path of its model, or null.</summary>
+	public string Model { get; init; }
+
+	/// <summary>Its box (<c>mins</c>/<c>maxs</c>), what it collides with if its model gives none.</summary>
+	public Vector3 Mins { get; init; }
+	public Vector3 Maxs { get; init; }
+
+	/// <summary>Air friction for moving and turning (per second), and friction where it touches.</summary>
+	public float LinearFriction { get; init; }
+	public float AngularFriction { get; init; }
+	public float ContactFriction { get; init; }
+
+	/// <summary>How much speed it keeps when it bounces.</summary>
+	public float Bounce { get; init; }
+	public float Mass { get; init; }
+
+	/// <summary>How fast it falls (units/s²), along the world's gravity.</summary>
+	public float Gravity { get; init; }
+
+	/// <summary>Seconds until it's removed.</summary>
+	public float Fuse { get; init; }
+
+	/// <summary>The sound shader of its first touch (<c>snd_bounce</c>), or null.</summary>
+	public string BounceSound { get; init; }
+
+	/// <summary>Smoke it trails while it lives (<c>smoke_fly</c>), or null; no brass has one.</summary>
+	public string FlySmoke { get; init; }
+}
+
 public sealed record WeaponDescription
 {
 	/// <summary>Its entityDef, such as <c>weapon_pistol</c>.</summary>
@@ -186,6 +220,13 @@ public sealed record WeaponDescription
 
 	/// <summary>The smoke where a melee attack strikes (<c>smoke_strike</c>, the chainsaw's).</summary>
 	public string SmokeStrike { get; init; }
+
+	/// <summary>
+	/// The casing a shot throws out (<c>def_ejectBrass</c>, an idDebris def; GetWeaponDef, gamex86.dll 0x100a476a), or null,
+	/// and how long after the shot (<c>ejectBrassDelay</c> in milliseconds, 0x100a472f: weapon +0x814).
+	/// </summary>
+	public DebrisDescription Brass { get; init; }
+	public int BrassDelayMs { get; init; }
 
 	/// <summary>How far shots can be off, in degrees.</summary>
 	public float Spread { get; init; }
@@ -345,6 +386,34 @@ public static class WeaponDecls
 		};
 	}
 
+	/// <summary>
+	/// An idDebris entityDef (brass), with what idDebris::Launch (gamex86.dll 0x1008ee40) reads of it. Its <c>velocity</c> and
+	/// <c>angular_velocity</c> aren't kept: for brass, EjectBrass (0x100a3140) sets both again right after the launch.
+	/// </summary>
+	public static DebrisDescription ReadDebris( Decls decls, string name )
+	{
+		if ( NonEmpty( name ) is not { } key || decls.Entities.GetValueOrDefault( key.ToLowerInvariant() ) is not { } entity )
+			return null;
+		string Value( string k ) => decls.ValueOf( entity, k );
+		var model = NonEmpty( Value( "model" ) );
+		return new DebrisDescription
+		{
+			Name = entity.Name,
+			Model = model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null,
+			Mins = Vector( Value( "mins" ) ),
+			Maxs = Vector( Value( "maxs" ) ),
+			LinearFriction = Number( Value( "linear_friction" ) ),
+			AngularFriction = Number( Value( "angular_friction" ) ),
+			ContactFriction = Number( Value( "contact_friction" ) ),
+			Bounce = Number( Value( "bounce" ) ),
+			Mass = Number( Value( "mass" ) ),
+			Gravity = Number( Value( "gravity" ) ),
+			Fuse = Number( Value( "fuse" ) ),
+			BounceSound = NonEmpty( Value( "snd_bounce" ) ),
+			FlySmoke = NonEmpty( Value( "smoke_fly" ) ),
+		};
+	}
+
 	/// <summary>Where weapons are among a player's, by their entityDefs: the <c>def_weaponN</c> keys of <c>player_doommarine</c>.</summary>
 	public static Dictionary<string, int> ReadSlots( Decls decls )
 	{
@@ -399,6 +468,8 @@ public static class WeaponDecls
 			SmokeMuzzle = NonEmpty( Value( "smoke_muzzle" ) ),
 			ContinuousSmoke = Number( Value( "continuousSmoke" ) ) != 0,
 			SmokeStrike = NonEmpty( Value( "smoke_strike" ) ),
+			Brass = ReadDebris( decls, Value( "def_ejectBrass" ) ),
+			BrassDelayMs = (int)Number( Value( "ejectBrassDelay" ) ),
 			Spread = Number( Value( "spread" ) ),
 			FlashColor = ToColor( Value( "flashColor" ) ),
 			FlashRadius = Number( Value( "flashRadius" ) ),

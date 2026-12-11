@@ -61,6 +61,8 @@ public sealed partial class Doom3Weapon
 		worldParms.Set( 4, -Time.Now );
 		// The end of launchProjectiles (0x100a74c1): the muzzle smoke starts (see UpdateSmoke)
 		StartSmoke();
+		// ... and the ejectBrass event is posted ejectBrassDelay on (0x100a7482)
+		QueueBrass();
 	}
 
 	/// <summary>
