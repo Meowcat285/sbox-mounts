@@ -66,7 +66,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 			MakeNative( drawn, texture );
 		else if ( mount.FindMaterial( decl.Name ) is { } material )
 		{
-			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0 );
+			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0, decl.ReadsScreen );
 			// Added the same way as the sprites add (see AddExponent); anything else as the shader turns it
 			if ( OnlyAdds( decl ) )
 				mesh.AddExponent = AddExponent;
@@ -211,7 +211,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 			if ( DebugHide == 2 )
 				mesh.Clear();
 			else
-				mesh.Set( particles, entity, context, depthHack );
+				mesh.Set( particles, entity, context, depthHack, owner.Scene.Camera );
 			return;
 		}
 		if ( effect is null )
@@ -310,10 +310,20 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 	readonly List<Vertex> vertices = [];
 	BBox localBounds;
 
-	public Doom3ParticleMesh( SceneWorld world, Material material, ParticleStage stage, bool translucent ) : base( world )
+	/// <summary>
+	/// Whether its material reads the screen (<c>_currentRender</c>: heat haze). The game copies the screen for such a surface
+	/// when it's drawn, after what came before it (the earlier stages of the same explosion included); the mount's camera copy
+	/// (<see cref="Doom3FrameCopy"/>) is taken before anything translucent and isn't bound for a custom object's draw, so the
+	/// haze drew nothing at all (rocketexplosion's <c>textures/sfx/vpring3</c>, seen 2026-12-10). It's copied here instead,
+	/// just before the quads are drawn.
+	/// </summary>
+	readonly bool readsScreen;
+
+	public Doom3ParticleMesh( SceneWorld world, Material material, ParticleStage stage, bool translucent, bool readsScreen = false ) : base( world )
 	{
 		this.material = material;
 		this.stage = stage;
+		this.readsScreen = readsScreen;
 		localBounds = Doom3ParticleDraw.BoundsOf( stage );
 		Flags.IsTranslucent = translucent;
 		Flags.IsOpaque = !translucent;
@@ -326,7 +336,8 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 	/// <summary>The power its colour is raised to on the way out (the shader's <c>Doom3AddExponent</c>); 2.2 is the shader's own.</summary>
 	public float AddExponent { get; set; } = 2.2f;
 
-	public void Set( List<ParticleGen> list, Transform transform, in ParticleContext ctx, float hack )
+	/// <param name="camera">The scene's camera: its depth hack moves the quads toward it (<see cref="RenderSceneObject"/>), so the box takes that in too.</param>
+	public void Set( List<ParticleGen> list, Transform transform, in ParticleContext ctx, float hack, CameraComponent camera = null )
 	{
 		depthHack = hack;
 		if ( particles.Length < list.Count )
@@ -351,7 +362,16 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 				last = origin;
 				box = box.AddBBox( BBox.FromPositionAndSize( origin, reach * 2 ) );
 			}
-			Bounds = Transformed( box, transform );
+			var bounds = Transformed( box, transform );
+			// The quads are drawn moved toward the camera by the depth hack (as far as the box of what's drawn for it goes)
+			if ( hack > 0 && camera is not null )
+			{
+				var eye = camera.WorldPosition;
+				float scale = Doom3ParticleDraw.DepthHackScale( hack, transform.Position, eye, camera.WorldRotation.Forward );
+				if ( scale < 1 )
+					bounds = bounds.AddBBox( new BBox( eye + (bounds.Mins - eye) * scale, eye + (bounds.Maxs - eye) * scale ) );
+			}
+			Bounds = bounds;
 		}
 	}
 
@@ -366,6 +386,9 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 
 	/// <summary>Profiler scope for building and drawing the quads, on the render thread.</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeRender = new( "Doom3ParticleMesh.Render" );
+
+	/// <summary>Profiler scope for copying the screen for a stage that reads it (heat haze), on the render thread.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrab = new( "Doom3ParticleMesh.Grab" );
 
 	public override void RenderSceneObject()
 	{
@@ -400,10 +423,19 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 			vertices.Add( v0 ); vertices.Add( v1 ); vertices.Add( v2 );
 			vertices.Add( v1 ); vertices.Add( v3 ); vertices.Add( v2 );
 		}
+		if ( readsScreen )
+		{
+			// What's been drawn so far in this view, the size of the view, as the shader's haze wants it
+			using ( ScopeGrab.Start() )
+				Graphics.GrabFrameTexture( Doom3FrameCopy.Attribute, Graphics.Attributes );
+		}
 		Graphics.Attributes.Set( "Doom3AddExponent", AddExponent );
+		// The quads are nearer than the game's by the depth hack; heat haze bends by the true distance
+		Graphics.Attributes.Set( "Doom3DepthScale", hack );
 		Graphics.Draw( vertices, vertices.Count, material );
 		// Back to the shader's own for anything else drawn with these attributes
 		Graphics.Attributes.Set( "Doom3AddExponent", 2.2f );
+		Graphics.Attributes.Set( "Doom3DepthScale", 1f );
 	}
 
 	Vertex ToVertex( in ParticleVertex v, Vector3 normal, Vector4 tangent, Vector3 eye, float hack ) => new( eye + (entity.PointToWorld( v.Position ) - eye) * hack )

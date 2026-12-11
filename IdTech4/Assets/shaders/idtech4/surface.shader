@@ -172,6 +172,11 @@ float3 LightToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ),
 // (Doom3ParticleDraw.AddExponent), so the two ways agree. Nothing else sets it.
 float g_flDoom3AddExponent < Attribute( "Doom3AddExponent" ); Default( 2.2 ); >;
 
+// How far a draw's vertices were moved toward the camera, 1 unless the draw sets it: the mount's particle quads of a decl
+// with a depthHack are drawn that factor nearer and smaller (Doom3ParticleDraw.DepthHackScale), where the game only changes
+// their depth, so heat haze divides its depth by it to bend by the true distance as the game's program does.
+float g_flDoom3DepthScale < Attribute( "Doom3DepthScale" ); Default( 1.0 ); >;
+
 //-------------------------------------------------------------------------------------------------------------------------
 // Inputs
 //-------------------------------------------------------------------------------------------------------------------------
@@ -450,7 +455,7 @@ void SpriteCorner( int corner, out float2 sides, out float2 uv )
 		float3 vRightWs = cross( g_vCameraDirWs, g_vCameraUpDirWs );
 		float4 vSide = Position3WsToPs( g_vCameraPositionWs + g_vCameraDirWs + vRightWs );
 		float flScaleX = abs( vSide.x / vSide.w );
-		float flDepth = dot( o.vPositionWs - g_vCameraPositionWs, g_vCameraDirWs );
+		float flDepth = dot( o.vPositionWs - g_vCameraPositionWs, g_vCameraDirWs ) / g_flDoom3DepthScale;
 		float flBend = min( flScaleX / max( flDepth, 1.0 ), 0.02 ) * g_vHaze.z;
 		o.vHaze = float4( uv + g_vHaze.xy * g_flTime, flBend, 0 );
 	}
