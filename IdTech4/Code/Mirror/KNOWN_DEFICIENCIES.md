@@ -28,7 +28,6 @@ One screen, one line each. For judging a comparison pair: a difference that is o
 - Additive particles: brightness is approximate, big fires look like fog
 - Smoke and dark particles: too dark and too solid, on s&box maps more so (cause unresolved)
 - Characters and view weapons: lit darker than the game (unverified)
-- Specular highlights: triangle edges visible under strong light
 - Self-shadowing: models whose material says `noselfshadow` (bioscanner, some doors) shadow themselves; kept by decision, as s&box's shadow maps can't skip an object's own shadow
 - Weapon lights: switch on and off where the game fades them
 - Plasma impact ring: lies flat, facing up (the game's orientation not yet checked)
