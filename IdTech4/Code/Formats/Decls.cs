@@ -475,7 +475,28 @@ public sealed class Decls
 				if ( type == "articulatedfigure" && !Has( figures, name ) ) figures[name] = ArticulatedFigure.Parse( name, lexer );
 				else Skip( lexer );
 			} );
+		// The PDA screen's contents: the base game declares them in newpdas/*.pda.
+		foreach ( var path in files.In( "newpdas", ".pda" ) )
+			ReadFile( path, "pda", ( type, name, lexer ) =>
+			{
+				if ( type == "pda" && !Has( pdas, name ) ) pdas[name] = PdaDecls.ParsePda( name, lexer );
+				else if ( type == "email" && !Has( emails, name ) ) emails[name] = PdaDecls.ParseEmail( name, lexer );
+				else if ( type == "audio" && !Has( audios, name ) ) audios[name] = PdaDecls.ParseAudio( name, lexer );
+				else if ( type == "video" && !Has( videos, name ) ) videos[name] = PdaDecls.ParseVideo( name, lexer );
+				else Skip( lexer );
+			} );
 	}
+
+	readonly Dictionary<string, PdaDecl> pdas = [];
+	readonly Dictionary<string, EmailDecl> emails = [];
+	readonly Dictionary<string, AudioDecl> audios = [];
+	readonly Dictionary<string, VideoDecl> videos = [];
+
+	/// <summary>PDAs, emails, audio logs and video disks (<c>newpdas/*.pda</c>) by name in lower case.</summary>
+	public IReadOnlyDictionary<string, PdaDecl> Pdas => pdas;
+	public IReadOnlyDictionary<string, EmailDecl> Emails => emails;
+	public IReadOnlyDictionary<string, AudioDecl> Audios => audios;
+	public IReadOnlyDictionary<string, VideoDecl> Videos => videos;
 
 	bool Has<T>( Dictionary<string, T> declared, string name )
 	{

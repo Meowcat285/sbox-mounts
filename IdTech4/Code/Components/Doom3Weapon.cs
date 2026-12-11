@@ -74,7 +74,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Radius = 0,
 		};
 		Npc = Npc with { MaxRange = weapon.Melee is not null ? weapon.MeleeDistance : Npc.MaxRange };
-		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg");
+		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda");
 	}
 
 	/// <summary>How the engine's bodies hold each of them.</summary>
@@ -91,6 +91,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		["weapon_plasmagun"] = WeaponHolds.Rifle,
 		["weapon_rocketlauncher"] = WeaponHolds.Shoulder,
 		["weapon_bfg"] = WeaponHolds.Rifle,
+		["item_pda"] = WeaponHolds.Pistol,
 	};
 
 	#region Ammo
@@ -171,6 +172,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			inventory.GiveAmmo( PrimaryAmmoType, given );
 		if ( isNew )
 			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1 ) );
+		GivePersonalPda();
 	}
 
 	/// <summary>Picking up one that's carried already gives what ammo it comes with, as the game does.</summary>

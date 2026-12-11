@@ -300,13 +300,17 @@ public static class WeaponDecls
 {
 	/// <summary>
 	/// The script objects of the weapons that are implemented: those of the base game but the soul cube (its projectile is
-	/// a monster) and the PDA (its screen isn't done). Each runs its own script on the VM; none needs code of its own.
+	/// a monster). Each runs its own script on the VM; the PDA's (<c>item_pda</c>) opens its screen through the owner's
+	/// <c>openPDA</c> (see <c>Doom3Pda</c>).
 	/// </summary>
 	public static readonly HashSet<string> Supported = new( StringComparer.OrdinalIgnoreCase )
 	{
 		"weapon_fists", "weapon_flashlight", "weapon_chainsaw", "weapon_pistol", "weapon_shotgun", "weapon_machinegun",
-		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg",
+		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg", "item_pda",
 	};
+
+	/// <summary>The PDA's entityDef (<c>def_weapon12</c> of the player).</summary>
+	public const string Pda = "weapon_pda";
 
 	/// <summary>The weapons that players can carry and that are implemented: items that have a view model and a supported script.</summary>
 	public static IEnumerable<EntityDecl> Find( Decls decls ) => decls.Entities.Values.Where( x =>
