@@ -373,6 +373,34 @@ public sealed class Doom3Projectile : Component
 
 	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
 	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
+	static readonly ProfileScope ScopeSweep = new( "Doom3Projectile.Sweep" );
+
+	/// <summary>
+	/// The axes of its clip model for a projectile turned as <paramref name="rotation"/> (forward along its flight): the
+	/// game's projectile axis has its z along the flight and its x pitched 90 degrees down from it (dhewm3: a shot along +x
+	/// has angles (90, 0, 0), one 30 degrees down (60, 180, 180), i.e. (120, 0, 0)), which is why the rocket's long side
+	/// (<c>mins</c>/<c>maxs</c> z ±6) is its z. Here the axes stay as launched; in dhewm3 the grenade tumbles
+	/// (<c>angular_velocity</c> 10 -10 10) and the BFG's axes turn ~1.5° a tic although its def's is 0 (cause not looked into).
+	/// </summary>
+	static Rotation ClipAxes( Rotation rotation )
+	{
+		var angles = rotation.Angles();
+		return Rotation.From( new Angles( angles.pitch + 90, angles.yaw, 0 ) );
+	}
+
+	/// <summary>
+	/// A sweep of its clip model from <paramref name="start"/> to <paramref name="end"/> (its origin's path), as the game
+	/// sweeps the clip model it copied from its def (idProjectile Spawn, gamex86.dll 0x1008928d..0x100892de): the hull of
+	/// its trace model's corners (<see cref="Doom3ProjectileShapes"/>) in <see cref="ClipAxes"/>; a ray when the def gives
+	/// no bounds. The result's end position is the origin's where it touches. dhewm3 stops ~0.25 short of what the hull
+	/// touches (straight down onto a floor: 4.25 and 6.25 for the plasma's and rocket's 4 and 6); that gap isn't added.
+	/// </summary>
+	internal static SceneTrace Sweep( Scene scene, ProjectileDescription description, Rotation rotation, Vector3 start, Vector3 end )
+	{
+		if ( Doom3ProjectileShapes.Get( scene )?.Find( description ) is not { } body )
+			return scene.Trace.Ray( start, end );
+		return scene.Trace.Body( body, new Transform( start, ClipAxes( rotation ) ), end );
+	}
 
 	/// <summary>
 	/// Where its models are drawn and its trail let go this frame. A proxy's position trails the host's by the network's
@@ -389,15 +417,18 @@ public sealed class Doom3Projectile : Component
 		{
 			CatchUp();
 			var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
-			var trace = Scene.Trace.Ray( LaunchOrigin, along ).WithoutTags( PassedTags ).IgnoreGameObjectHierarchy( GameObject );
+			// The host's sweep (OnFixedUpdate): its clip model, so the models stop where it touches
+			var trace = (Description is { } description ? Sweep( Scene, description, Rotation.LookAt( LaunchVelocity ), LaunchOrigin, along ) : Scene.Trace.Ray( LaunchOrigin, along ))
+				.WithoutTags( PassedTags ).IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
 			var tr = trace.Run();
 			if ( !tr.Hit )
 				return new StraightPath( true, along, false, 0 );
+			var touch = tr.EndPosition;
 			// along = launch + velocity * (time since it arrived + a tic)
-			float flown = (tr.EndPosition - LaunchOrigin).Length / LaunchVelocity.Length - Formats.ParticleSmoke.TicMs / 1000f;
-			return new StraightPath( true, tr.EndPosition, true, launchMs + (int)MathF.Ceiling( flown * 1000 ) );
+			float flown = (touch - LaunchOrigin).Length / LaunchVelocity.Length - Formats.ParticleSmoke.TicMs / 1000f;
+			return new StraightPath( true, touch, true, launchMs + (int)MathF.Ceiling( flown * 1000 ) );
 		}
 	}
 
@@ -466,12 +497,18 @@ public sealed class Doom3Projectile : Component
 		var start = WorldPosition;
 		var end = start + velocity * delta;
 
-		var trace = Scene.Trace.Ray( start, end ).Radius( MathF.Min( description.Radius, 4 ) )
-			.WithoutTags( PassedTags )
-			.IgnoreGameObjectHierarchy( GameObject );
-		if ( Attacker.IsValid() )
-			trace = trace.IgnoreGameObjectHierarchy( Attacker );
-		var tr = trace.Run();
+		SceneTraceResult tr;
+		using ( ScopeSweep.Start() )
+		{
+			var trace = Sweep( Scene, description, WorldRotation, start, end )
+				.WithoutTags( PassedTags )
+				.IgnoreGameObjectHierarchy( GameObject );
+			if ( Attacker.IsValid() )
+				trace = trace.IgnoreGameObjectHierarchy( Attacker );
+			tr = trace.Run();
+		}
+		// Where its origin is when its clip model touches (the game's collision endpos)
+		var touch = tr.EndPosition;
 
 		if ( !tr.Hit )
 		{
@@ -486,12 +523,13 @@ public sealed class Doom3Projectile : Component
 		bool detonates = isActor ? description.DetonateOnActor : description.DetonateOnWorld;
 		if ( detonates || description.Bounce <= 0 )
 		{
-			Explode( tr.HitPosition + tr.Normal, tr.Normal, tr, isActor ? tr.GameObject : null );
+			// idProjectile::Explode moves it to the collision's endpos plus twice its normal (gamex86.dll 0x1008faea..0x1008fb53)
+			Explode( touch + tr.Normal * 2, tr.Normal, tr, isActor ? tr.GameObject : null );
 			return;
 		}
 
 		// Off it, losing so much speed.
-		WorldPosition = tr.EndPosition + tr.Normal * 0.1f;
+		WorldPosition = touch + tr.Normal * 0.1f;
 		Velocity = Vector3.Reflect( velocity, tr.Normal ) * description.Bounce;
 		if ( Velocity.Length > 20 && description.Sounds.GetValueOrDefault( "snd_bounce" ) is { } bounce )
 		{

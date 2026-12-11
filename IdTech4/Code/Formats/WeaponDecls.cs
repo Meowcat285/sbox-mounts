@@ -85,8 +85,39 @@ public sealed record ProjectileDescription
 	/// <summary>Whether it starts at the weapon's barrel, rather than at the eye.</summary>
 	public bool LaunchFromBarrel { get; init; }
 
-	/// <summary>Half the size of its box.</summary>
-	public float Radius { get; init; }
+	/// <summary>
+	/// The bounds of its clip model in its own axes, as an entity's default clip model is made from its def (gamex86.dll
+	/// 0x10021f80): <c>mins</c>/<c>maxs</c>, else <c>size</c> (x and y centred, z from 0 up, 0x10022137..0x1002217b); empty
+	/// (<see cref="HasClip"/> false) when it has neither, where the game would fall back to <c>clipmodel</c> or its model.
+	/// </summary>
+	public BBox Clip { get; init; }
+	public bool HasClip { get; init; }
+
+	/// <summary>The sides of the upright cylinder (<c>cylinder</c>, at least 3) its clip model is within <see cref="Clip"/>; 0 if it isn't one.</summary>
+	public int ClipCylinder { get; init; }
+
+	/// <summary>The sides of the cone (<c>cone</c>, at least 3; read only without <c>cylinder</c>) its clip model is within <see cref="Clip"/>; 0 if it isn't one.</summary>
+	public int ClipCone { get; init; }
+
+	/// <summary>
+	/// The corners of its clip model in its own axes, as the game's trace model puts them (gamex86.dll): a box's 8
+	/// (0x10147a80); an n-sided cylinder's two rings (0x10146890) and a cone's apex at (0, 0, maxs z) over one ring at
+	/// mins z (0x10146f50), each ring's corner i at the centre plus (half x · cos(2πi/n), half y · sin(2πi/n)). Every player
+	/// projectile but the grenade is a 3-sided cone, the grenade a 6-sided cylinder. Null without bounds.
+	/// </summary>
+	public Vector3[] ClipCorners()
+	{
+		if ( !HasClip )
+			return null;
+		var center = Clip.Center;
+		var half = Clip.Size * 0.5f;
+		Vector3 Ring( int i, int n, float z ) => new( center.x + half.x * MathF.Cos( MathF.PI * 2 * i / n ), center.y + half.y * MathF.Sin( MathF.PI * 2 * i / n ), z );
+		if ( ClipCylinder > 0 )
+			return Enumerable.Range( 0, ClipCylinder ).SelectMany( i => new[] { Ring( i, ClipCylinder, Clip.Mins.z ), Ring( i, ClipCylinder, Clip.Maxs.z ) } ).ToArray();
+		if ( ClipCone > 0 )
+			return Enumerable.Range( 0, ClipCone ).Select( i => Ring( i, ClipCone, Clip.Mins.z ) ).Append( new Vector3( 0, 0, Clip.Maxs.z ) ).ToArray();
+		return Clip.Corners.ToArray();
+	}
 
 	public DamageDescription Damage { get; init; }
 	public DamageDescription Splash { get; init; }
@@ -343,8 +374,28 @@ public static class WeaponDecls
 		if ( NonEmpty( name ) is not { } key || decls.Entities.GetValueOrDefault( key.ToLowerInvariant() ) is not { } entity )
 			return null;
 		string Value( string k ) => decls.ValueOf( entity, k );
-		var mins = Vector( Value( "mins" ) );
-		var maxs = Vector( Value( "maxs" ) );
+		// The entity's default clip model (gamex86.dll 0x10021f80), which idProjectile's Spawn copies into its rigid body
+		// (0x1008928d..0x100892de): mins and maxs, else size (x and y centred on the origin, z from 0 up), within which an
+		// upright cylinder of "cylinder" sides (at least 3; 0x10022189..0x1002220d), else a cone of "cone" sides
+		// (0x1002221e..0x1002224a), else a box (0x10022251)
+		bool hasClip = false;
+		Vector3 mins = default, maxs = default;
+		if ( NonEmpty( Value( "mins" ) ) is { } minsText && NonEmpty( Value( "maxs" ) ) is { } maxsText )
+		{
+			mins = Vector( minsText );
+			maxs = Vector( maxsText );
+			hasClip = true;
+		}
+		else if ( NonEmpty( Value( "size" ) ) is { } sizeText )
+		{
+			var size = Vector( sizeText );
+			mins = new Vector3( -size.x * 0.5f, -size.y * 0.5f, 0 );
+			maxs = new Vector3( size.x * 0.5f, size.y * 0.5f, size.z );
+			hasClip = true;
+		}
+		hasClip = hasClip && maxs.x > mins.x && maxs.y > mins.y && maxs.z > mins.z;
+		int cylinder = (int)Number( Value( "cylinder" ) );
+		int cone = cylinder > 0 ? 0 : (int)Number( Value( "cone" ) );
 		// Particle systems aren't models that can be loaded.
 		static string Loadable( string model ) =>
 			model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null;
@@ -367,7 +418,10 @@ public static class WeaponDecls
 			DetonateOnWorld = Number( Value( "detonate_on_world" ) ) != 0,
 			DetonateOnActor = Number( Value( "detonate_on_actor" ) ) != 0,
 			LaunchFromBarrel = Number( Value( "launchFromBarrel" ) ) != 0,
-			Radius = MathF.Max( 0, (maxs - mins).Length / 2 ),
+			Clip = new BBox( mins, maxs ),
+			HasClip = hasClip,
+			ClipCylinder = cylinder > 0 ? Math.Max( cylinder, 3 ) : 0,
+			ClipCone = cone > 0 ? Math.Max( cone, 3 ) : 0,
 			Damage = ReadDamage( decls, Value( "def_damage" ) ),
 			Splash = ReadDamage( decls, Value( "def_splash_damage" ) ),
 			Push = Number( Value( "push" ) ),
