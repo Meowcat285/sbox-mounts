@@ -10,7 +10,8 @@ namespace IdTech4;
 /// networkSync at 0x1008cea6). It moves with the engine's physics, set up from the def as idDebris::Launch (gamex86.dll
 /// 0x1008ee40) sets up its rigid body; its first touch plays <c>snd_bounce</c>, once (idDebris::Collide 0x10089680: the
 /// sound is forgotten after it's played); at <c>fuse</c> it's gone at once, with no fade (Explode 0x1008cc20: hidden, then
-/// removed). The game sets no limit on how many there are.
+/// removed). The game sets no limit on how many there are; here each machine keeps at most <see cref="MaxLive"/>
+/// (<c>doom3_brass_max</c>), the oldest going first.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,6 +30,16 @@ namespace IdTech4;
 /// </remarks>
 public sealed class Doom3Brass : Component, Component.ICollisionListener
 {
+	/// <summary>
+	/// How many casings this machine keeps at once; the oldest goes first when a new one would pass it. The game has no
+	/// limit, but every machine makes every player's casings here. 64 is two players' sustained automatic fire (machinegun
+	/// 10 a second, chaingun one every 7 tics, each lives 3 s: ~30 per gun); 40 in the air cost ~0.16 ms of frame and
+	/// ~0.17 ms of physics step (package P3), resting ones less. 0: none are made. Declared on a component so the mount
+	/// registers it.
+	/// </summary>
+	[ConVar( "doom3_brass_max", ConVarFlags.Saved, Min = 0, Max = 1000, Help = "How many Doom 3 shell casings this machine keeps at once (the oldest goes first); 0 makes none" )]
+	public static int MaxLive { get; set; } = 64;
+
 	/// <summary>The sound of its first touch, null once played.</summary>
 	internal SoundEvent BounceSound;
 
@@ -99,14 +110,31 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 				var brass = live[i];
 				if ( brass.IsValid() && now < brass.RemoveAt )
 					continue;
-				live.RemoveAt( i );
-				if ( brass.IsValid() )
-				{
-					brass.RemoveFilters();
-					brass.GameObject.Destroy();
-				}
+				RemoveAt( i );
 			}
+			// A lowered limit takes effect at once
+			Trim( 0 );
 		}
+	}
+
+	/// <summary>Take the casing at <paramref name="index"/> out of the list and away: its filter joints first, then its object.</summary>
+	void RemoveAt( int index )
+	{
+		var brass = live[index];
+		live.RemoveAt( index );
+		if ( brass.IsValid() )
+		{
+			brass.RemoveFilters();
+			brass.GameObject.Destroy();
+		}
+	}
+
+	/// <summary>Make room for <paramref name="adding"/> more under <see cref="Doom3Brass.MaxLive"/>, oldest first (the list is in the order they were made).</summary>
+	void Trim( int adding )
+	{
+		int max = Math.Max( 0, Doom3Brass.MaxLive );
+		while ( live.Count > 0 && live.Count + adding > max )
+			RemoveAt( 0 );
 	}
 
 	/// <summary>
@@ -118,9 +146,10 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 	/// </summary>
 	internal void Eject( IdTech4Mount game, string mount, DebrisDescription debris, Vector3 origin, Rotation axis, Rotation view )
 	{
-		if ( Application.IsDedicatedServer || debris is null || game is null )
+		if ( Application.IsDedicatedServer || debris is null || game is null || Doom3Brass.MaxLive <= 0 )
 			return;
 		using var _ = ScopeEject.Start();
+		Trim( 1 );
 		var model = debris.Model is null ? null : Model.Load( $"mount://{mount}/{debris.Model}.vmdl" );
 		if ( model is null || model.IsError )
 			return;

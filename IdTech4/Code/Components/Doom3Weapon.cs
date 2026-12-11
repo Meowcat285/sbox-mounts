@@ -586,14 +586,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>
 	/// Where projectiles start (idWeapon's launch, gamex86.dll 0x100a7204..0x100a7433): 2 units on along the view from the
 	/// muzzle origin (the eye, or the barrel joint for <c>launchFromBarrel</c>), then short of whatever is in the way. The
-	/// game traces the projectile's clip model there from where the view leaves the player's box; here a sphere of the
-	/// projectile's trace radius (as <see cref="Doom3Projectile"/> sweeps it) from the eye, and a unit back from where it
-	/// stops, so the projectile's first sweep starts clear of the wall and hits it rather than starting inside.
+	/// game traces the projectile's clip model there from where the view leaves the player's box; here its clip model
+	/// (<see cref="Doom3Projectile.Sweep"/>, turned as the shot) from the eye, and a unit back from where it stops, so the
+	/// projectile's first sweep starts clear of the wall and hits it rather than starting inside.
 	/// </summary>
-	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, float radius )
+	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, ProjectileDescription projectile )
 	{
 		var start = muzzle + eye.Rotation.Forward * 2;
-		var trace = Scene.Trace.Ray( eye.Position, start ).Radius( MathF.Min( radius, 4 ) ).WithoutTags( Doom3Projectile.PassedTags );
+		var trace = Doom3Projectile.Sweep( Scene, projectile, Rotation.LookAt( eye.Rotation.Forward ), eye.Position, start )
+			.WithoutTags( Doom3Projectile.PassedTags );
 		if ( Holder?.GameObject is { } holder )
 			trace = trace.IgnoreGameObjectHierarchy( holder );
 		var tr = trace.Run();
@@ -620,7 +621,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		ShowFlash();
 		ShotParms();
 		var eye = EyeTransform;
-		var origin = LaunchOrigin( projectile.LaunchFromBarrel ? GameBarrel : eye.Position, eye, projectile.Radius );
+		var origin = LaunchOrigin( projectile.LaunchFromBarrel ? GameBarrel : eye.Position, eye, projectile );
 		var velocity = Holder is PlayerController holder ? holder.Velocity : Vector3.Zero;
 		count = Math.Clamp( count, 1, 64 );
 		TraceProjectiles( projectile, count, origin - eye.Position, eye.Rotation, launchPower );
