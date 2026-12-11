@@ -522,7 +522,7 @@ The script compiler and interpreter are in `gamex86.dll`. Use string xrefs from 
 
 **Packages:**
 - **2a, weapons on the VM** (done, below): the 11 base weapons on their own scripts at 60 Hz, lowering and switching, the hand translation deleted.
-- **2b, feel:** the view weapon's bob, lag and sway, landing dip, idle drift, muzzle kick, camera recoil, `hide_distance`; what of Sandbox's own camera bob and punch stays on while a Doom 3 weapon is held. Measured against `doom3-weapon-capture`'s `parts` and `view_kick`.
+- **2b, feel: skipped (user, 2026-12-11: "it actually already feels right").** Was: the view weapon's bob, lag and sway, landing dip, idle drift, muzzle kick, camera recoil, `hide_distance`; what of Sandbox's own camera bob and punch stays on while a Doom 3 weapon is held. Measured against `doom3-weapon-capture`'s `parts` and `view_kick`.
 - **2c, the PDA** as a weapon, with its screen.
 - **Order (user, 2026-12-06/07):** the particle package comes next, before 2b. The third-person hold package (2e) comes after particles.
 - **P1, particles** (in, not finished, 2026-12-07: brightness of added particles and the plasma haze are open, see "Package P1: particles, state after two rounds" below): the `particle` decls drawn as the game draws them; weapon muzzle smoke, projectile trails and detonations; the maps' emitters. **P2, `fx` decls** (`func_fx`, `idEntityFx`) follows: the 56 `.fx` files are mostly lights, models, shake and decals, with particles as one action among them. Monster effects wait for Phase 5.
