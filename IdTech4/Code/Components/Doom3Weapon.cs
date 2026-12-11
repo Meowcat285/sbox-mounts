@@ -921,6 +921,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		UpdateModelParms();
 		UpdateSmoke();
 		UpdateStrike();
+		UpdateBrass();
 	}
 
 	protected override bool OnDrop()
