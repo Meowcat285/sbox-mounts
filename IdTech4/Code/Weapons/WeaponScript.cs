@@ -143,6 +143,12 @@ public sealed class WeaponScript : IScriptEventHandler
 	readonly ScriptThread thread;
 	readonly ScriptField attack, reload, netReload, netEndReload, netFiring, raise, lower;
 
+	/// <summary>Where the holder's torso animations go; with it set, the player's torso script runs with the weapon (see <see cref="TorsoScript"/>).</summary>
+	public ITorsoWorld TorsoWorld { get; set; }
+
+	/// <summary>The holder's torso channel, while the script runs and <see cref="TorsoWorld"/> is set.</summary>
+	public TorsoScript Torso { get; private set; }
+
 	/// <summary>Whether its script object is made and runs (idWeapon +0x6C4).</summary>
 	public bool IsLinked { get; private set; }
 
@@ -234,6 +240,8 @@ public sealed class WeaponScript : IScriptEventHandler
 		IsLinked = true;
 		idealState = null;
 		State = "";
+		Torso = TorsoWorld is null ? null : new TorsoScript( Runtime, TorsoWorld, Owner, Entity );
+		Torso?.BeginWeaponFrame( time, false );
 		if ( Type.FindMethod( "init" ) is { } init )
 		{
 			Runtime.SetFunction( thread, init, Entity );
@@ -257,6 +265,8 @@ public sealed class WeaponScript : IScriptEventHandler
 		}
 		Runtime.Kill( thread );
 		Runtime.KillOwnedBy( this );
+		Torso?.Stop();
+		Torso = null;
 		IsLinked = false;
 		idealState = null;
 		heldProjectile = null;
@@ -302,6 +312,12 @@ public sealed class WeaponScript : IScriptEventHandler
 		if ( input.Reload )
 			Set( reload, true );
 
+		// The player's torso runs before its weapon update (dhewm3's trace: the weapon's Fire on tic 180, Torso_Fire on 181,
+		// which sees AI_WEAPON_FIRED from the shot before the next update clears it). Then the start of the weapon update:
+		// the torso's AI_RELOAD (and ReloadWeapon), AI_WEAPON_FIRED cleared.
+		Torso?.Update( time );
+		Torso?.BeginWeaponFrame( time, Status == WeaponStatus.Reloading );
+
 		if ( first )
 		{
 			// 0x1007a0a0: the new weapon's def taken, then Raise (0x100a13d0), which sets WEAPON_RAISEWEAPON.
@@ -335,11 +351,17 @@ public sealed class WeaponScript : IScriptEventHandler
 				if ( AmmoInClip() == 0 && AmmoAvailable() == 0 )
 					World.NextBestWeapon();
 				else
+				{
+					// 0x1007921d: AI_ATTACK_HELD on, then the attack begins.
+					Torso?.AttackHeld( true );
 					BeginAttack();
+				}
 			}
 		}
 		else if ( wasAttacking )
 		{
+			// 0x1007a1ac: AI_ATTACK_HELD off on release.
+			Torso?.AttackHeld( false );
 			EndAttack();
 		}
 		wasAttacking = input.Attack;
@@ -592,13 +614,15 @@ public sealed class WeaponScript : IScriptEventHandler
 				Status = WeaponStatus.Holstered;
 				Set( lower, false );
 				return true;
-			case "weaponRising": // 0x100a2b60 (and the owner's body animation, not done here)
+			case "weaponRising": // 0x100a2b60, and the owner's RaiseWeapon (0x1006D4C0)
 				Status = WeaponStatus.Rising;
 				Set( lower, false );
+				Torso?.RaiseWeapon();
 				return true;
-			case "weaponLowering": // 0x100a2b90
+			case "weaponLowering": // 0x100a2b90, and the owner's LowerWeapon (0x1006D4A0)
 				Status = WeaponStatus.Lowering;
 				Set( raise, false );
+				Torso?.LowerWeapon();
 				return true;
 			case "useAmmo": // 0x1009f9c0: powerAmmo spends the amount itself, else the amount times what a shot needs
 			{
@@ -696,6 +720,8 @@ public sealed class WeaponScript : IScriptEventHandler
 				c.Return( heldProjectile );
 				return true;
 			case "melee":
+				// The owner's fire feedback (0x10070400, from 0x100a5b5d), then the swing.
+				Torso?.WeaponFired();
 				c.Return( World.Melee() );
 				return true;
 			case "getWorldModel": // 0x100a3100
@@ -772,6 +798,8 @@ public sealed class WeaponScript : IScriptEventHandler
 			Spend( amount, World.PowerAmmo ? amount : 1 );
 		}
 		heldProjectile = null;
+		// The owner's fire feedback (0x10070400, from 0x100a74b7): AI_WEAPON_FIRED for the torso.
+		Torso?.WeaponFired();
 		World.LaunchProjectiles( count, spread, fuseOffset, launchPower, damagePower );
 	}
 
@@ -850,7 +878,8 @@ public sealed class WeaponScript : IScriptEventHandler
 					c.Return( weapon.wasAttacking ? 1f : 0f );
 					return true;
 			}
-			return false;
+			// The player's own script (its torso) calls the actor's animation events.
+			return weapon.Torso?.TryCall( ref c ) ?? false;
 		}
 	}
 

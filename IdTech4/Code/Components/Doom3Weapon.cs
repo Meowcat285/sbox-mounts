@@ -261,15 +261,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( model is null || model.IsError )
 			return;
 
-		var bone = holder.GetBoneObject( HoldBone ) ?? holder.GameObject;
+		// Its origin at the player's attach joint (the def's joint_attach), as the game binds it. With the marine's own holds
+		// (Doom3Weapon.Holds.cs) the hold bone is that joint, turned as the marine's animations turn it, so the model sits on
+		// it as it is (the rocket launcher on the left hand's). Otherwise (an NPC, or a body without the hold slot) it's held
+		// in one of the engine's stances, turned to point along the hand bone by its idle pose (HandTurn).
+		bool held = UsesHolds( holder );
+		var bone = holder.GetBoneObject( held ? Holds.HoldBone : HoldBone ) ?? holder.GameObject;
 		var go = new GameObject( bone, true, DisplayName );
 		go.Flags |= GameObjectFlags.NotNetworked | GameObjectFlags.NotSaved;
-		// Its origin at the hand bone, as the game puts it at the player's attach joint (the def's joint_attach). How each
-		// weapon is turned in the hand comes, in the game, from the player's own weapon animations moving those joints: in the
-		// marine's bind pose (spplayer.md5mesh) the pistol's, shotgun's, machinegun's, plasma gun's, grenade's, chainsaw's
-		// and flashlight's joints are one and the same. The engine's bodies have one hand bone and their own poses, so each
-		// model is turned to point along it by its idle pose (HandTurn), then by WorldModelAngles.
-		go.LocalTransform = new Transform( 0, WorldModelAngles.ToRotation() * HandTurn( weapon ) );
+		go.LocalTransform = new Transform( 0, WorldModelAngles.ToRotation() * (held ? Rotation.Identity : HandTurn( weapon )) );
 		var renderer = go.AddComponent<SkinnedModelRenderer>();
 		renderer.Model = model;
 		renderer.UseAnimGraph = false;

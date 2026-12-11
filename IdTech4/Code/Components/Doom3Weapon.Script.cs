@@ -96,6 +96,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		// Sounds first: its destroy may start one (the chainsaw's putaway).
 		StopAllSounds();
 		StopScript();
+		ReleaseHold();
 		flashlightOn = false;
 		base.OnHolstered();
 	}
@@ -104,6 +105,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	{
 		StopAllSounds();
 		StopScript();
+		ReleaseHold();
 		// Casings still to come are dropped: OnUpdate stops while it's put away, and they'd come out when it's taken out again
 		brassPending = 0;
 		if ( flashlight.IsValid() ) flashlight.Enabled = false;
@@ -133,6 +135,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	protected override void OnDestroy()
 	{
 		StopScript();
+		ReleaseHold();
 		DestroyWorldModel();
 		base.OnDestroy();
 	}
@@ -202,6 +205,9 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			return false;
 		}
 		script = new WeaponScript( runtime, type, this, $"{Definition}_weapon" );
+		// The holder's torso runs with it, for the third-person holds.
+		if ( Holds is not null )
+			script.TorsoWorld = this;
 		return true;
 	}
 
