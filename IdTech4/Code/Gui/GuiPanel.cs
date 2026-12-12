@@ -447,7 +447,7 @@ public class GuiPanel : Panel
 	internal GuiTextLayout? Text { get; private set; }
 
 	/// <summary>Where its text is in the GUI's <see cref="GuiTextAtlas"/>, and as what (drawn glyph by glyph if that isn't its text now).</summary>
-	internal (Texture Texture, Rect Region, float Density, GuiTextLayout Layout)? Atlas { get; set; }
+	internal (Texture Texture, Rect Region, Vector2 Density, GuiTextLayout Layout)? Atlas { get; set; }
 
 	string fontName;
 	GuiFont font;
@@ -560,8 +560,8 @@ public class GuiPanel : Panel
 		{
 			// The atlas, placed so that the text's region of it lands on the clip rect.
 			var texture = atlas.Texture;
-			painter.Fill = Fill.Image( texture, color, Length.Pixels( texture.Width / atlas.Density ), Length.Pixels( texture.Height / atlas.Density ),
-				Length.Pixels( -atlas.Region.Left / atlas.Density ), Length.Pixels( -atlas.Region.Top / atlas.Density ) );
+			painter.Fill = Fill.Image( texture, color, Length.Pixels( texture.Width / atlas.Density.x ), Length.Pixels( texture.Height / atlas.Density.y ),
+				Length.Pixels( -atlas.Region.Left / atlas.Density.x ), Length.Pixels( -atlas.Region.Top / atlas.Density.y ) );
 			painter.Rect( layout.Clip );
 			return;
 		}

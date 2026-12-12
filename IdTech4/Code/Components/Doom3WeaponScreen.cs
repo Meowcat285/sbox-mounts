@@ -131,6 +131,27 @@ public sealed class Doom3WeaponScreen : Component
 		return true;
 	}
 
+	/// <summary>
+	/// Halves the text to the size the screen shows it (<see cref="GuiTextAtlas.Halvings"/>), each way: how many screen pixels
+	/// a GUI unit takes along the GUI's top edge (<paramref name="across"/>) and side (<paramref name="down"/>), about its
+	/// middle. Weapon screens are seen at a slant, so one way is squeezed: the machinegun's is about 0.2 pixels a unit across
+	/// and 0.1 down in the editor's 1138x630 view.
+	/// </summary>
+	void FitText( Vector3 middle, Vector3 across, Vector3 down )
+	{
+		if ( Scene.Camera is not { } camera )
+			return;
+		var left = camera.PointToScreenPixels( middle - across * 0.5f, out bool behind1 );
+		var right = camera.PointToScreenPixels( middle + across * 0.5f, out bool behind2 );
+		var top = camera.PointToScreenPixels( middle - down * 0.5f, out bool behind3 );
+		var bottom = camera.PointToScreenPixels( middle + down * 0.5f, out bool behind4 );
+		if ( behind1 || behind2 || behind3 || behind4 )
+			return;
+		var current = atlas.Halvings;
+		atlas.Halvings = (GuiTextAtlas.HalvingsFor( left.Distance( right ) / Doom3Gui.Width, current.Across ),
+			GuiTextAtlas.HalvingsFor( top.Distance( bottom ) / Doom3Gui.Height, current.Down ));
+	}
+
 	/// <summary>The skew last put on the root panel (see <see cref="Place"/>).</summary>
 	float skew = float.NaN;
 
@@ -174,6 +195,8 @@ public sealed class Doom3WeaponScreen : Component
 		// The panel takes the object's transform in its own OnPreRender, which may have run already this frame.
 		if ( Components.Get<Sandbox.WorldPanel>()?.GetPanel() is Sandbox.UI.WorldPanel panel )
 			panel.Transform = transform;
+
+		FitText( middle, a, d );
 
 		// A GUI point (u, v) is at the top-left corner + a·u/640 + d·v/480 = the rectangle's own point (u + k·v, v), k = 640c/480.
 		float k = c * Doom3Gui.Width / Doom3Gui.Height;
