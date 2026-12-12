@@ -74,7 +74,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Radius = 0,
 		};
 		Npc = Npc with { MaxRange = weapon.Melee is not null ? weapon.MeleeDistance : Npc.MaxRange };
-		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda");
+		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda" or "weapon_soulcube");
 	}
 
 	/// <summary>How the engine's bodies hold each of them.</summary>
@@ -628,7 +628,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		var origin = LaunchOrigin( projectile.LaunchFromBarrel ? GameBarrel : eye.Position, eye, projectile );
 		var velocity = Holder is PlayerController holder ? holder.Velocity : Vector3.Zero;
 		count = Math.Clamp( count, 1, 64 );
-		TraceProjectiles( projectile, count, origin - eye.Position, eye.Rotation, launchPower );
+		// The soul cube's own launch moves it on (Doom3Projectile.SoulCubeStart), before dhewm3's record of it
+		var traced = Doom3Projectile.IsSoulCube( projectile ) ? Doom3Projectile.SoulCubeStart( projectile, origin, eye.Rotation.Forward ) : origin;
+		TraceProjectiles( projectile, count, traced - eye.Position, eye.Rotation, launchPower );
 		HostLaunch( projectile.Name, origin, eye.Rotation, count, spread, fuseOffset, launchPower, damagePower, velocity );
 		ShootEffects();
 	}

@@ -14,11 +14,12 @@ namespace IdTech4;
 /// whoever launched it, whose speed it starts with, and bullets are projectiles like any other. One that can't be
 /// seen or heard in flight, such as a bullet, is flown on the host alone. How hard a direct hit pushes isn't taken from
 /// the game. Its models (with the BFG's second one and tracers, see <see cref="BuildVisuals"/>), trail, detonation
-/// particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>, <see cref="DetonationEffect"/>); its
-/// debris, decals, angular velocity and the BFG's beams aren't.
+/// particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>, <see cref="DetonationEffect"/>), and so are
+/// the BFG's beams (Doom3Projectile.Bfg.cs) and the soul cube's flight (Doom3Projectile.SoulCube.cs); its debris, decals
+/// and angular velocity aren't.
 /// </remarks>
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
-public sealed class Doom3Projectile : Component, Component.ICollisionListener
+public sealed partial class Doom3Projectile : Component, Component.ICollisionListener
 {
 	/// <summary>What the game multiplies every light by (<c>r_lightScale</c>).</summary>
 	const float LightScale = 2;
@@ -101,6 +102,8 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 		projectile.LaunchVelocity = projectile.Velocity;
 		projectile.DamagePower = damagePower;
 		projectile.fuse = MathF.Max( description.Fuse - fuseOffset, 0 );
+		if ( IsSoulCube( description ) )
+			projectile.LaunchSoulCube( description, origin, rotation.Forward );
 		if ( seen )
 			go.NetworkSpawn();
 		return projectile;
@@ -235,8 +238,12 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 	{
 		if ( !IsProxy && Description is { } flown && Tumbles( flown ) )
 			MakeBody( flown );
+		if ( !IsProxy && IsBfg( Description ) )
+			LaunchBeams( Description );
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
+		if ( IsBfg( description ) )
+			StartBeams( description );
 		trailStartMs = Doom3ParticleSystem.SmokeNow;
 		trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
 		firstTrail = true;
@@ -255,6 +262,7 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 
 	protected override void OnDestroy()
 	{
+		StopBeams();
 		RemoveBodyFilters();
 		if ( fly.IsValid() )
 			fly.Stop();
@@ -573,7 +581,7 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 
 	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
 	bool FliesStraight => LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
-		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor);
+		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) && !IsSoulCube( straight );
 
 	/// <summary>
 	/// Has the engine draw the models' blended surfaces, once per scene object (a renderer can make its scene object again).
@@ -609,6 +617,16 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 				GameObject.Destroy();
 			return;
 		}
+
+		// The soul cube steers itself and passes through everything (see Doom3Projectile.SoulCube.cs)
+		if ( soul is not null )
+		{
+			FlySoulCube( description );
+			return;
+		}
+
+		// The BFG's beams damage the first of their targets every 333 ms (Doom3Projectile.Bfg.cs)
+		DamageBeams( description );
 
 		// A tumbling one is flown by its rigid body (MakeBody)
 		if ( body.IsValid() )
@@ -685,6 +703,7 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 		RemoveBodyFilters();
 		if ( body.IsValid() )
 			body.MotionEnabled = false;
+		ExplodeBeams( description );
 
 		if ( hit is { } tr && description.Damage is { } damage )
 		{
@@ -717,9 +736,9 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 		}
 		BroadcastExplode( position, sound, effect, axis, diversity, seconds );
 
-		// Long enough for everyone to see its light fade.
+		// Long enough for everyone to see its light fade, and the BFG's beams for their 750 ms.
 		GameObject.Enabled = true;
-		Invoke( MathF.Max( description.ExplodeLightFadeTime, 0.1f ) + 0.1f, GameObject.Destroy );
+		Invoke( MathF.Max( MathF.Max( description.ExplodeLightFadeTime, 0.1f ) + 0.1f, BeamTargets.Count > 0 ? 0.85f : 0 ), GameObject.Destroy );
 	}
 
 	/// <summary>
@@ -750,6 +769,7 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 			modelTwo.GameObject.Enabled = false;
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
+		BeamsExploded( description, position );
 		if ( Game.FindSound( sound ) is { } shader )
 			Sound.Play( shader, position );
 		// idProjectile::Explode (gamex86.dll 0x1008fd03..0x1008fe75): a light only with an explode light material; a point
@@ -810,6 +830,10 @@ public sealed class Doom3Projectile : Component, Component.ICollisionListener
 		var path = PathNow();
 		UpdateVisuals( path );
 		UpdateTrail( path );
+		if ( !exploded )
+			UpdateBeams( path.Valid ? path.Position : WorldPosition );
+		else if ( beamDraw is not null && Time.NowDouble >= beamsEndAt )
+			beamDraw.Clear();
 		if ( fadeStart < 0 || !light.IsValid() || Description is not { } description )
 			return;
 		DrawExplodeLight( description );

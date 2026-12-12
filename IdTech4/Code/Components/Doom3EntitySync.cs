@@ -401,6 +401,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			builtLoad = -1;
 			// Whatever it was told to load has taken the old map away; what comes next is matched when its worldspawn is there.
 			switching = false;
+			// Unless the host has no Doom 3 map now: then nothing comes, and this machine is already where the host is
+			if ( !IsAuthority && hostMapName is { Length: 0 } )
+				Follow();
 		}
 		if ( IsAuthority && !Scene.IsEditor && hostWorld == world )
 			HostMapLeft();
@@ -477,11 +480,18 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Forget();
 			builtLoad = -2;
 		}
+		// Load 0 is the host's session before its first Doom 3 map (MapStarted counts from 1), which sends no record 14: with no
+		// map here either, both are on no Doom 3 map, and what's spawned outside any map (a weapon's, Doom3Spawner.MountKey)
+		// is of that
+		if ( load == 0 && !world.IsValid() )
+			builtLoad = 0;
 		if ( builtLoad != load )
 		{
 			awaiting = true;
 			awaitingSince = 0;
 		}
+		else
+			awaiting = false;
 	}
 
 	/// <summary>
@@ -501,8 +511,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			builtLoad = hostLoad;
 			return;
 		}
-		// The host has no Doom 3 map and neither has this machine: nothing to follow (other maps are the engine's business).
-		if ( switching || !hostHasMap && !world.IsValid() )
+		// The host has no Doom 3 map and neither has this machine: nothing to follow (other maps are the engine's business),
+		// and the host's records of this load (what's spawned outside any map) are this machine's too.
+		if ( !hostHasMap && !world.IsValid() )
+		{
+			builtLoad = hostLoad;
+			awaiting = false;
+			return;
+		}
+		if ( switching )
 			return;
 		if ( FindInstance() is not { } instance || hostHasMap && string.IsNullOrEmpty( hostMapPath ) )
 		{
@@ -1407,7 +1424,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			return;
 		var map = world.IsValid() ? world : Scene.GetAllComponents<Doom3Entity>().FirstOrDefault( x => x.IsWorld && x.IsValid() );
 		if ( map is null )
+		{
+			// Spawned outside any map (a weapon's spawn on an s&box map): its keys name its mount
+			if ( t.SpawnKeys.GetValueOrDefault( Doom3Spawner.MountKey ) is { Length: > 0 } ident && Sandbox.Mounting.Directory.Get( ident ) is IdTech4Mount mount )
+				Doom3Spawner.Get( Scene )?.Build( mount, null, t.Number, t.SpawnKeys );
 			return;
+		}
 		Doom3Spawner.Get( Scene )?.Build( map.Game, map, t.Number, t.SpawnKeys );
 	}
 

@@ -193,10 +193,12 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			ResetEntityGui();
 			script.Construct( timeMs );
 			script.Tick( timeMs, input with { WantsSwitch = false }, true );
+			SendSpawns( timeMs );
 			UpdateNozzle( timeMs );
 			return;
 		}
 		bool holstered = script.Tick( timeMs, input );
+		SendSpawns( timeMs );
 		UpdateNozzle( timeMs );
 		if ( holstered )
 			CompleteSwitch( switchTarget );
@@ -431,8 +433,31 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	string IWeaponWorld.IdealWeapon => switchPending ? (switchTarget as Doom3Weapon)?.Definition ?? "" : Definition;
 
-	/// <summary>Kept only for the PDA, whose script is the only one that asks (see <c>Doom3Weapon.Pda.cs</c>).</summary>
-	string IWeaponWorld.PreviousWeapon => IsPda ? PdaPreviousWeapon : "";
+	/// <summary>Kept only for the PDA and the soul cube, the only ones that use it (see <c>Doom3Weapon.Pda.cs</c>).</summary>
+	string IWeaponWorld.PreviousWeapon => RemembersPrevious ? PdaPreviousWeapon : "";
+
+	/// <summary>
+	/// SelectWeapon( previousWeapon, false ) (0x10071120) for the soul cube: nothing with no previous weapon (a weapon number
+	/// out of range), or for one no longer carried; one with no ammo only if its <c>weaponN_allowempty</c> is set
+	/// (0x100712c3..0x100712fe). A previous item that isn't a Doom 3 weapon is taken out as the PDA's would be.
+	/// </summary>
+	void IWeaponWorld.SelectPreviousWeapon()
+	{
+		if ( !previousItem.IsValid() || previousItem == this || previousItem.Inventory != Inventory )
+			return;
+		if ( previousItem is Doom3Weapon { Weapon: { } description } weapon && weapon.UsesAmmo
+			&& weapon.AmmoCount / Math.Max( description.AmmoRequired, 1 ) <= 0 && !PlayerFlag( description.Slot, "allowempty" ) )
+			return;
+		RequestSwitch( previousItem );
+	}
+
+	/// <summary>A <c>weaponN_*</c> flag of the player's entityDef.</summary>
+	bool PlayerFlag( int slot, string flag ) =>
+		slot >= 0 && Game?.Decls.Entities.GetValueOrDefault( "player_doommarine" ) is { } player
+		&& Game.Decls.ValueOf( player, $"weapon{slot}_{flag}" )?.Trim() is { Length: > 0 } value && value != "0";
+
+	/// <summary>No Doom 3 HUD in the mount: its soul cube events (<c>soulCubeNotReady</c>, <c>soulCubeReady</c>) go nowhere.</summary>
+	void IWeaponWorld.HudEvent( string name ) { }
 
 	void IWeaponWorld.SelectWeapon( string definition )
 	{

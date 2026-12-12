@@ -113,6 +113,22 @@ public interface IWeaponWorld
 	/// <summary>Radius damage from the weapon by a damage entityDef.</summary>
 	void RadiusDamage( string damage );
 
+	/// <summary>
+	/// <c>sys.spawn</c> from the weapon's script (the BFG's overcharge and the grenade's explosion in the hand): an entity made
+	/// from spawn args that have its <c>classname</c>, given back as what the script's events on it go to; null if nothing
+	/// could be made.
+	/// </summary>
+	IScriptEventHandler Spawn( Dictionary<string, string> args ) => null;
+
+	/// <summary>
+	/// The player's SelectWeapon( previousWeapon, false ) (base gamex86.dll 0x10071120), which FireWeapon calls for the soul
+	/// cube (0x1007927f): the weapon held before, if it's still carried and has ammo or may be taken out empty.
+	/// </summary>
+	void SelectPreviousWeapon() { }
+
+	/// <summary>A named event on the owner's HUD (<c>soulCubeNotReady</c>). The mount has no Doom 3 HUD; traces see it.</summary>
+	void HudEvent( string name ) { }
+
 	/// <summary>The script went to a state (for traces).</summary>
 	void StateChanged( string state ) { }
 
@@ -285,6 +301,15 @@ public sealed class WeaponScript : IScriptEventHandler
 			Runtime.RunHostThread( thread );
 		}
 		Runtime.Kill( thread );
+		// Threads its script started on a function of no object (doom_util's delayRemoveThread, which removes the BFG's
+		// overcharge explosion 2 s on) aren't the weapon's: the game's weapon has only its own thread, which is all that its
+		// script object's end stops, so they carry on (an assumption from the scripts' form, not traced). Those running on
+		// its object end with it.
+		foreach ( var started in Runtime.Threads )
+		{
+			if ( started is { IsDone: false } && started != thread && started.Owner == this && started.Self is null )
+				started.Owner = null;
+		}
 		Runtime.KillOwnedBy( this );
 		Torso?.Stop();
 		Torso = null;
@@ -386,6 +411,14 @@ public sealed class WeaponScript : IScriptEventHandler
 					// 0x1007921d: AI_ATTACK_HELD on, then the attack begins.
 					Torso?.AttackHeld( true );
 					BeginAttack();
+					// 0x10079259: the soul cube (the slot found by the name "weapon_soulcube", +0x1420) as the current weapon:
+					// the HUD's "soulCubeNotReady" and SelectWeapon( previousWeapon, false ), every frame the button is held. Its
+					// Fire plays out and ends holstered, and the previous weapon is taken out.
+					if ( string.Equals( World.Definition, SoulCube, StringComparison.OrdinalIgnoreCase ) )
+					{
+						World.HudEvent( "soulCubeNotReady" );
+						World.SelectPreviousWeapon();
+					}
 				}
 			}
 		}
@@ -906,13 +939,29 @@ public sealed class WeaponScript : IScriptEventHandler
 		return end > 0 && float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : 0;
 	}
 
+	/// <summary>The soul cube's entityDef, which the player's FireWeapon looks for by name.</summary>
+	public const string SoulCube = "weapon_soulcube";
+
 	/// <summary>
 	/// The <c>sys.</c> events weapon scripts call that need the world: <c>radiusDamage</c> from the weapon (the grenade in
-	/// the hand, the BFG's overcharge). <c>sys.spawn</c> is left out of the weapons' runtime (it would make a map entity on
-	/// whichever machine runs the script), so their explosion entities are nothing.
+	/// the hand, the BFG's overcharge) and <c>sys.spawn</c> (their explosion entities), which goes to the weapon's world
+	/// (<see cref="IWeaponWorld.Spawn"/>: on the host, from whichever machine runs the script) rather than making a map
+	/// entity on that machine.
 	/// </summary>
 	public static void AddSystemNatives( ScriptRuntime runtime )
 	{
+		// idThread::Event_SpawnEntity (0x101411a0): the calling thread's spawn args with "classname" set, spawned, then
+		// cleared whatever happened. The weapon's world makes it (on the host, see Doom3Weapon.Spawn.cs).
+		runtime.SetSystemNative( "spawn", static ( ref ScriptCall c ) =>
+		{
+			var args = c.Thread.SpawnArgs;
+			args["classname"] = c.String( 0 );
+			ScriptEntity made = null;
+			if ( c.Thread.Owner is WeaponScript weapon && weapon.World.Spawn( new Dictionary<string, string>( args, StringComparer.OrdinalIgnoreCase ) ) is { } handler )
+				made = new ScriptEntity( $"{c.String( 0 )}_spawned", handler );
+			args.Clear();
+			c.Return( made );
+		} );
 		runtime.SetSystemNative( "radiusDamage", static ( ref ScriptCall c ) =>
 		{
 			if ( c.Entity( 1 )?.Handler is WeaponScript weapon )

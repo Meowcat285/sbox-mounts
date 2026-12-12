@@ -162,6 +162,21 @@ public sealed record ProjectileDescription
 	/// <summary>Milliseconds it stays after it detonates (<c>remove_time</c>, default 1500).</summary>
 	public int RemoveTime { get; init; } = 1500;
 
+	/// <summary>Every key of its entityDef (and those it inherits), for what only one class reads (the soul cube's, the BFG's).</summary>
+	public IReadOnlyDictionary<string, string> Args { get; init; } = new Dictionary<string, string>();
+
+	/// <summary>A number from <see cref="Args"/> (idDict::GetFloat: what it starts with), or <paramref name="fallback"/> without it.</summary>
+	public float ArgFloat( string key, float fallback ) =>
+		Args.TryGetValue( key, out var text ) && Lexer.TryParse( text.Trim().Split( ' ', '\t' )[0], out float value ) ? value : fallback;
+
+	/// <summary>A vector from <see cref="Args"/> (idDict::GetVector: three numbers, missing ones 0), or the default's.</summary>
+	public Vector3 ArgVector( string key, string fallback )
+	{
+		var parts = (Args.TryGetValue( key, out var text ) ? text : fallback).Split( (char[])[' ', '\t'], StringSplitOptions.RemoveEmptyEntries );
+		float At( int i ) => i < parts.Length && Lexer.TryParse( parts[i], out float v ) ? v : 0;
+		return new Vector3( At( 0 ), At( 1 ), At( 2 ) );
+	}
+
 	/// <summary>Whether it's a bullet: it isn't seen, so where it goes is all there is to it.</summary>
 	public bool IsBullet => Model is null && Splash is null;
 
@@ -299,14 +314,15 @@ public sealed record WeaponDescription
 public static class WeaponDecls
 {
 	/// <summary>
-	/// The script objects of the weapons that are implemented: those of the base game but the soul cube (its projectile is
-	/// a monster). Each runs its own script on the VM; the PDA's (<c>item_pda</c>) opens its screen through the owner's
-	/// <c>openPDA</c> (see <c>Doom3Pda</c>).
+	/// The script objects of the weapons that are implemented: those of the base game. Each runs its own script on the VM;
+	/// the PDA's (<c>item_pda</c>) opens its screen through the owner's <c>openPDA</c> (see <c>Doom3Pda</c>), and the soul
+	/// cube's projectile is an idSoulCubeMissile (see <c>Doom3Projectile.SoulCube.cs</c>).
 	/// </summary>
 	public static readonly HashSet<string> Supported = new( StringComparer.OrdinalIgnoreCase )
 	{
 		"weapon_fists", "weapon_flashlight", "weapon_chainsaw", "weapon_pistol", "weapon_shotgun", "weapon_machinegun",
 		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg", "item_pda",
+		"weapon_soulcube",
 	};
 
 	/// <summary>The PDA's entityDef (<c>def_weapon12</c> of the player).</summary>
@@ -449,6 +465,8 @@ public static class WeaponDecls
 			Effects = WithPrefix( decls, entity, "smoke_" ).Concat( WithPrefix( decls, entity, "model_" ) ).ToDictionary( x => x.Key.ToLowerInvariant(), x => x.Value.Trim() ),
 			DetonationAxis = NonEmpty( Value( "detonation_axis" ) ) is { } axis ? Vector( axis ) : null,
 			RemoveTime = (int)Number( Value( "remove_time" ), 1500 ),
+			Args = decls.KeysOf( entity ).Where( x => !x.Equals( "inherit", StringComparison.OrdinalIgnoreCase ) )
+				.Distinct( StringComparer.OrdinalIgnoreCase ).ToDictionary( x => x, Value, StringComparer.OrdinalIgnoreCase ),
 		};
 	}
 

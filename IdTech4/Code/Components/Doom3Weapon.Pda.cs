@@ -24,10 +24,16 @@ public sealed partial class Doom3Weapon
 
 	BaseInventoryComponent watchedInventory;
 
-	/// <summary>The PDA watches its inventory's switches, on every machine, to know what was held before it.</summary>
+	/// <summary>
+	/// Whether it needs the game's previous weapon: the PDA (its Lower selects it) and the soul cube (FireWeapon selects it
+	/// when the cube is fired, base gamex86.dll 0x1007927f).
+	/// </summary>
+	bool RemembersPrevious => IsPda || string.Equals( Definition, WeaponScript.SoulCube, StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>The PDA and the soul cube watch their inventory's switches, on every machine, to know what was held before them.</summary>
 	void WatchSwitches()
 	{
-		if ( !IsPda || Inventory is not { } inventory || watchedInventory == inventory )
+		if ( !RemembersPrevious || Inventory is not { } inventory || watchedInventory == inventory )
 			return;
 		UnwatchSwitches();
 		watchedInventory = inventory;
@@ -49,12 +55,8 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>Whether a weapon is one the game doesn't remember as previous (<c>weaponN_toggle</c>: the flashlight's).</summary>
-	bool IsToggle( BaseInventoryItem item )
-	{
-		if ( item is not Doom3Weapon { Weapon: { Slot: >= 0 } description } || Game?.Decls.Entities.GetValueOrDefault( "player_doommarine" ) is not { } player )
-			return false;
-		return Game.Decls.ValueOf( player, $"weapon{description.Slot}_toggle" )?.Trim() is { Length: > 0 } flag && flag != "0";
-	}
+	bool IsToggle( BaseInventoryItem item ) =>
+		(item as Doom3Weapon)?.IsPda == true || item is Doom3Weapon { Weapon: { Slot: >= 0 } description } && PlayerFlag( description.Slot, "toggle" );
 
 	/// <summary>
 	/// The PDA's <c>getPreviousWeapon</c> (0x100777b0): the previous weapon's entityDef, or with none the player's

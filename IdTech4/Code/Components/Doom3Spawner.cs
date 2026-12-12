@@ -100,6 +100,9 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		}
 		int number = NextNumber( world );
 		var keys = new Dictionary<string, string>( args, StringComparer.OrdinalIgnoreCase );
+		// Outside any map (a weapon's spawn on an s&box map) clients have no map to take the mount from: it goes with the keys
+		if ( !world.IsValid() )
+			keys[MountKey] = mount.Ident;
 		var entity = Build( mount, world, number, keys );
 		if ( entity is null )
 			return null;
@@ -107,6 +110,12 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		entity.ConstructScriptObject();
 		return entity;
 	}
+
+	/// <summary>
+	/// The key that names the mount of an entity spawned outside any map, sent with its keys so that clients can build it
+	/// (no entityDef or script reads a key of this name).
+	/// </summary>
+	internal const string MountKey = "_doom3_mount";
 
 	/// <summary>The only map's worldspawn in the scene, or null if there's none or several.</summary>
 	Doom3Entity OnlyWorld()
