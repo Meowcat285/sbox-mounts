@@ -113,7 +113,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			mount = game;
 			if ( resources.Load( GuiFile ) is not { } decl )
 				return;
-			gui = new GuiInstance( decl, new GuiState() ) { OnCommand = OnGuiCommand };
+			gui = new GuiInstance( decl, new GuiState() ) { OnCommand = OnGuiCommand, Fonts = resources.Font };
 			viewed.Clear();
 			activeEventSent = false;
 		}
@@ -219,10 +219,21 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		}
 		buttonDown = down;
 
+		// The wheel goes to the GUI as keys (the game sends a focused GUI all key events, and a list takes the wheel as
+		// its up and down arrows), and nothing else hears of it: no changing weapons behind the PDA.
+		float wheel = Input.MouseWheel.y;
+		if ( wheel != 0 )
+		{
+			var (taken, commands) = gui.Key( wheel > 0 ? GuiKey.Up : GuiKey.Down );
+			RunCommands( commands );
+			changed |= taken;
+		}
+
 		// Nothing else of the player's moves: no walking, turning, jumping, firing or using (Think and UpdateViewAngles).
 		Input.AnalogMove = default;
 		Input.AnalogLook = default;
 		Input.MouseDelta = default;
+		Input.MouseWheel = default;
 		foreach ( var action in Blocked )
 			Input.Clear( action );
 
@@ -236,7 +247,8 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		Draw();
 	}
 
-	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk"];
+	/// <summary>The actions the player's other code mustn't see while it's open; the slot actions are the wheel's by default.</summary>
+	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk", "SlotNext", "SlotPrev"];
 
 	// ---- Drawing
 
@@ -569,9 +581,27 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		StopMedia();
 		if ( string.IsNullOrEmpty( shader ) || Application.IsDedicatedServer || mount?.FindSound( shader ) is not { } sound )
 			return;
-		media = Sound.Play( sound );
-		if ( media.IsValid() )
-			media.SpacialBlend = 0;
+		media = PlayLocal( sound );
+	}
+
+	/// <summary>
+	/// A sound heard by this player alone, wherever they are, as the game's local sounds are. Sound.Play with no position
+	/// plays at the world's origin and keeps its distance falloff even with no spatial blend, so the PDA's video sound
+	/// (about 394 units of falloff) was silent anywhere but near the map's origin. These are set as the engine does for a
+	/// UI sound event.
+	/// </summary>
+	internal static SoundHandle PlayLocal( SoundEvent sound )
+	{
+		var handle = Sound.Play( sound );
+		if ( !handle.IsValid() )
+			return handle;
+		handle.ListenLocal = true;
+		handle.DistanceAttenuation = false;
+		handle.SpacialBlend = 0;
+		handle.OcclusionEnabled = false;
+		handle.AirAbsorption = false;
+		handle.ReverbEnabled = false;
+		return handle;
 	}
 
 	void StopMedia()
@@ -593,10 +623,6 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 					video.Reset();
 		}
 		else if ( command.Name == "localsound" && !Application.IsDedicatedServer && command.Arguments.FirstOrDefault() is { } shader && mount.FindSound( shader ) is { } sound )
-		{
-			var handle = Sound.Play( sound );
-			if ( handle.IsValid() )
-				handle.SpacialBlend = 0;
-		}
+			PlayLocal( sound );
 	}
 }

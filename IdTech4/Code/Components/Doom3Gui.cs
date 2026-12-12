@@ -316,11 +316,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		}
 		else if ( command.Name == "localsound" && hearsLocalSounds && !Application.IsDedicatedServer
 			&& command.Arguments.FirstOrDefault() is { } shader && mount.FindSound( shader ) is { } sound )
-		{
-			var handle = Sound.Play( sound );
-			if ( handle.IsValid() )
-				handle.SpacialBlend = 0;
-		}
+			Doom3Pda.PlayLocal( sound );
 	}
 
 	/// <summary>Whether the event being run is the local player's doing, so its local sounds are heard here.</summary>
@@ -338,7 +334,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			failed = true;
 			return false;
 		}
-		Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand };
+		Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand, Fonts = resources.Font };
 		return true;
 	}
 

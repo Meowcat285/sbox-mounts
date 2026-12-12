@@ -8,8 +8,8 @@ public enum GuiVariableKind { Number, Vector, Text }
 /// <summary>
 /// A window's variable: a property such as <c>rect</c> or <c>matcolor</c>, or one the GUI declares. It's a number,
 /// a vector of up to four, or text. Each part can be bound to an expression that's worked out each frame, or the
-/// whole of it can follow another variable (<c>matcolor "$flicker"</c>, <c>text "gui::gui_parm1"</c>). A transition
-/// moves it from one value to another over time.
+/// whole of it can follow another variable (<c>matcolor "$flicker"</c>, <c>text "gui::gui_parm1"</c>). A transition,
+/// which the window whose script started it runs (<see cref="GuiWindow"/>), moves it from one value to another over time.
 /// </summary>
 public sealed class GuiVariable
 {
@@ -20,9 +20,6 @@ public sealed class GuiVariable
 	/// <summary>The variable it follows, or the state value's name when it follows the GUI's state.</summary>
 	GuiVariable link;
 	string stateLink;
-	Transition transition;
-
-	sealed record Transition( float[] From, float[] To, float Start, float Duration, float Accel, float Decel );
 
 	public GuiVariable( GuiVariableKind kind, params float[] initial )
 	{
@@ -36,7 +33,7 @@ public sealed class GuiVariable
 	public int Parts => values.Length;
 
 	/// <summary>Whether it changes by itself, so has to be worked out again each frame.</summary>
-	public bool IsDynamic => bindings is not null || link is not null || stateLink is not null || transition is not null;
+	public bool IsDynamic => bindings is not null || link is not null || stateLink is not null;
 
 	public float this[int part] => Read( null, part );
 
@@ -163,11 +160,14 @@ public sealed class GuiVariable
 			values[i] = i < numbers.Length ? numbers[i] : 0;
 	}
 
-	/// <summary>Starts moving it from one value to another (each as text, as scripts give them).</summary>
-	public void StartTransition( string from, string to, float now, float duration, float accel, float decel, GuiInstance gui, GuiWindow window )
+	/// <summary>
+	/// Readies it for a transition from one value to another (each as text, as scripts give them), and gives them as
+	/// numbers; null for text, which doesn't move.
+	/// </summary>
+	internal (float[] From, float[] To)? StartTransition( string from, string to, GuiInstance gui, GuiWindow window )
 	{
 		if ( Kind == GuiVariableKind.Text )
-			return;
+			return null;
 		float[] Values( string text )
 		{
 			text = (text ?? "").Trim();
@@ -189,9 +189,26 @@ public sealed class GuiVariable
 			current[i] = Read( gui, i );
 		Clear();
 		current.CopyTo( values, 0 );
-		transition = new Transition( start, end, now, Math.Max( duration, 0 ), accel, decel );
-		if ( duration <= 0 )
-			Update( gui, window, now );
+		return (start, end);
+	}
+
+	/// <summary>Puts it <paramref name="fraction"/> of the way through a transition.</summary>
+	internal void MoveBetween( float[] from, float[] to, float fraction )
+	{
+		for ( int i = 0; i < values.Length; i++ )
+			values[i] = from[i] + (to[i] - from[i]) * fraction;
+	}
+
+	/// <summary>
+	/// What the game does to a variable as an expression of its window names it bare while the file is read: it's
+	/// 0 from then on until something gives it a value. Only numbers were checked with dhewm3, so text is left as it
+	/// is, and so is one that's bound or follows another (which writes over it each frame anyway; not checked).
+	/// </summary>
+	public void Reset()
+	{
+		if ( Kind == GuiVariableKind.Text || IsDynamic )
+			return;
+		Array.Clear( values );
 	}
 
 	void Clear()
@@ -199,10 +216,9 @@ public sealed class GuiVariable
 		bindings = null;
 		link = null;
 		stateLink = null;
-		transition = null;
 	}
 
-	/// <summary>Works out what it's bound to and how far its transition is, at the GUI's time.</summary>
+	/// <summary>Works out what it's bound to, at the GUI's time.</summary>
 	public void Update( GuiInstance gui, GuiWindow window, float now )
 	{
 		if ( bindings is not null )
@@ -213,22 +229,13 @@ public sealed class GuiVariable
 					values[i] = binding.Evaluate( window );
 			}
 		}
-		if ( transition is { } t )
-		{
-			float fraction = t.Duration <= 0 ? 1 : Math.Clamp( (now - t.Start) / t.Duration, 0, 1 );
-			fraction = Ease( fraction, t.Accel, t.Decel );
-			for ( int i = 0; i < values.Length; i++ )
-				values[i] = t.From[i] + (t.To[i] - t.From[i]) * fraction;
-			if ( now - t.Start >= t.Duration )
-				transition = null;
-		}
 	}
 
 	/// <summary>
 	/// How far along a transition with acceleration and deceleration is, as parts of its time spent speeding up and
 	/// slowing down, with the speed steady between. Plain linear when both are 0.
 	/// </summary>
-	static float Ease( float t, float accel, float decel )
+	internal static float Ease( float t, float accel, float decel )
 	{
 		accel = Math.Clamp( accel, 0, 1 );
 		decel = Math.Clamp( decel, 0, 1 - accel );

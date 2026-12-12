@@ -47,6 +47,9 @@ public sealed class GuiState
 	}
 }
 
+/// <summary>The keys GUIs here hear of: the wheel comes as up and down, as a list makes it (0x535990).</summary>
+public enum GuiKey { Up, Down, PageUp, PageDown }
+
 /// <summary>
 /// A GUI that's running: its windows, its time and its state. Time is the GUI's own, in milliseconds, which is the
 /// game's time where it's shown (so GUIs that are the same file stay in step, as the game shares those that have no
@@ -63,6 +66,13 @@ public sealed class GuiInstance
 	public Action<GuiWindow, GuiCommand.Other> OnCommand { get; set; }
 
 	readonly Dictionary<string, GuiWindow> windows = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// The window whose expressions were worked out last. Doom3.exe keeps one set of worked-out values for the whole
+	/// GUI (0x172aed0, owner 0x172eed0), and a script's <c>if</c> uses them as they are while they're its window's
+	/// (<see cref="GuiWindow.Run"/>).
+	/// </summary>
+	internal GuiWindow RegisterOwner { get; set; }
 
 	public GuiInstance( GuiDecl decl, GuiState state )
 	{
@@ -130,13 +140,30 @@ public sealed class GuiInstance
 	/// The variable a name means, from a window: <c>Window::name</c> in that window, otherwise one of the window's own.
 	/// The GUI's state isn't a variable (see <see cref="ReadState"/>).
 	/// </summary>
+	/// <summary>
+	/// A window's variable that a script or expression names. Another window can't reach the variables a simple
+	/// window (<see cref="GuiWindow.IsSimple"/>) has beyond its drawing ones: checked with dhewm3, they read 0 and a
+	/// <c>set</c> of one does nothing, whether its file declares it or not (test GUIs f0–f2, e13), while gasline.gui's
+	/// <c>"ButtonPadLine::mouseover"</c>, whose window has scripts, works.
+	/// </summary>
 	public GuiVariable Find( GuiWindow from, GuiRef name, bool make = false )
 	{
 		if ( name.IsState )
 			return null;
 		var window = name.Window is null ? from : FindWindow( name.Window );
+		if ( window is not null && window != from && window.IsSimple && !SimpleVariables.Contains( name.Name ) )
+			return null;
 		return window?.Get( name.Name, make );
 	}
+
+	/// <summary>
+	/// What another window can name in a simple window: its drawing variables. <c>visible</c> was checked with dhewm3
+	/// (test GUI c3); the rest are assumed from what a simple window draws.
+	/// </summary>
+	static readonly HashSet<string> SimpleVariables = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"visible", "rect", "backcolor", "matcolor", "forecolor", "bordercolor", "textscale", "rotate", "text", "background",
+	};
 
 	public float ReadState( GuiRef name, int part )
 	{
@@ -207,7 +234,9 @@ public sealed class GuiInstance
 	{
 		CursorX = MathF.Max( CursorX + dx, 0 );
 		CursorY = MathF.Max( CursorY + dy, 0 );
-		if ( dx != -2000 && dy != -2000 && Desktop.Visible[0] != 0 && (Desktop.Get( "noevents" )?[0] ?? 0) == 0 )
+		if ( dx != -2000 && dy != -2000 && Dragging is { } dragged )
+			dragged.DragScroller( CursorY );
+		else if ( dx != -2000 && dy != -2000 && Desktop.Visible[0] != 0 && (Desktop.Get( "noevents" )?[0] ?? 0) == 0 )
 			Desktop.RouteMouse( CursorX, CursorY );
 		return TakeCommands();
 	}
@@ -224,9 +253,38 @@ public sealed class GuiInstance
 	public string MouseButton( bool down )
 	{
 		bool ran = false;
+		Dragging = null;
+		var focused = Focused;
+		Focused = null;
 		Desktop.MouseButton( down, CursorX, CursorY, ref ran );
+		Focused ??= focused;
 		return TakeCommands();
 	}
+
+	/// <summary>
+	/// The window that hears of keys: the list or edit field last clicked (0x54f520 gives focus to a window that can take
+	/// it when the mouse goes down on it). None until one is clicked.
+	/// </summary>
+	public GuiWindow Focused { get; internal set; }
+
+	/// <summary>The window whose scroll bar is held: the cursor moves its thumb until the button goes up (0x53e4f0).</summary>
+	internal GuiWindow Dragging { get; set; }
+
+	/// <summary>
+	/// A key went down, from HandleEvent: the focused window hears of it. The wheel is <see cref="GuiKey.Up"/> and
+	/// <see cref="GuiKey.Down"/>, as the list makes it. Gives whether a window took it and the commands their scripts gave.
+	/// </summary>
+	public (bool Taken, string Commands) Key( GuiKey key )
+	{
+		bool taken = Focused is { } focused && focused.Visible[0] != 0 && focused.Key( key );
+		return (taken, TakeCommands());
+	}
+
+	/// <summary>
+	/// Finds fonts by the names windows give (<c>font "fonts/an"</c>), for what depends on how tall text is (list rows,
+	/// scrolling); without it lines are taken as 16 high.
+	/// </summary>
+	public Func<string, GuiFont> Fonts { get; set; }
 
 	/// <summary>
 	/// It gained or lost focus, from Activate (0x53f2d0): <c>onActivate</c> or <c>onDeactivate</c> runs in every window.

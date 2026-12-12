@@ -43,6 +43,18 @@ public sealed class GuiWindowDecl
 	public List<(string Name, GuiValue Value)> Properties { get; } = [];
 	/// <summary>Names of the variables declared with <c>float</c>, <c>definefloat</c> or <c>definevec4</c>, and how many parts they have.</summary>
 	public Dictionary<string, int> Declared { get; } = [];
+	/// <summary>
+	/// The window's variables that Doom3.exe sets to 0 as it reads an expression naming them, each with how many of
+	/// <see cref="Properties"/> come before that; what the file gives them after that still counts. Checked with
+	/// dhewm3 on test GUIs: an expression's name (in an <c>if</c> of any script, a declaration's or a property's value,
+	/// quoted or not) does it when it's a bare name of the window's own (<c>"runonce"</c>; a child's bare name makes
+	/// the child its own variable), or names another window (<c>"T::x"</c>, any case) that is already read whole and
+	/// is a child of the desktop or inside one that is. It doesn't when the window comes later in the file or is
+	/// still being read (its own name, a parent's, the desktop's), nor for <c>"$x"</c>, <c>gui::</c> or a
+	/// <c>set</c>'s target. A variable bound to an expression is worked out again each frame, so it isn't seen.
+	/// Checked on test windows that were both simple and not (<see cref="Gui.GuiInstance.Find"/>).
+	/// </summary>
+	public List<(int Before, string Name)> Resets { get; } = [];
 	public List<GuiWindowDecl> Children { get; } = [];
 	/// <summary><c>onTime</c> scripts, in the order they're given.</summary>
 	public List<(int Time, GuiCommand[] Script)> Timeline { get; } = [];
@@ -91,7 +103,7 @@ public sealed class GuiDecl
 			var token = lexer.Next();
 			if ( !token.IsString && WindowKinds.Contains( token.Text ) )
 			{
-				var window = ParseWindow( token.Text, lexer, findTable );
+				var window = ParseWindow( token.Text, lexer, findTable, [], 0 );
 				desktop ??= window;
 				continue;
 			}
@@ -146,43 +158,57 @@ public sealed class GuiDecl
 			lexer.Expect( brace );
 	}
 
-	static GuiWindowDecl ParseWindow( string kind, Lexer lexer, Func<string, Table> findTable )
+	/// <param name="kind">The keyword it was declared with (<c>windowDef</c>, <c>listDef</c> …).</param>
+	/// <param name="lexer">The file, at the window's name.</param>
+	/// <param name="findTable">Finds a table decl by name.</param>
+	/// <param name="found">
+	/// The windows the game's parser can find by name so far (in the order it looks): those read whole that are the
+	/// desktop's children or inside one.
+	/// </param>
+	/// <param name="depth">0 for the desktop, 1 for its children …</param>
+	static GuiWindowDecl ParseWindow( string kind, Lexer lexer, Func<string, Table> findTable, List<GuiWindowDecl> found, int depth )
 	{
 		var name = lexer.Next().Text;
 		var window = new GuiWindowDecl { Kind = kind.ToLowerInvariant(), Name = name };
+		var names = new List<GuiRef>();
 		ExpectBrace( lexer, "{" );
 		while ( !TakeBrace( lexer, "}" ) )
 		{
+			int before = window.Properties.Count;
 			var token = lexer.Next();
 			var key = NameOf( token );
 			if ( !token.IsString && WindowKinds.Contains( key ) )
 			{
-				window.Children.Add( ParseWindow( key, lexer, findTable ) );
+				var child = ParseWindow( key, lexer, findTable, found, depth + 1 );
+				window.Children.Add( child );
+				if ( depth == 0 )
+					found.AddRange( child.All );
 			}
 			else if ( key == "ontime" )
 			{
 				int time = (int)lexer.ReadFloat();
-				window.Timeline.Add( (time, ParseScript( lexer, findTable )) );
+				window.Timeline.Add( (time, ParseScript( lexer, findTable, names )) );
 			}
 			else if ( key == "onnamedevent" )
 			{
 				var eventName = NameOf( lexer.Next() );
-				window.NamedEvents[eventName] = ParseScript( lexer, findTable );
+				window.NamedEvents[eventName] = ParseScript( lexer, findTable, names );
 			}
 			else if ( EventNames.Contains( key ) )
 			{
-				window.Events[key] = ParseScript( lexer, findTable );
+				window.Events[key] = ParseScript( lexer, findTable, names );
 			}
 			else if ( key is "float" or "definefloat" or "definevec4" or "vec4" or "vec2" or "vec3" or "int" or "bool" or "string" )
 			{
 				var variable = GuiRef.Parse( lexer.Next().Text ).Name;
 				int parts = key switch { "definevec4" or "vec4" => 4, "vec3" => 3, "vec2" => 2, _ => 1 };
 				window.Declared[variable] = parts;
-				window.Properties.Add( (variable, ParseValue( lexer, findTable )) );
+				window.Properties.Add( (variable, ParseValue( lexer, findTable, key == "string" ? null : names )) );
 			}
 			else if ( token.IsString || char.IsAsciiLetter( key[0] ) || key[0] == '_' )
 			{
-				window.Properties.Add( (key, ParseValue( lexer, findTable )) );
+				// Only the window variables the game reads as expressions; the rest it reads as a number or text.
+				window.Properties.Add( (key, ParseValue( lexer, findTable, ExpressionProperties.Contains( key ) ? names : null )) );
 			}
 			else if ( token.Text is "*" or "/" or ";" or "," )
 			{
@@ -192,28 +218,42 @@ public sealed class GuiDecl
 			{
 				throw new InvalidDataException( $"Unexpected {token.Text} on line {token.Line} in window {name}" );
 			}
+
+			// A property's own expression is read before it's given its value, so its names count before it.
+			foreach ( var variable in names )
+			{
+				if ( variable.Window is null )
+					window.Resets.Add( (before, variable.Name) );
+				else if ( found.Find( x => x.Name.Equals( variable.Window, StringComparison.OrdinalIgnoreCase ) ) is { } other )
+					other.Resets.Add( (other.Properties.Count, variable.Name) );
+			}
+			names.Clear();
 		}
 		return window;
 	}
 
+	/// <summary>The window variables whose values Doom3.exe reads as expressions (with the declared ones).</summary>
+	static readonly HashSet<string> ExpressionProperties = ["visible", "rect", "backcolor", "matcolor", "forecolor", "hovercolor",
+		"bordercolor", "textscale", "rotate", "noevents", "shear"];
+
 	/// <summary>One or more expressions, split by commas.</summary>
-	static GuiValue ParseValue( Lexer lexer, Func<string, Table> findTable )
+	static GuiValue ParseValue( Lexer lexer, Func<string, Table> findTable, List<GuiRef> names )
 	{
 		var first = lexer.Peek;
-		var parts = new List<GuiExpression> { GuiExpression.Parse( lexer, findTable, 0 ) };
+		var parts = new List<GuiExpression> { GuiExpression.Parse( lexer, findTable, 0, names: names ) };
 		while ( lexer.TryTake( "," ) )
-			parts.Add( GuiExpression.Parse( lexer, findTable, parts.Count ) );
+			parts.Add( GuiExpression.Parse( lexer, findTable, parts.Count, names: names ) );
 		var text = first.IsString && parts.Count == 1 && parts[0] is GuiExpression.Variable or GuiExpression.Constant ? first.Text : null;
 		return new GuiValue( parts.ToArray(), text );
 	}
 
 	/// <summary>A block of commands, or one command.</summary>
-	static GuiCommand[] ParseScript( Lexer lexer, Func<string, Table> findTable )
+	static GuiCommand[] ParseScript( Lexer lexer, Func<string, Table> findTable, List<GuiRef> names )
 	{
 		var commands = new List<GuiCommand>();
 		if ( !TakeBrace( lexer, "{" ) )
 		{
-			if ( ParseCommand( lexer, findTable ) is { } single )
+			if ( ParseCommand( lexer, findTable, names ) is { } single )
 				commands.Add( single );
 			return commands.ToArray();
 		}
@@ -221,23 +261,23 @@ public sealed class GuiDecl
 		{
 			if ( lexer.TryTake( ";" ) )
 				continue;
-			if ( ParseCommand( lexer, findTable ) is { } command )
+			if ( ParseCommand( lexer, findTable, names ) is { } command )
 				commands.Add( command );
 		}
 		return commands.ToArray();
 	}
 
-	static GuiCommand ParseCommand( Lexer lexer, Func<string, Table> findTable )
+	static GuiCommand ParseCommand( Lexer lexer, Func<string, Table> findTable, List<GuiRef> names )
 	{
 		var token = lexer.Next();
 		var name = NameOf( token );
 		if ( name == "if" && !token.IsString )
 		{
 			lexer.Expect( "(" );
-			var condition = GuiExpression.Parse( lexer, findTable );
+			var condition = GuiExpression.Parse( lexer, findTable, names: names );
 			lexer.Expect( ")" );
-			var then = ParseScript( lexer, findTable );
-			var otherwise = lexer.TryTake( "else" ) ? ParseScript( lexer, findTable ) : [];
+			var then = ParseScript( lexer, findTable, names );
+			var otherwise = lexer.TryTake( "else" ) ? ParseScript( lexer, findTable, names ) : [];
 			return new GuiCommand.If( condition, then, otherwise );
 		}
 

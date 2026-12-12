@@ -87,20 +87,30 @@ public sealed class GuiWindow : IGuiScope
 	}
 
 	/// <summary>
-	/// Gives the variables the values the file gives them, once all windows exist so they can follow each other.
-	/// Variables the file declares (<c>float "runonce" 1</c>) start at 0 whatever value is written after them: checked
-	/// with dhewm3 on test GUIs (quoted and bare names, <c>definefloat</c>, an expression, in a child window) and on
-	/// the game's storagecontrol.gui, whose <c>onEvent</c> only does what the game shows if <c>runonce</c> starts at 0.
+	/// Gives the variables the values the file gives them in its order, once all windows exist so they can follow each
+	/// other. Declared variables (<c>float "ddset" 1</c>) get theirs like any other; one that an expression of the
+	/// window names bare is set to 0 where that expression is (<see cref="GuiWindowDecl.Resets"/>), which is why
+	/// storagecontrol.gui's <c>runonce</c>, declared 1 and read as <c>if ("runonce" == 0)</c>, starts at 0.
 	/// </summary>
 	internal void Assign()
 	{
-		foreach ( var (name, value) in Decl.Properties )
+		var properties = Decl.Properties;
+		int reset = 0;
+		for ( int i = 0; i <= properties.Count; i++ )
 		{
-			bool declared = Decl.Declared.TryGetValue( name, out int parts );
-			if ( !variables.TryGetValue( name, out var variable ) )
-				variables[name] = variable = Make( name, parts );
-			if ( !declared )
-				variable.Assign( value, Gui, this );
+			for ( ; reset < Decl.Resets.Count && Decl.Resets[reset].Before == i; reset++ )
+			{
+				var name = Decl.Resets[reset].Name;
+				if ( !variables.TryGetValue( name, out var variable ) )
+					variables[name] = variable = Make( name, Decl.Declared.GetValueOrDefault( name ) );
+				variable.Reset();
+			}
+			if ( i == properties.Count )
+				break;
+			var (property, value) = properties[i];
+			if ( !variables.TryGetValue( property, out var assigned ) )
+				variables[property] = assigned = Make( property, Decl.Declared.GetValueOrDefault( property ) );
+			assigned.Assign( value, Gui, this );
 		}
 		foreach ( var child in Children )
 			child.Assign();
@@ -138,12 +148,47 @@ public sealed class GuiWindow : IGuiScope
 			if ( variable.IsDynamic )
 				variable.Update( Gui, this, time );
 		}
+		// The game works out the window's expressions here, which makes them the ones an if would reuse.
+		if ( HasRegisters )
+			EvaluateRegisters();
+		RunTransitions( time );
 		if ( Decl.Events.TryGetValue( "onevent", out var everyFrame ) )
 			Run( everyFrame );
 		RunTimeline( time );
+		// The game updates a list when the state changes; here it's looked at every tick.
+		if ( IsList )
+			UpdateList();
 		foreach ( var child in Children )
 			child.Tick( time );
 		return true;
+	}
+
+	sealed record Transition( GuiVariable Variable, float[] From, float[] To, float Start, float Duration, float Accel, float Decel );
+
+	/// <summary>The transitions its scripts started, of its own variables or other windows'.</summary>
+	readonly List<Transition> transitions = [];
+
+	/// <summary>
+	/// From 0x549040: each transition the window's scripts started moves its variable, and one that's done puts its end
+	/// value back every tick until all of them are done, when they're dropped together. So a <c>set</c> of a variable
+	/// whose transition is done doesn't last while another of the window's is still going: the PDA's tab highlight
+	/// stays because the tab's 350 ms transitions outlast the 300 ms <c>set</c> that would hide it (checked with dhewm3
+	/// on pda.gui copies and test GUIs).
+	/// </summary>
+	void RunTransitions( float time )
+	{
+		if ( transitions.Count == 0 )
+			return;
+		bool done = true;
+		foreach ( var t in transitions )
+		{
+			float fraction = t.Duration <= 0 ? 1 : Math.Clamp( (time - t.Start) / t.Duration, 0, 1 );
+			if ( time - t.Start < t.Duration )
+				done = false;
+			t.Variable.MoveBetween( t.From, t.To, GuiVariable.Ease( fraction, t.Accel, t.Decel ) );
+		}
+		if ( done )
+			transitions.Clear();
 	}
 
 	/// <summary>
@@ -194,9 +239,10 @@ public sealed class GuiWindow : IGuiScope
 	/// (idWindow::IsSimple, Doom3.exe 0x542ff0): it has no windows inside it, none of the eleven event scripts, no
 	/// <c>onTime</c>, and no expressions to work out. Two flags it also checks (0x180) aren't set by anything in a file.
 	/// Not checked: whether <c>onNamedEvent</c> counts (here a window with one isn't simple), and which values count as
-	/// expressions (here anything but a constant or one variable).
+	/// expressions (here anything but a constant or one variable). Only a <c>windowDef</c> can be one: the other kinds are
+	/// their own classes, and a <c>listDef</c> with no scripts still takes clicks in dhewm3 (test GUI scroll.gui's L2).
 	/// </summary>
-	internal bool IsSimple => isSimple ??= Children.Count == 0 && Decl.Events.Count == 0 && Decl.NamedEvents.Count == 0
+	internal bool IsSimple => isSimple ??= Decl.Kind == "windowdef" && Children.Count == 0 && Decl.Events.Count == 0 && Decl.NamedEvents.Count == 0
 		&& Decl.Timeline.Count == 0 && !Decl.Properties.Any( x => x.Value.Parts.Any( p => p is not (GuiExpression.Constant or GuiExpression.Variable) ) );
 
 	/// <summary>Where its rect is on the GUI's 640 by 480: its own rect moved by its parents' client rects.</summary>
@@ -329,9 +375,20 @@ public sealed class GuiWindow : IGuiScope
 			if ( Gui.CommandLength != before )
 				return;
 		}
-		// A list takes the row under the cursor as its selection before its onAction runs (the PDA's lists read it in their
-		// onAction through the game's updatepda).
-		if ( down && !ran && IsList && Contains( x, y ) )
+		// From 0x54f520: a window that can take focus (lists and edit fields) takes it when it's clicked, and then hears
+		// of the keys and the wheel.
+		if ( down && (IsList || IsEdit) && Contains( x, y ) )
+			Gui.Focused ??= this;
+		// A list or edit field's scroll bar takes the click and is dragged (it's the game's _scrollerWinV child); the
+		// list's onAction still runs, but its selection stays (seen in dhewm3). Otherwise a list takes the row under the
+		// cursor as its selection before its onAction runs (the PDA's lists read it in their onAction through the game's
+		// updatepda).
+		if ( down && !ran && Contains( x, y ) && (IsList || IsEdit) && ScrollerAt( x, y ) )
+		{
+			Gui.Dragging = this;
+			DragScroller( y );
+		}
+		else if ( down && !ran && IsList && Contains( x, y ) )
 			SelectRowAt( y );
 		if ( !ran && Decl.Events.TryGetValue( down ? "onaction" : "onactionrelease", out var script ) )
 		{
@@ -343,16 +400,10 @@ public sealed class GuiWindow : IGuiScope
 	// ---- listDef: a list of rows the game gives through the GUI's state (the PDA's PDAs, emails, audio logs and videos).
 
 	/// <summary>Whether it's a <c>listDef</c>.</summary>
-	public bool IsList => Decl.Kind.Equals( "listDef", StringComparison.OrdinalIgnoreCase );
+	public bool IsList => Decl.Kind == "listdef";
 
 	/// <summary>The list's <c>listName</c>: its rows are the state's <c>&lt;listName&gt;_item_&lt;n&gt;</c> and its selection <c>&lt;listName&gt;_sel_0</c>.</summary>
 	public string ListName => IsList ? Get( "listname" )?.ReadText( Gui ) ?? "" : "";
-
-	/// <summary>
-	/// How tall a row is in the GUI's units, set by whoever draws the list (it depends on the font), so that clicks find the
-	/// row that's drawn under the cursor.
-	/// </summary>
-	public float ListRowHeight { get; set; } = 16;
 
 	/// <summary>The most rows read (the PDA's lists are cleared up to 128 by the game).</summary>
 	public const int MaxListRows = 128;
@@ -374,15 +425,243 @@ public sealed class GuiWindow : IGuiScope
 	/// <summary>The selected row, or -1.</summary>
 	public int ListSelection => Lexer.TryParse( Gui.State.Get( $"{ListName}_sel_0" ), out float sel ) ? (int)sel : -1;
 
-	/// <summary>Where its first row starts below its top, set with <see cref="ListRowHeight"/>.</summary>
-	public float ListFirstRow { get; set; } = 5;
+	/// <summary>Whether it's an <c>editDef</c>.</summary>
+	public bool IsEdit => Decl.Kind == "editdef";
 
+	string fontName;
+	GuiFont font;
+
+	/// <summary>Its <c>font</c>, through <see cref="GuiInstance.Fonts"/>, or null.</summary>
+	public GuiFont Font
+	{
+		get
+		{
+			var name = Get( "font" )?.ReadText( Gui );
+			if ( !string.Equals( name, fontName, StringComparison.Ordinal ) )
+			{
+				fontName = name;
+				font = Gui.Fonts?.Invoke( name );
+			}
+			return font;
+		}
+	}
+
+	/// <summary>
+	/// The height of a line of its text, from MaxCharHeight (0x520ef0): the font's tallest glyph at its text scale,
+	/// rounded. A list's rows are this far apart (Draw 0x5374e0, measured in dhewm3: 14 for fonts/an at 0.25).
+	/// </summary>
+	public int LineHeight
+	{
+		get
+		{
+			if ( Font is not { } f )
+				return 16;
+			var size = f.For( TextScale[0] );
+			return Math.Max( (int)MathF.Round( TextScale[0] * size.GlyphScale * size.MaxHeight ), 1 );
+		}
+	}
+
+	/// <summary>Its client rect in its own coordinates: moved in by a border that's drawn (0x5419d0).</summary>
+	public Rect ClientRect
+	{
+		get
+		{
+			float inset = Inset;
+			return new Rect( inset, inset, RectVar[2] - inset * 2, RectVar[3] - inset * 2 );
+		}
+	}
+
+	/// <summary>Where its text goes in its own coordinates: its client rect moved in 2 and by textalignx and textaligny (0x5419d0).</summary>
+	public Rect TextRect
+	{
+		get
+		{
+			float inset = Inset;
+			float alignX = Get( "textalignx" )?[0] ?? 0, alignY = Get( "textaligny" )?[0] ?? 0;
+			return new Rect( inset + 2 + alignX, inset + 2 + alignY, RectVar[2] - inset - 2, RectVar[3] - inset - 2 );
+		}
+	}
+
+	// ---- Scroll bars: the _scrollerWinV a list or edit field makes for itself (InitScroller 0x535540, a slider: vtable
+	// 0x77ca1c), 16 wide down its client rect's right side, drawn only while it has something to scroll (0x53d8d0).
+
+	/// <summary>How wide the scroll bar is, and its thumb's size.</summary>
+	public const float ScrollerSize = 16;
+
+	/// <summary>The scroll bar's value: the list's top row, or the edit field's first line.</summary>
+	public float Scroll { get; private set; }
+
+	/// <summary>The most <see cref="Scroll"/> can be; 0 when there's nothing to scroll and no scroll bar.</summary>
+	public float ScrollRange { get; private set; }
+
+	/// <summary>The scroll bar in its own coordinates.</summary>
+	public Rect ScrollerRect
+	{
+		get
+		{
+			var client = ClientRect;
+			return new Rect( client.Left + client.Width - ScrollerSize, client.Top, ScrollerSize, client.Height );
+		}
+	}
+
+	/// <summary>Where the thumb's top is in its own coordinates, from the slider's Draw (0x53e230).</summary>
+	public float ThumbTop
+	{
+		get
+		{
+			var bar = ScrollerRect;
+			float fraction = ScrollRange > 0 ? Math.Clamp( Scroll / ScrollRange, 0, 1 ) : 0;
+			return bar.Top + fraction * (bar.Height - ScrollerSize);
+		}
+	}
+
+	void SetScroll( float value ) => Scroll = Math.Clamp( value, 0, MathF.Max( ScrollRange, 0 ) );
+
+	/// <summary>Whether a point of the GUI is on its scroll bar while it's drawn.</summary>
+	bool ScrollerAt( float x, float y )
+	{
+		if ( ScrollRange <= 0 )
+			return false;
+		var screen = ScreenRect;
+		var bar = ScrollerRect;
+		float left = screen.Left + bar.Left, top = screen.Top + bar.Top;
+		return x >= left && x <= left + bar.Width && y >= top && y <= top + bar.Height;
+	}
+
+	/// <summary>
+	/// The scroll bar's thumb is put under the cursor, as the slider's RouteMouseCoords does (0x53e4f0) while it's held:
+	/// the thumb's middle follows the cursor along the bar, less half a thumb at each end, in whole steps.
+	/// </summary>
+	internal void DragScroller( float y )
+	{
+		var bar = ScrollerRect;
+		float travel = bar.Height - ScrollerSize;
+		if ( travel <= 0 || ScrollRange <= 0 )
+			return;
+		float fraction = Math.Clamp( (y - (ScreenRect.Top + bar.Top + ScrollerSize / 2)) / travel, 0, 1 );
+		SetScroll( MathF.Round( fraction * ScrollRange ) );
+	}
+
+	/// <summary>The rows it shows at once: as many whole rows as its text rect has room for (HandleEvent 0x535990).</summary>
+	public int ListVisibleRows => Math.Max( (int)(TextRect.Height / LineHeight), 0 );
+
+	/// <summary>The top row shown.</summary>
+	public int ListTop => (int)Scroll;
+
+	/// <summary>The selection as the list last saw it, to tell when the game gives it another.</summary>
+	string seenSelection;
+
+	/// <summary>
+	/// From UpdateList (0x537c20), which runs when it's activated and when the game changes the state: the scroll bar can
+	/// go as far as shows the last row at the bottom plus one more (0 with them all shown), and keeps its place, but for
+	/// going past the last row. When the state gives it another selection, a selection further down than the rows shown
+	/// puts the top row half the rows shown above it, and any other the top row at the top. That's what dhewm3 does (test
+	/// GUI scroll.gui with 6 and 4 rows shown and selections 3 to 14; it isn't redone after the scroll bar moves), but it
+	/// wasn't found in Doom3.exe's list code.
+	/// </summary>
+	internal void UpdateList()
+	{
+		int count = ListCount(), visible = ListVisibleRows;
+		ScrollRange = count >= visible ? count - visible + 1 : 0;
+		var selection = Gui.State.Get( $"{ListName}_sel_0" );
+		if ( !string.Equals( selection, seenSelection, StringComparison.Ordinal ) )
+		{
+			seenSelection = selection;
+			int row = ListSelection;
+			Scroll = row > visible ? row - visible / 2 : 0;
+		}
+		Scroll = MathF.Max( MathF.Min( Scroll, count - 1 ), 0 );
+	}
+
+	/// <summary>
+	/// The row under a point picks it as the selection, from HandleEvent (0x535990): rows start 3 below the text rect's
+	/// top, and a point below the last row picks the last one. Then the rows scroll to show it.
+	/// </summary>
 	void SelectRowAt( float y )
 	{
-		int row = (int)MathF.Floor( (y - ScreenRect.Top - ListFirstRow) / MathF.Max( ListRowHeight, 1 ) );
-		if ( row < 0 || row >= ListCount() )
+		int count = ListCount();
+		if ( count == 0 )
 			return;
-		Gui.State.Set( $"{ListName}_sel_0", row.ToString() );
+		int row = (int)((y - ScreenRect.Top - 3) / LineHeight) + ListTop;
+		if ( row < 0 || row >= count )
+			row = count - 1;
+		Select( row, count );
+	}
+
+	/// <summary>
+	/// Makes a row the selection, keeping a row shown above and below it as far as can be (HandleEvent 0x535d11 on):
+	/// checked in dhewm3 by clicking the top and bottom rows shown.
+	/// </summary>
+	void Select( int row, int count )
+	{
+		row = Math.Clamp( row, 0, count - 1 );
+		seenSelection = row.ToString();
+		Gui.State.Set( $"{ListName}_sel_0", seenSelection );
+		Gui.State.Set( $"{ListName}_numsel", "1" );
+		UpdateList();
+		if ( ScrollRange <= 0 )
+		{
+			Scroll = 0;
+			return;
+		}
+		int top = ListTop;
+		if ( top > row - 1 )
+			top = row - 1;
+		if ( top < row - ListVisibleRows + 2 )
+			top = row - ListVisibleRows + 2;
+		top = Math.Max( Math.Min( top, count - 2 ), 0 );
+		SetScroll( top );
+	}
+
+	/// <summary>
+	/// A key went down while it has focus, from the list's HandleEvent (0x535990): the wheel is the up and down arrows,
+	/// which move the selection a row, page up and down half the rows shown; then its <c>onAction</c> runs, as the list
+	/// makes it do for any key but the first mouse button. Edit fields aren't given keys here: the edit field's event
+	/// handling has no case for the wheel, and the PDA's is read-only. Gives whether it took the key.
+	/// </summary>
+	internal bool Key( GuiKey key )
+	{
+		if ( !IsList || !TakesEvents )
+			return false;
+		int count = ListCount();
+		if ( count == 0 )
+			return true;
+		int step = key switch
+		{
+			GuiKey.Up => -1,
+			GuiKey.Down => 1,
+			GuiKey.PageUp => -(ListVisibleRows / 2),
+			GuiKey.PageDown => ListVisibleRows / 2,
+			_ => 0,
+		};
+		if ( step == 0 )
+			return false;
+		int selected = ListSelection;
+		Select( (selected < 0 ? 0 : selected) + step, count );
+		if ( Decl.Events.TryGetValue( "onaction", out var script ) )
+			Run( script );
+		return true;
+	}
+
+	// ---- Edit fields: what's drawn sets how far the text can scroll.
+
+	/// <summary>The edit field's text as it last laid it out, which puts it back at its top when its length changes (Draw 0x524170).</summary>
+	int editTextLength = -1;
+
+	/// <summary>
+	/// Its wrapped text's lines are known, from UpdateScroller (0x5235f0): it shows as many whole lines as fit, lines being
+	/// the font's height plus 5 apart, and scrolls as far as shows the last line one above the bottom (as dhewm3 does at
+	/// the end of a long email). Called by whoever lays its text out, with the text's length.
+	/// </summary>
+	public void SetEditLines( int lines, int visible, int textLength )
+	{
+		if ( textLength != editTextLength )
+		{
+			editTextLength = textLength;
+			Scroll = 0;
+		}
+		ScrollRange = lines >= visible ? lines - visible + 1 : 0;
+		SetScroll( Scroll );
 	}
 
 	/// <summary>Whether it or a window inside it has <c>onAction</c>, which is what makes a GUI interactive (0x543050).</summary>
@@ -392,6 +671,9 @@ public sealed class GuiWindow : IGuiScope
 	internal void Activate( bool active )
 	{
 		RunEvent( active ? "onactivate" : "ondeactivate" );
+		// A list's Activate (0x5383b0) updates it too.
+		if ( active && IsList )
+			UpdateList();
 		foreach ( var child in Children )
 			child.Activate( active );
 	}
@@ -462,21 +744,105 @@ public sealed class GuiWindow : IGuiScope
 					Gui.NoCursor = !(Lexer.TryParse( Resolve( show.Arguments.FirstOrDefault() ), out float on ) && (int)on != 0);
 					break;
 				case GuiCommand.Transition transition:
-					if ( Gui.Find( this, transition.Target, make: true ) is { } variable )
-						variable.StartTransition( transition.From, transition.To, Gui.Time, transition.Duration, transition.Accel, transition.Decel, Gui, this );
+					if ( Gui.Find( this, transition.Target, make: true ) is { } variable
+						&& variable.StartTransition( transition.From, transition.To, Gui, this ) is { } ends )
+					{
+						transitions.Add( new Transition( variable, ends.From, ends.To, Gui.Time, Math.Max( transition.Duration, 0 ), transition.Accel, transition.Decel ) );
+						if ( transition.Duration <= 0 )
+							variable.MoveBetween( ends.From, ends.To, 1 );
+					}
 					break;
+				// From 0x533290: resetTime works the window's expressions out again afterwards.
 				case GuiCommand.ResetTime reset:
 					var target = reset.Window is null ? this : Gui.FindWindow( reset.Window );
 					target?.ResetTime( reset.Time );
+					target?.EvaluateRegisters();
 					break;
+				case GuiCommand.Other { Name: "evalregs" }:
+					EvaluateRegisters();
+					break;
+				// From 0x533760: an if takes the values the window's expressions had when they were last worked out, if
+				// no other window's have been since (0x5448f0), so a set before it in the same script isn't seen. That is
+				// why the PDA's weapon bar moves one place per click instead of running through all its ifs.
 				case GuiCommand.If branch:
-					Run( branch.Condition.Evaluate( this ) != 0 ? branch.Then : branch.Else );
+					if ( Gui.RegisterOwner != this )
+						EvaluateRegisters();
+					Run( branch.Condition.Evaluate( registerScope ??= new RegisterScope( this ) ) != 0 ? branch.Then : branch.Else );
 					break;
 				case GuiCommand.Other other:
 					Gui.OnCommand?.Invoke( this, other );
 					break;
 			}
 		}
+	}
+
+	// The window's worked-out values as its ifs see them: what each variable part its ifs read was, and the time.
+	(GuiRef Ref, int Part)[] registerReads;
+	Dictionary<(GuiRef, int), int> registerIndex;
+	float[] registerValues;
+	float registerTime;
+	RegisterScope registerScope;
+	bool? hasRegisters;
+
+	/// <summary>Whether the window has expressions for the game to work out (in its properties or its ifs).</summary>
+	bool HasRegisters => hasRegisters ??= Decl.Properties.Any( x => x.Value.IsDynamic ) || RegisterReads.Length > 0;
+
+	(GuiRef Ref, int Part)[] RegisterReads
+	{
+		get
+		{
+			if ( registerReads is not null )
+				return registerReads;
+			var reads = new List<(GuiRef, int)>();
+			void Collect( GuiExpression expression )
+			{
+				switch ( expression )
+				{
+					case GuiExpression.Variable x: reads.Add( (x.Ref, x.Part) ); break;
+					case GuiExpression.Binary x: Collect( x.A ); Collect( x.B ); break;
+					case GuiExpression.Lookup x: Collect( x.Index ); break;
+					case GuiExpression.Not x: Collect( x.A ); break;
+				}
+			}
+			void Walk( GuiCommand[] script )
+			{
+				foreach ( var command in script )
+				{
+					if ( command is not GuiCommand.If branch )
+						continue;
+					Collect( branch.Condition );
+					Walk( branch.Then );
+					Walk( branch.Else );
+				}
+			}
+			foreach ( var script in Decl.Events.Values.Concat( Decl.NamedEvents.Values ).Concat( Decl.Timeline.Select( x => x.Script ) ) )
+				Walk( script );
+			registerReads = reads.Distinct().ToArray();
+			registerIndex = [];
+			for ( int i = 0; i < registerReads.Length; i++ )
+				registerIndex[registerReads[i]] = i;
+			registerValues = new float[registerReads.Length];
+			return registerReads;
+		}
+	}
+
+	/// <summary>Works out the window's expressions as the game does (0x5421a0), making them the GUI's current ones.</summary>
+	internal void EvaluateRegisters()
+	{
+		Gui.RegisterOwner = this;
+		registerTime = Gui.Time;
+		var reads = RegisterReads;
+		for ( int i = 0; i < reads.Length; i++ )
+			registerValues[i] = Read( reads[i].Ref, reads[i].Part );
+	}
+
+	/// <summary>What an if reads: the values from when the window's expressions were last worked out.</summary>
+	sealed class RegisterScope( GuiWindow window ) : IGuiScope
+	{
+		public float Time => window.registerTime;
+
+		public float Read( GuiRef variable, int part ) =>
+			window.registerIndex.TryGetValue( (variable, part), out int i ) ? window.registerValues[i] : window.Read( variable, part );
 	}
 
 	public override string ToString() => $"{Decl.Kind} {Name}";

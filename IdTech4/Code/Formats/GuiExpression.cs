@@ -125,40 +125,42 @@ public abstract record GuiExpression
 
 	/// <summary>
 	/// Reads an expression. <paramref name="part"/> is which part of a vector a bare variable stands for, when it's
-	/// one of a vector property's parts.
+	/// one of a vector property's parts. <paramref name="names"/>, if given, gets each window variable it names
+	/// without a <c>$</c> (<c>"runonce"</c>, <c>visible</c>, <c>"Window::x"</c>, not <c>gui::</c>), as the game's
+	/// parser looks them up while it reads the file (see <see cref="GuiWindowDecl.Resets"/>).
 	/// </summary>
-	public static GuiExpression Parse( Lexer lexer, Func<string, Table> findTable, int part = 0, int priority = LowestPriority )
+	public static GuiExpression Parse( Lexer lexer, Func<string, Table> findTable, int part = 0, int priority = LowestPriority, List<GuiRef> names = null )
 	{
 		if ( priority == 0 )
-			return ParseTerm( lexer, findTable, part );
+			return ParseTerm( lexer, findTable, part, names );
 
-		var a = Parse( lexer, findTable, part, priority - 1 );
+		var a = Parse( lexer, findTable, part, priority - 1, names );
 		if ( lexer.AtEnd || OperatorOf( lexer.Peek ) is not { } found || found.Priority != priority )
 			return a;
 
 		// What comes after is grouped first, even if it has the same priority, as in materials.
 		lexer.Next();
-		return Of( found.Operation, a, Parse( lexer, findTable, part, priority ) );
+		return Of( found.Operation, a, Parse( lexer, findTable, part, priority, names ) );
 	}
 
-	static GuiExpression ParseTerm( Lexer lexer, Func<string, Table> findTable, int part )
+	static GuiExpression ParseTerm( Lexer lexer, Func<string, Table> findTable, int part, List<GuiRef> names )
 	{
 		if ( lexer.TryTake( "(" ) )
 		{
-			var inner = Parse( lexer, findTable, part );
+			var inner = Parse( lexer, findTable, part, LowestPriority, names );
 			lexer.Expect( ")" );
 			return inner;
 		}
 		if ( lexer.TryTake( "-" ) )
-			return Of( Operation.Subtract, Zero, ParseTerm( lexer, findTable, part ) );
+			return Of( Operation.Subtract, Zero, ParseTerm( lexer, findTable, part, names ) );
 		if ( lexer.TryTake( "!" ) )
-			return new Not( ParseTerm( lexer, findTable, part ) );
+			return new Not( ParseTerm( lexer, findTable, part, names ) );
 
 		var token = lexer.Next();
 		if ( Lexer.TryParse( token.Text, out float number ) )
 			return new Constant( number );
 		if ( token.IsString )
-			return token.Text.Length == 0 ? Zero : new Variable( GuiRef.Parse( token.Text ), part );
+			return token.Text.Length == 0 ? Zero : Named( token.Text, part, names );
 
 		var name = token.Text.ToLowerInvariant();
 		if ( name == "time" )
@@ -166,12 +168,20 @@ public abstract record GuiExpression
 		if ( !lexer.AtEnd && lexer.Peek.Is( "[" ) && findTable( name ) is { } table )
 		{
 			lexer.Next();
-			var index = Parse( lexer, findTable );
+			var index = Parse( lexer, findTable, 0, LowestPriority, names );
 			lexer.Expect( "]" );
 			return index is Constant x ? new Constant( table.Lookup( x.Value ) ) : new Lookup( table, index );
 		}
 		if ( !char.IsAsciiLetter( name[0] ) && name[0] is not '_' and not '$' )
 			throw new InvalidDataException( $"Unexpected {token.Text} in an expression on line {token.Line}" );
-		return new Variable( GuiRef.Parse( name ), part );
+		return Named( name, part, names );
+	}
+
+	static GuiExpression Named( string text, int part, List<GuiRef> names )
+	{
+		var variable = GuiRef.Parse( text );
+		if ( !variable.IsState && !text.StartsWith( '$' ) )
+			names?.Add( variable );
+		return new Variable( variable, part );
 	}
 }

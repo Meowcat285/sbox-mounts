@@ -239,63 +239,89 @@ public class GuiPanel : Panel
 			DrawText( painter );
 			if ( Window.IsList )
 				DrawList( painter, bounds );
+			else if ( Window.IsEdit )
+				DrawScroller( painter );
 		}
 	}
 
-	string listFontName;
-	GuiFont listFont;
-
 	/// <summary>
-	/// A <c>listDef</c>'s rows (<see cref="GuiWindow.ListItem"/>), each split at tabs into the columns of its
-	/// <c>tabstops</c>, the selected one on a bar of its <c>bordercolor</c>. Measured on dhewm3's pda.gui (PDA FILES, fonts/an
-	/// at 0.25): the bar is the border colour at its alpha, rows 14 apart from 5 below the list's top, text 4 in. Not
-	/// done: scrolling (the game's scroll bar child), hover, and other row heights than that one (row = line height + 2,
-	/// an assumption fitted to it).
+	/// A <c>listDef</c>'s rows (<see cref="GuiWindow.ListItem"/>) from its top row, each split at tabs into the columns
+	/// of its <c>tabstops</c>, the selected one on a bar of its <c>bordercolor</c>, from the list's Draw (0x5374e0): rows
+	/// a line apart from the text rect's top, each column's text from its tab stop in the text rect, the bar 3 below its
+	/// row's top and a line high, across the text rect less the scroll bar while there is one. Then the scroll bar.
+	/// Not done: hover.
 	/// </summary>
 	void DrawList( Painter painter, Rect bounds )
 	{
 		int count = Window.ListCount();
-		var fontName = Window.Get( "font" )?.ReadText( Window.Gui );
-		if ( fontName != listFontName || listFont is null )
-		{
-			listFontName = fontName;
-			listFont = resources.Font( fontName );
-		}
-		if ( listFont is null )
+		if ( Window.Font is not { } listFont )
 			return;
 		var style = new GuiTextStyle( listFont, Window.TextScale[0], 0, true );
-		var size = listFont.For( style.Scale );
-		int lineHeight = (int)(style.Scale * size.GlyphScale * size.MaxHeight);
-		float rowHeight = lineHeight + 2;
-		const float firstRow = 5, textLeft = 4;
-		Window.ListRowHeight = rowHeight;
-		Window.ListFirstRow = firstRow;
-		if ( count == 0 )
-			return;
+		int lineHeight = Window.LineHeight;
+		var text = Window.TextRect;
+		float width = text.Width - (Window.ScrollRange > 0 ? GuiWindow.ScrollerSize : 0);
 		var color = ColorOf( Window.ForeColor );
 		var bar = ColorOf( Window.BorderColor );
 		int selected = Window.ListSelection;
 		var stops = ListStops();
-		using var scope = painter.Scope();
-		painter.Clip( bounds );
-		for ( int row = 0; row < count; row++ )
+		using ( painter.Scope() )
 		{
-			float top = firstRow + row * rowHeight;
-			if ( top > bounds.Bottom )
-				break;
-			if ( row == selected && bar.a > 0 )
+			painter.Clip( bounds );
+			for ( int row = Window.ListTop; row < count; row++ )
 			{
-				painter.Fill = bar;
-				painter.Rect( new Rect( 0, top, bounds.Width, rowHeight ) );
+				float top = text.Top + (row - Window.ListTop) * lineHeight;
+				if ( top > bounds.Bottom )
+					break;
+				if ( row == selected && bar.a > 0 )
+				{
+					painter.Fill = bar;
+					painter.Rect( new Rect( text.Left, top + 3, width, lineHeight ) );
+				}
+				var columns = Window.ListItem( row ).Split( '\t' );
+				for ( int c = 0; c < columns.Length; c++ )
+				{
+					float left = c < stops.Length ? stops[c] : c == 0 ? 0 : stops[^1];
+					float right = c + 1 < stops.Length ? stops[c + 1] : width;
+					var rect = new Rect( text.Left + left, top, MathF.Max( right - left, 1 ), lineHeight );
+					GuiText.Draw( painter, resources, columns[c], rect, style, color, true, rect );
+				}
 			}
-			var columns = Window.ListItem( row ).Split( '\t' );
-			for ( int c = 0; c < columns.Length; c++ )
-			{
-				float left = c < stops.Length ? stops[c] : c == 0 ? 0 : stops[^1];
-				float right = c + 1 < stops.Length ? stops[c + 1] : bounds.Width;
-				var rect = new Rect( left + textLeft, top - 2, MathF.Max( right - left - textLeft, 1 ), rowHeight );
-				GuiText.Draw( painter, resources, columns[c], rect, style, color, true, rect );
-			}
+		}
+		DrawScroller( painter );
+	}
+
+	GuiMaterial scrollerBar, scrollerThumb;
+
+	/// <summary>
+	/// The scroll bar while it has something to scroll (the slider's Draw, 0x53d8d0 and 0x53e230): its background
+	/// (guis/assets/scrollbarv.tga) down the bar, and the 16 by 16 thumb (scrollbar_thumb.tga) along it.
+	/// </summary>
+	void DrawScroller( Painter painter )
+	{
+		if ( Window.ScrollRange <= 0 )
+			return;
+		scrollerBar ??= resources.Material( "guis/assets/scrollbarv.tga" );
+		scrollerThumb ??= resources.Material( "guis/assets/scrollbar_thumb.tga" );
+		var rect = Window.ScrollerRect;
+		DrawPicture( painter, scrollerBar, rect );
+		DrawPicture( painter, scrollerThumb, new Rect( rect.Left, Window.ThumbTop, GuiWindow.ScrollerSize, GuiWindow.ScrollerSize ) );
+	}
+
+	/// <summary>A material's pictures stretched over a rect, untinted.</summary>
+	void DrawPicture( Painter painter, GuiMaterial picture, Rect rect )
+	{
+		if ( picture is null )
+			return;
+		foreach ( var layer in picture.Layers )
+		{
+			if ( layer.TextureAt( Window.Gui.DrawTime ) is not { } texture )
+				continue;
+			using var scope = painter.Scope();
+			painter.BlendMode = layer.Blend;
+			// The picture's place is from the corner of the rect it fills.
+			painter.Fill = Fill.Image( texture, Color.White, Length.Pixels( rect.Width ), Length.Pixels( rect.Height ),
+				Length.Pixels( 0 ), Length.Pixels( 0 ), BackgroundRepeat.Clamp );
+			painter.Rect( rect );
 		}
 	}
 
@@ -451,6 +477,8 @@ public class GuiPanel : Panel
 		var rect = new Rect( inset + 2 + alignX, inset + 2 + alignY, width - inset - 2, height - inset - 2 );
 		var style = new GuiTextStyle( font, Window.TextScale[0], (int)(Window.Get( "textalign" )?[0] ?? 0), Window.Get( "nowrap" ) is { } nowrap && nowrap[0] != 0 );
 		float shadow = Window.Get( "shadow" )?[0] ?? 0;
+		if ( Window.IsEdit && !style.NoWrap )
+			rect = ScrollEditText( written, rect, style );
 
 		// What it's clipped to. A full window pushes its client rect before its text (Redraw, 0x5501a4) unless it's
 		// noclip, which turns clipping off while it draws (0x54ffa2). A simple window pushes nothing (0x53d490), so
@@ -469,6 +497,28 @@ public class GuiPanel : Panel
 				clip = Intersect( clip, parentsVisible );
 		}
 		Text = new GuiTextLayout( written, style, rect, clip, shadow );
+	}
+
+	(string Text, float Width, GuiTextStyle Style) editLinesOf;
+	int editLines;
+
+	/// <summary>
+	/// Where a wrapping edit field's text goes as it's scrolled, from its Draw and UpdateScroller (0x524170, 0x5235f0):
+	/// it wraps short of the scroll bar, lines are the font's height plus 5 apart, and it's moved up a line for each
+	/// step of the scroll bar. Laid out whole again only when the text, its width or style change.
+	/// </summary>
+	Rect ScrollEditText( string written, Rect rect, GuiTextStyle style )
+	{
+		rect = new Rect( rect.Left, rect.Top, rect.Width - GuiWindow.ScrollerSize, rect.Height );
+		if ( editLinesOf.Width != rect.Width || editLinesOf.Style != style || !string.Equals( editLinesOf.Text, written, StringComparison.Ordinal ) )
+		{
+			editLines = GuiText.Layout( written, new Rect( rect.Left, 0, rect.Width, float.MaxValue / 4 ), style ).Count;
+			editLinesOf = (written, rect.Width, style);
+		}
+		float step = Window.LineHeight + 5;
+		Window.SetEditLines( editLines, (int)(rect.Height / step), written.Length );
+		float moved = Window.Scroll * step;
+		return new Rect( rect.Left, rect.Top - moved, rect.Width, rect.Height + moved );
 	}
 
 	/// <summary>The lines of the text as last laid out, which is again only when the text, its rect or style change.</summary>
