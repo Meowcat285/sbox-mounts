@@ -1417,7 +1417,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// the surface's first triangle. Gives the transform of an object whose <see cref="WorldPanel"/> covers that, facing
 	/// the side the GUI reads right from, or null if the surface's coordinates don't span it.
 	/// </summary>
-	static Transform? GuiPlacement( Surface3D surface )
+	internal static Transform? GuiPlacement( Surface3D surface )
 	{
 		if ( surface.Indices is not { Length: >= 3 } || surface.TexCoords is not { Length: > 0 } texCoords )
 			return null;

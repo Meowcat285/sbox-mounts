@@ -189,6 +189,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			needsConstruct = false;
 			// GetWeaponDef clears the weapon (its parms among it) before the script object is made.
 			ResetViewParms();
+			// It loads its GUI new too (0x100a4861), before the script object.
+			ResetEntityGui();
 			script.Construct( timeMs );
 			script.Tick( timeMs, input with { WantsSwitch = false }, true );
 			UpdateNozzle( timeMs );
@@ -389,9 +391,6 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	/// <summary>The view model's shader parms (the BFG's charge glow, the flashlight's skin), as the game sets only the view model's.</summary>
 	void IWeaponWorld.SetShaderParm( int parm, float value ) => SetViewParm( parm, value );
-
-	/// <summary>The weapon's GUI (the BFG's charge display): not made yet.</summary>
-	void IWeaponWorld.SetGuiParm( string key, string value ) { }
 
 	void IWeaponWorld.SetJointAngles( bool worldModel, string joint, Vector3 angles )
 	{

@@ -167,7 +167,10 @@ public sealed class Doom3LightRecord : Component
 		record = null;
 	}
 
-	protected override void OnPreRender()
+	protected override void OnPreRender() => RewriteIfMoved();
+
+	/// <summary>Writes the record again if the light has moved since it was last written (for a light moved after its own <see cref="OnPreRender"/> ran).</summary>
+	internal void RewriteIfMoved()
 	{
 		if ( record is null || WorldTransform == written )
 			return;

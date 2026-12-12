@@ -246,6 +246,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		view.Renderer = renderer;
 		view.Weapon = this;
 		view.Offset = Game.Decls.Resolve( decl ).Offset;
+		CreateScreens( go, mesh );
+		CreateGuiLight( go );
 		go.Enabled = true;
 		ViewModel = go;
 		ApplySkin();

@@ -165,9 +165,15 @@ public sealed class GuiInstance
 		"visible", "rect", "backcolor", "matcolor", "forecolor", "bordercolor", "textscale", "rotate", "text", "background",
 	};
 
+	/// <summary>
+	/// A state value in an expression: its first number, whichever part of a vector the expression is for. Checked with
+	/// dhewm3 on bfg.gui's <c>rect 125,419 - ( "gui::powerlevel" * 125 ),360,155</c>: powerlevel 0.5 puts it at 356.5,
+	/// and "0.2 0.8 0.4 0.6" at 394, so the second part reads the first number (reading the second gave the charge bar
+	/// that never moves). A vector that is just a state value follows all of it (<see cref="GuiVariable"/>).
+	/// </summary>
 	public float ReadState( GuiRef name, int part )
 	{
-		return name.IsState ? State.Number( name.Name, part ) : 0;
+		return name.IsState ? State.Number( name.Name, 0 ) : 0;
 	}
 
 	// Interaction, from Doom3.exe's idUserInterfaceLocal (vtable 0x77cd7c) and window code (vtable 0x77d1f4).

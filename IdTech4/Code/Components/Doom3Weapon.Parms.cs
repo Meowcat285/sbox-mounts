@@ -176,6 +176,10 @@ public sealed partial class Doom3Weapon
 	{
 		viewParms.Release();
 		viewSorted = null;
+		// Its screens and their light are under it.
+		screens.Clear();
+		guiLight = null;
+		guiLightRecord = null;
 		base.DestroyViewModel();
 	}
 

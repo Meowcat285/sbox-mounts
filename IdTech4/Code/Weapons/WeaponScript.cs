@@ -76,7 +76,11 @@ public interface IWeaponWorld
 	void Flashlight( bool on );
 	void SetLightParm( int parm, float value );
 	void SetShaderParm( int parm, float value );
+	/// <summary>A state value of the weapon's GUI (its def's <c>gui</c>): what its script's <c>setGuiParm</c> sets, and UpdateGUI.</summary>
 	void SetGuiParm( string key, string value );
+
+	/// <summary>Whether it has a GUI (its def's <c>gui</c>), which UpdateGUI feeds.</summary>
+	bool HasGui => false;
 
 	/// <summary>Turn a joint of the view model (or of the model held in third person) in its own space.</summary>
 	void SetJointAngles( bool worldModel, string joint, Vector3 angles );
@@ -248,6 +252,8 @@ public sealed class WeaponScript : IScriptEventHandler
 			return;
 		Time = time;
 		AttackTime = 0;
+		// GetWeaponDef makes its GUI new (0x100a4882: FindGui, forceUnique) before the script object.
+		guiAmmo = null;
 		// GetWeaponDef starts the hum on the body channel before the script object is made (0x100a4c88).
 		if ( HumSound is not null )
 			World.StartSound( HumSound, SoundChannel.Body );
@@ -393,12 +399,53 @@ public sealed class WeaponScript : IScriptEventHandler
 			wasAttacking = input.Attack;
 
 		UpdateScript();
+		UpdateGui();
 		ServiceAnims();
 
 		// The end of PresentWeapon (0x100a685d): the hum is stopped every frame it isn't ready.
 		if ( Status != WeaponStatus.Ready && HumSound is not null )
 			World.StopSound( SoundChannel.Body );
 		return false;
+	}
+
+	/// <summary>What UpdateGui last gave the GUI (what's available, what's in the clip), so it's written only when it changes.</summary>
+	(int Available, int Clip)? guiAmmo;
+
+	/// <summary>Write the ammo to the GUI again on the next frame, as for a GUI made new (the weapon taken out again).</summary>
+	public void ResetGui() => guiAmmo = null;
+
+	/// <summary>
+	/// idWeapon::UpdateGUI (base gamex86.dll 0x100a0d70), every frame after the script in PresentWeapon (0x100a646f): the
+	/// ammo onto its GUI, unless it has none or is holstered. The game does it only for the local player's weapon (or the
+	/// one a spectator follows, 0x100a0da3..0x100a0e0e), which is the only one running its script here. With
+	/// <c>a</c> what's available (ammoAvailable, -1 for any) and <c>c</c> what's in the clip: for a &lt; 0 only
+	/// <c>player_ammo</c> = ""; else <c>player_totalammo</c> = a − c, <c>player_ammo</c> = c (or "--" with no clip),
+	/// <c>player_clips</c> = a / clipSize (or "--"), <c>player_allammo</c> = "c/a−c"; then <c>player_ammo_empty</c> = a == 0,
+	/// <c>player_clip_empty</c> = c == 0 and <c>player_clip_low</c> = c ≤ the def's <c>lowAmmo</c>, as "1" or "0".
+	/// </summary>
+	void UpdateGui()
+	{
+		if ( Status == WeaponStatus.Holstered || !World.HasGui )
+			return;
+		int available = AmmoAvailable(), clip = World.Clip;
+		if ( guiAmmo == (available, clip) )
+			return;
+		guiAmmo = (available, clip);
+		int clipSize = World.ClipSize;
+		if ( available < 0 )
+			World.SetGuiParm( "player_ammo", "" );
+		else
+		{
+			var invariant = System.Globalization.CultureInfo.InvariantCulture;
+			World.SetGuiParm( "player_totalammo", (available - clip).ToString( invariant ) );
+			World.SetGuiParm( "player_ammo", clipSize != 0 ? clip.ToString( invariant ) : "--" );
+			World.SetGuiParm( "player_clips", clipSize != 0 ? (available / clipSize).ToString( invariant ) : "--" );
+			World.SetGuiParm( "player_allammo", $"{clip.ToString( invariant )}/{(available - clip).ToString( invariant )}" );
+		}
+		int lowAmmo = (int)LeadingNumber( World.Key( "lowAmmo" ) ?? "0" );
+		World.SetGuiParm( "player_ammo_empty", available == 0 ? "1" : "0" );
+		World.SetGuiParm( "player_clip_empty", clip == 0 ? "1" : "0" );
+		World.SetGuiParm( "player_clip_low", clip <= lowAmmo ? "1" : "0" );
 	}
 
 	/// <summary>IsReady (0x1009f7d0): ready, out of ammo or reloading.</summary>
@@ -735,8 +782,12 @@ public sealed class WeaponScript : IScriptEventHandler
 				World.SetShaderParm( 1, c.Float( 1 ) );
 				World.SetShaderParm( 2, c.Float( 2 ) );
 				return true;
+			// idEntity's (0x1001cb40 and 0x1001cbc0, "%f"), on the weapon's own GUIs.
 			case "setGuiParm":
 				World.SetGuiParm( c.String( 0 ), c.String( 1 ) );
+				return true;
+			case "setGuiFloat":
+				World.SetGuiParm( c.String( 0 ), c.Float( 1 ).ToString( "F6", System.Globalization.CultureInfo.InvariantCulture ) );
 				return true;
 			case "launchProjectiles":
 				LaunchProjectiles( (int)c.Float( 0 ), c.Float( 1 ), c.Float( 2 ), c.Float( 3 ), c.Float( 4 ) );

@@ -141,7 +141,11 @@ public sealed class GuiResources
 				if ( stage.Kind != StageKind.Ambient || stage.Image is null || stage.IsVideo || stage.IsRenderMap || stage.Cube is not null
 					|| stage.TexGen != TexGen.Explicit || stage.IsOff
 					// maskcolor stages write only alpha; with stages after them that blend by it they're drawn above.
-					|| stage.Mask.HasFlag( ColorMask.Color ) )
+					|| stage.Mask.HasFlag( ColorMask.Color )
+					// DstColor, One makes what's under it brighter (dest × (1 + source)) and adds nothing where it's black; the UI
+					// can't read what's under it, and drawn any other way it shows where the game shows nothing (the weapon
+					// screens' "88" digit masks, gui/weapons/machinegun/num, over their numbers), so it's left out.
+					|| (stage.Source == BlendFactor.DestColor && stage.Dest == BlendFactor.One) )
 					continue;
 				// blend add is One, One: neither the stage's alpha nor the image's counts. The UI adds by alpha, so it's
 				// given the image with its alpha made 255 (the additive overlays of the game's screens have alpha that

@@ -129,6 +129,8 @@ public sealed class Doom3WeaponView : Component
 		}
 		lastPose = pose;
 		Override( model, pose, blendFrom is not null );
+		// The screens and their light on the joints as posed now, the camera having placed the model already.
+		Weapon.PlaceScreens( Renderer, pose );
 	}
 
 	/// <summary>

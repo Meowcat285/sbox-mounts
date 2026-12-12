@@ -559,6 +559,47 @@ public abstract class IdTech4Mount : BaseGameMount
 		return found;
 	} );
 
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<GuiScreenSurface>> guiScreens = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A skinned mesh's GUI surfaces (materials with <c>guiSurf</c>), each with the joint that moves it and where its GUI's
+	/// 640 by 480 is in that joint's space (<c>MapBuilder.GuiPlacement</c>, Doom3.exe 0x4c7060), from the mesh's bind pose.
+	/// The weapons' view models have them: <c>guiSurf entity</c> shows the weapon's <c>gui</c>, a file the material's own
+	/// (the PDA's genericmap.gui). Every GUI surface of the game's skinned meshes is a quad moved by one joint. Empty if none.
+	/// </summary>
+	internal IReadOnlyList<GuiScreenSurface> GuiScreens( string path ) => guiScreens.GetOrAdd( path, x =>
+	{
+		var found = new List<GuiScreenSurface>();
+		if ( string.IsNullOrEmpty( x ) || !Files.Has( x ) )
+			return found;
+		Md5Mesh mesh;
+		try
+		{
+			mesh = new Md5Mesh( Files.ReadText( x ) );
+		}
+		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+		{
+			return found;
+		}
+		foreach ( var surface in mesh.Surfaces )
+		{
+			if ( surface.Weights is not { } weights || Decls.FindMaterial( surface.Material ) is not { IsGui: true } decl || surface.Positions.Length == 0 )
+				continue;
+			int joint = weights.Where( w => w.Length > 0 ).Select( w => w.MaxBy( y => y.Weight ).Joint ).GroupBy( j => j ).MaxBy( g => g.Count() )?.Key ?? 0;
+			var pose = mesh.Joints[joint].Pose;
+			var local = new Surface3D
+			{
+				Material = surface.Material,
+				Positions = surface.Positions.Select( p => pose.PointToLocal( p ) ).ToArray(),
+				TexCoords = surface.TexCoords,
+				Indices = surface.Indices,
+			};
+			if ( MapBuilder.GuiPlacement( local ) is { } placement )
+				found.Add( new GuiScreenSurface( mesh.Joints[joint].Name, decl.GuiSurf, placement ) );
+		}
+		return found;
+	} );
+
 	/// <summary>A projectile by its entityDef, or null if there's none.</summary>
 	internal ProjectileDescription FindProjectile( string name )
 	{
@@ -581,6 +622,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		weapons.Clear();
 		weaponWorldMeshes = null;
 		spriteJoints.Clear();
+		guiScreens.Clear();
 		projectiles.Clear();
 		var slots = WeaponDecls.ReadSlots( Decls );
 		string ReadScript( string path ) => Files.Has( path ) ? Files.ReadText( path ) : null;
