@@ -199,6 +199,8 @@ public class GuiPanel : Panel
 	static readonly ProfileScope ScopeDrawWindow = new( "GuiPanel.DrawWindow" );
 	static readonly ProfileScope ScopeDrawMaterial = new( "GuiPanel.DrawMaterial" );
 	static readonly ProfileScope ScopeDrawText = new( "GuiPanel.DrawText" );
+	static readonly ProfileScope ScopeDrawList = new( "GuiPanel.DrawList" );
+	static readonly ProfileScope ScopeScrollEdit = new( "GuiPanel.ScrollEditText" );
 
 	protected void DrawWindow( Painter painter )
 	{
@@ -253,6 +255,7 @@ public class GuiPanel : Panel
 	/// </summary>
 	void DrawList( Painter painter, Rect bounds )
 	{
+		using var _ = ScopeDrawList.Start();
 		int count = Window.ListCount();
 		if ( Window.Font is not { } listFont )
 			return;
@@ -509,6 +512,7 @@ public class GuiPanel : Panel
 	/// </summary>
 	Rect ScrollEditText( string written, Rect rect, GuiTextStyle style )
 	{
+		using var _ = ScopeScrollEdit.Start();
 		rect = new Rect( rect.Left, rect.Top, rect.Width - GuiWindow.ScrollerSize, rect.Height );
 		if ( editLinesOf.Width != rect.Width || editLinesOf.Style != style || !string.Equals( editLinesOf.Text, written, StringComparison.Ordinal ) )
 		{
