@@ -483,6 +483,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		// Load 0 is the host's session before its first Doom 3 map (MapStarted counts from 1), which sends no record 14: with no
 		// map here either, both are on no Doom 3 map, and what's spawned outside any map (a weapon's, Doom3Spawner.MountKey)
 		// is of that
+		bool noMaps = load == 0 && !world.IsValid() && builtLoad != 0;
 		if ( load == 0 && !world.IsValid() )
 			builtLoad = 0;
 		if ( builtLoad != load )
@@ -492,6 +493,23 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 		else
 			awaiting = false;
+		// Nor is there a worldspawn here to ask for what was spawned before this machine came (see StateOfNoMap)
+		if ( noMaps )
+			StateOfNoMap();
+	}
+
+	/// <summary>Whether the message being read is a whole state (one asked for, see <see cref="RequestState"/>).</summary>
+	bool readingFull;
+
+	/// <summary>
+	/// On a client that has no Doom 3 map, as the host hasn't: what the host spawned outside any map (a weapon's spawns,
+	/// <see cref="Doom3Spawner.MountKey"/>) and is still live came before this machine knew of this load, and no worldspawn
+	/// will ask for it, so it's asked for here, once per load. Not while reading a whole state, which is that answer.
+	/// </summary>
+	void StateOfNoMap()
+	{
+		if ( !readingFull )
+			RequestState();
 	}
 
 	/// <summary>
@@ -517,6 +535,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			builtLoad = hostLoad;
 			awaiting = false;
+			StateOfNoMap();
 			return;
 		}
 		if ( switching )
@@ -1112,6 +1131,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		try
 		{
 			full = stream.Read<byte>() == 1;
+			readingFull = full;
 			double hostGame = 0;
 			if ( full )
 			{
@@ -1267,6 +1287,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		finally
 		{
 			stream.Dispose();
+			readingFull = false;
 			// A whole state for a map this machine hasn't got yet isn't the answer it waits for.
 			if ( full && apply )
 				awaiting = false;

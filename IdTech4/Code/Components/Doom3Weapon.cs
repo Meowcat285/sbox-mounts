@@ -590,22 +590,63 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>
 	/// Where projectiles start (idWeapon's launch, gamex86.dll 0x100a7204..0x100a7433): 2 units on along the view from the
 	/// muzzle origin (the eye, or the barrel joint for <c>launchFromBarrel</c>), then short of whatever is in the way. The
-	/// game traces the projectile's clip model there from where the view leaves the player's box; here its clip model
-	/// (<see cref="Doom3Projectile.Sweep"/>, turned as the shot) from the eye, and a unit back from where it stops, so the
-	/// projectile's first sweep starts clear of the wall and hits it rather than starting inside.
+	/// game traces the projectile's clip model there from where the view leaves the owner's bounds grown by the clip
+	/// model's (the bounds sum at 0x100a726b..0x100a72fd, their ray intersection at 0x100a7304; the bounds' centre when the
+	/// ray misses), so the clip model starts in front of the owner and never in a wall behind it. Here the same from the
+	/// player's body box (<see cref="LaunchFrom"/>), with its clip model (<see cref="Doom3Projectile.Sweep"/>, turned as
+	/// the shot), and a unit back from where it stops, so the projectile's first sweep starts clear of the wall and hits
+	/// it rather than starting inside. A sweep from the eye started inside a wall 8 units behind a player who fired away
+	/// from it (the BFG's clip model is 20 units wide), so the projectile started at the eye inside that wall and blew up
+	/// on its first step; dhewm3 can't get its eye that close (the game's player box is 32 wide, s&box's 16).
 	/// </summary>
 	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, ProjectileDescription projectile )
 	{
 		var start = muzzle + eye.Rotation.Forward * 2;
-		var trace = Doom3Projectile.Sweep( Scene, projectile, Rotation.LookAt( eye.Rotation.Forward ), eye.Position, start )
+		var from = LaunchFrom( eye, projectile );
+		var tr = LaunchSweep( projectile, eye, from, start );
+		// Where the grown box ends inside what's in front (a wall closer than the box's edge), as from the eye
+		if ( tr.StartedSolid && from != eye.Position )
+		{
+			from = eye.Position;
+			tr = LaunchSweep( projectile, eye, from, start );
+		}
+		if ( !tr.Hit )
+			return start;
+		var back = tr.EndPosition - from;
+		return from + back.Normal * MathF.Max( back.Length - 1, 0 );
+	}
+
+	SceneTraceResult LaunchSweep( ProjectileDescription projectile, Transform eye, Vector3 from, Vector3 to )
+	{
+		var trace = Doom3Projectile.Sweep( Scene, projectile, Rotation.LookAt( eye.Rotation.Forward ), from, to )
 			.WithoutTags( Doom3Projectile.PassedTags );
 		if ( Holder?.GameObject is { } holder )
 			trace = trace.IgnoreGameObjectHierarchy( holder );
-		var tr = trace.Run();
-		if ( !tr.Hit )
-			return start;
-		var back = tr.EndPosition - eye.Position;
-		return eye.Position + back.Normal * MathF.Max( back.Length - 1, 0 );
+		return trace.Run();
+	}
+
+	/// <summary>
+	/// Where the launch sweep starts: where the view from the eye leaves the player's body box grown by the projectile's
+	/// clip bounds (the game's owner bounds plus clip bounds, see <see cref="LaunchOrigin"/>); the eye for a holder that
+	/// isn't a player, an eye outside the box (a camera held elsewhere) or a projectile without clip bounds.
+	/// </summary>
+	Vector3 LaunchFrom( Transform eye, ProjectileDescription projectile )
+	{
+		if ( Holder is not PlayerController player || !projectile.HasClip )
+			return eye.Position;
+		var body = player.BodyBox();
+		var box = new BBox( player.WorldPosition + body.Mins + projectile.Clip.Mins, player.WorldPosition + body.Maxs + projectile.Clip.Maxs );
+		var p = eye.Position;
+		if ( !box.Contains( p ) )
+			return p;
+		var d = eye.Rotation.Forward;
+		float exit = float.MaxValue;
+		for ( int i = 0; i < 3; i++ )
+		{
+			if ( d[i] > 1e-5f ) exit = MathF.Min( exit, (box.Maxs[i] - p[i]) / d[i] );
+			else if ( d[i] < -1e-5f ) exit = MathF.Min( exit, (box.Mins[i] - p[i]) / d[i] );
+		}
+		return exit == float.MaxValue ? box.Center : p + d * exit;
 	}
 
 	/// <summary>
