@@ -143,8 +143,21 @@ public sealed partial class Doom3Projectile
 		if ( materialName is null || mount.Decls.FindDeclaredMaterial( materialName ) is not { } declared )
 			return;
 		beamDraw = new Doom3BeamDraw( Scene.SceneWorld, mount, declared );
-		if ( mount.FindSound( description.Sounds.GetValueOrDefault( "snd_beam" ) ) is { } arc )
-			GameObject.PlaySound( arc );
+		if ( mount.FindSound( description.Sounds.GetValueOrDefault( "snd_beam" ) ) is { } sound )
+			arc = GameObject.PlaySound( sound );
+	}
+
+	/// <summary>
+	/// <c>snd_beam</c> (player_bfg_arc, looping) on body2. dhewm3 stops it at the explosion: body2 stopped on the tic the
+	/// ball explodes, before its explode sound on body (scratch 2d3\arc\bfg). It isn't left for the beams' 750 ms.
+	/// </summary>
+	SoundHandle arc;
+
+	void StopArc()
+	{
+		if ( arc.IsValid() )
+			arc.Stop();
+		arc = null;
 	}
 
 	/// <summary>Every frame on every machine: the beams from where the ball is drawn to their targets.</summary>
@@ -164,6 +177,7 @@ public sealed partial class Doom3Projectile
 	/// <summary>At the explosion, everywhere: wider, and gone 750 ms on.</summary>
 	void BeamsExploded( ProjectileDescription description, Vector3 position )
 	{
+		StopArc();
 		if ( beamDraw is null )
 			return;
 		beamWidth = description.ArgFloat( "beam_WidthExplode", 0 );
@@ -173,6 +187,7 @@ public sealed partial class Doom3Projectile
 
 	void StopBeams()
 	{
+		StopArc();
 		beamDraw?.Remove();
 		beamDraw = null;
 	}

@@ -107,6 +107,57 @@ public sealed partial class Doom3Weapon : ITorsoWorld
 			set.Pack( holdCurrent.Index, (float)(now - holdCurrent.Start), holdCurrent.Cycle ),
 			set.Pack( holdPrevious.Index, (float)(now - holdPrevious.Start), holdPrevious.Cycle ),
 			previousWeight );
+		ClaimOwnShadow();
+	}
+
+	/// <summary>
+	/// The holder whose own first person shadow this weapon turned off, with what it was before, while the marine's holds
+	/// pose the body. A player's later weapon takes the claim over, so the one put away after it doesn't give it back early.
+	/// </summary>
+	static readonly Dictionary<PlayerController, (bool Was, Doom3Weapon By)> ownShadows = [];
+
+	PlayerController shadowHolder;
+
+	/// <summary>
+	/// The holder's body casts no shadow in its own first person view while the weapon's held with the marine's holds. As the
+	/// game does in single player (gamex86 0x10083E07 for the player's body and head, 0x100A6518 in PresentWeapon for the
+	/// world weapon): unless <c>g_showPlayerShadow</c> (default 0) or <c>pm_thirdPerson</c> is set, they suppress their
+	/// shadow in the owner's view. The holds raise the body's arms to the marine's aim, in front of the eye, and the engine's
+	/// first person shadow copies of them (PlayerController.CastShadowsInFirstPerson) put the view model in their shadow:
+	/// lit only by the ambient, it was much darker than before the holds (222cd94a, the user's 2026-12-13 report). The engine
+	/// setting does only the viewer's own view; other players' bodies keep their shadows, as in the game.
+	/// </summary>
+	void ClaimOwnShadow()
+	{
+		if ( Holder is not PlayerController player || player.IsProxy )
+			return;
+		if ( ownShadows.TryGetValue( player, out var claim ) )
+		{
+			if ( claim.By != this )
+				ownShadows[player] = (claim.Was, this);
+		}
+		else
+		{
+			// Players gone without their weapon giving the claim back (a scene change)
+			foreach ( var gone in ownShadows.Keys.Where( x => !x.IsValid() ).ToList() )
+				ownShadows.Remove( gone );
+			ownShadows[player] = (player.CastShadowsInFirstPerson, this);
+		}
+		shadowHolder = player;
+		if ( player.CastShadowsInFirstPerson )
+			player.CastShadowsInFirstPerson = false;
+	}
+
+	/// <summary>Gives the holder's own shadow back as it was, if this weapon still holds the claim.</summary>
+	void ReleaseOwnShadow()
+	{
+		var player = shadowHolder;
+		shadowHolder = null;
+		if ( player is null || !ownShadows.TryGetValue( player, out var claim ) || claim.By != this )
+			return;
+		ownShadows.Remove( player );
+		if ( player.IsValid() )
+			player.CastShadowsInFirstPerson = claim.Was;
 	}
 
 	/// <summary>
@@ -121,6 +172,7 @@ public sealed partial class Doom3Weapon : ITorsoWorld
 	void ReleaseHold()
 	{
 		holdCurrent = holdPrevious = (-1, 0, true);
+		ReleaseOwnShadow();
 		// What's synced now is the last one of this time out (its lower): taken out again, it waits for its raise.
 		holdApplied = HoldAnim;
 		if ( holdSet is not null && HolderRenderer is { } body && body.IsValid() )

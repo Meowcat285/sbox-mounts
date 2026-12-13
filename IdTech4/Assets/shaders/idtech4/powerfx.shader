@@ -57,6 +57,15 @@ float g_flPowerTime < Attribute( "Doom3PowerTime" ); Default( 0.0 ); >;
 float g_flFade < Attribute( "Doom3PowerFade" ); Default( 1.0 ); >;
 float2 g_vScreen < Attribute( "Doom3PowerScreen" ); Default2( 1920.0, 1080.0 ); >;
 
+// The size of what's drawn into: the grabbed frame's, which is the target's. The camera's ScreenRect (g_vScreen) isn't
+// that when the camera renders at another size (a screenshot of it), which put the oval off centre.
+float2 ScreenSize()
+{
+	uint w, h;
+	g_tFrame.GetDimensions( w, h );
+	return w > 0 && h > 0 ? float2( w, h ) : g_vScreen;
+}
+
 static const float AccumSize = 512.0;
 static const float TwoPi = 6.28318530718;
 
@@ -77,7 +86,12 @@ float2 Uv( float2 st ) { return float2( st.x, 1.0 - st.y ); }
 // The frame as the game's framebuffer held it, alpha 1 (taken to be: what the game's scene left in destination alpha
 // wasn't checked; it only enters cr_capture's alpha, times 0.05)
 float4 Frame( float2 st ) { return float4( saturate( ToGamma( g_tFrame.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ).rgb ) ), 1.0 ); }
-float4 Accum( float2 st ) { return g_tAccum.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ); }
+// _accum read with alpha 1: the game's copy of the framebuffer into it keeps no alpha. Taken from the game's own frames
+// (doom3-screen-fx-capture, RoE invulnerability, 2026-12-13): the trail fills every edge of the screen around the clear oval,
+// which only happens if ac_capture's and ac_draw's first stage ("blend blend" with _accum, alpha 1) cover what's under
+// them everywhere. Read with the alpha the accumulation was written with (0 at the edges, where the mask is 0), the
+// edges showed the plain frame, and the unscaled accumulation left in the bottom-left corner showed through as a ghost.
+float4 Accum( float2 st ) { return float4( g_tAccum.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ).rgb, 1.0 ); }
 float Mask( float2 st ) { return g_tMask.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ).a; }
 
 // sintable/costable: one turn over 0 to 1
@@ -101,7 +115,7 @@ float4 BlendDstAlpha( float4 src, float4 dst ) { return src * dst.a + dst * ( 1.
 float4 Capture( float2 st, int level )
 {
 	float t = g_flPowerTime;
-	float4 f = Frame( st * AccumSize / g_vScreen );
+	float4 f = Frame( st * AccumSize / ScreenSize() );
 	if ( level == 0 )
 	{
 		f = Blend( Accum( CenterScale( st, 0.995 ) ), f );
@@ -156,7 +170,7 @@ float4 Draw( float2 st, float2 pixel, int level )
 		float2 st = float2( ( position.x + 0.5 ) / AccumSize, 1.0 - ( position.y + 0.5 ) / AccumSize );
 		return Capture( st, level );
 	}
-	float2 screen = g_vScreen;
+	float2 screen = ScreenSize();
 	float2 st2 = float2( ( position.x + 0.5 ) / screen.x, 1.0 - ( position.y + 0.5 ) / screen.y );
 	// Pixels from the bottom-left, as the crop was
 	float2 fromBottom = float2( position.x, screen.y - 1.0 - position.y );

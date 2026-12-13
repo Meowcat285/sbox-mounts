@@ -2287,6 +2287,142 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
     - **Verified (agent, editor + client):** 30 damage 100→70 without, stays 100 invulnerable (host's and client's player); berserk speed 275/475 → 467.5/807.5 on both, back after; fists 600 (20 × 30); RoE pistol 14 → 28. Not verified: the screen effect against the game (camera mirror captures leave such effects out; waits for the user's new full-screen-fx capture tool), its clock (real time assumed); "actor" for ×2 is anything damageable; the soul cube's damage isn't scaled.
     - **Helltime without slow-mo** does only: its start/loop/stop sounds, the neutral trail effect, and blocking the charged artifact from firing while on. No damage, speed or defence change. User (2026-12-13): no replacement buff for now.
   - **Rule broken (agent, reported to the user):** one packaged build ran at 11:17 while the user's own sbox.exe (PID 2924) was open; the agent listed processes but didn't stop on the result.
+  - **Play-test fixes (2026-12-13; committed): BFG arc loop, dark weapons, PDA wheel, artifact screen effect.** Reviewed by the main session: built (0 errors), read the arc, own-shadow and anyLoops diffs, looked at `2d3\amb\ab\cmp_shotgun_10_68.png` (before is dark, after matches pre-regression) and `2d3\fx\sheet2_inv.png` (invulnerability now a centred clear oval like the game's capture); checked dhewm3 config hashes and no leftover processes; the rest is the agent's. **Open for the user:** turning off the player's own first-person body shadow while Doom 3 weapons are held (the game's single-player rule; disables an s&box feature). Not done: pistol/plasma raise check in the test room, 2d4 remote-sound check with doom3-mp-run, Doom 3 map pixel diff, berserk/helltime matching on the same map. The agent's notes:
+
+    **1. BFG arc kept looping** (`Doom3Projectile.Bfg.cs`, `Doom3Weapon.cs`)
+    - **Cause:** StartBeams played `snd_beam` (player_bfg_arc, looping) with `GameObject.PlaySound` and dropped the handle, so
+      nothing ever stopped it. A looping s&box sound outlives its GameObject.
+    - **What the game does** (doom3-sound-trace, agenttest, scratch `2d3\arc\snd_wall`, `snd_range`; an earlier
+      doom3-entity-trace run agrees):
+      - At launch (tic 156) the ball starts player_bfg_fly on body and player_bfg_arc on body2.
+      - Hitting a wall (tic 238) or at the fuse (tic 426, 4.5 s): body2 is stopped, then player_bfg_2explode starts on body,
+        which also stops the fly sound.
+      - So the arc stops at the explosion, not at removal and not with the beams 750 ms later.
+    - **Fix:**
+      - The arc's handle is kept and stopped in BeamsExploded. That runs on every machine from BroadcastExplode, which both
+        the wall hit and the fuse go through.
+      - It is also stopped in StopBeams (OnDestroy), for a ball removed without exploding.
+      - `snd_fly` was already kept and stopped at the explosion, at OnDestroy and at the soul cube's return.
+    - **Sweep of the mount's other sound starts** (every `PlaySound` / `Sound.Play` in Code). Every looping shader a weapon or
+      projectile def names was scanned from the base and d3xp paks (`2d3\tools\loops.py`):
+      - Projectiles' fly loops: kept and stopped.
+      - Weapon loops: chaingun snd_spin, chainsaw, plasma/soul cube hum, artifact whisper/idle loop, grabber hum, fireloop and
+        electroloop. All are on named channels, which the weapon keeps per channel and stops on holster, on disable, and when
+        a new sound starts on the channel.
+      - Helltime's loop: kept.
+      - Hardening, not a fix: a looping shader started on channel 0 (ANY) kept no handle. No game def does this, but the weapon
+        now keeps such handles and stops them with the rest (`anyLoops`).
+      - Not checked: GUI `play` sounds with a looping shader (Doom3Gui.PlayEverywhere drops its handle). Movers and speakers
+        go through Doom3SoundEmitter.
+    - **Verified in s&box multiplayer** (packaged build, host sbox-dev on mounttestingmap plus a joined sbox.exe client; every
+      `SoundHandle.GetActive` listed on both machines, script `2d3\mp\snd.cs`):
+      - BFG fired by the host, and by the client: arc_N.wav.loop and bfg_fly.wav.loop play on both machines in flight.
+      - Soul cube fired by the host, and by the client: fly_loop_01.wav.loop plays on both machines in flight.
+      - After the explosion or the cube's return, nothing of either is left on either machine.
+      - Seen in passing, not looked into: the host's own bfg_fire was not in the client's list while the client's was in the
+        host's; the soul cube's fire sound was not seen in either list.
+
+    **2. Weapons too dark on s&box maps** (`Doom3Weapon.Holds.cs`)
+    - **Not the ambient or the shader.**
+      - Bisect: worktrees under scratch, editor restarted on each commit, flatgrass, pistol and shotgun at fixed views (scripts
+        in `2d3\amb\`). Bright through 732c0e5f, dark from **222cd94a** (2e, third-person holds). That commit has no shader
+        change.
+      - HEAD's code with 28847ec7's surface.shader swapped in was still dark.
+      - Views where the gun faces away from the sun matched 28847ec7, so the ambient path is unchanged.
+    - **Cause:** a frozen-scene A/B at HEAD (`2d3\amb\ab\hs68_*`, the view model's mean brightness):
+
+      | change | view model brightness |
+      |---|---|
+      | none | 13.0 |
+      | world model's shadow off | 13.0 |
+      | body and clothing shadow off | 24.5, as at 28847ec7 |
+
+      The holds raise the citizen's arms to the marine's aim, in front of the eye. The engine's first-person shadow copies
+      of the body (PlayerController.CastShadowsInFirstPerson) then put the view model in their shadow, so only the ambient
+      lit it.
+    - **What the game does** (gamex86.dll):
+      - g_showPlayerShadow (static cvar at 0x101E6DD4) is "0", "enables shadow of player model".
+      - For the player's body and head (0x10083E07), and for the world weapon in PresentWeapon (0x100A6518): unless
+        isMultiplayer (0x1043F420), g_showPlayerShadow or pm_thirdPerson is set, renderEntity +0x30 is set to the owner's
+        entity number + 1. The weapon also gets +0x34 = entity number + 100. Otherwise +0x30 is 0.
+      - That +0x30 is "no shadow in the owner's view" is inferred from the cvar. So in single player the player casts no
+        shadow in their own view. In multiplayer the game does cast it.
+    - **Fix:** while a Doom 3 weapon is held with the marine's holds, the local holder's `CastShadowsInFirstPerson` is off, as
+      in the game's single player.
+      - The previous value is put back on holster, disable or destroy. A later weapon of the same player takes the claim
+        over, so the order of holster and deploy doesn't matter.
+      - Other players' bodies and third person keep their shadows.
+      - **Your choice:** this follows single player, not the game's multiplayer rule, and it turns off an s&box feature (your
+        own body's shadow) while Doom 3 weapons are out.
+    - **Verified:** before (HEAD) and after shots of pistol, shotgun, machinegun and grenade at three views on flatgrass, in a
+      fresh editor. They match 28847ec7's lighting (`2d3\amb\shots\{head,fix,old}_*.png`, crops `2d3\amb\ab\cmp_*.png`).
+    - **Not done:**
+      - The indoor s&box map with probes.
+      - The Doom 3 map pixel diff. No shader or map code changed, and the change only applies while a Doom 3 weapon is held in
+        first person, but nothing was run.
+    - **Unresolved:** the editor logs "surface.shader compiled, but doesn't load here: Resource header version 7, expected 12"
+      (also foglight and powerfx) from Borealis.Vulkan, in every worktree. Shaders still run: powerfx's run-time compile of
+      the edited source took effect. Not looked into.
+
+    **3. PDA email wheel** (no code change)
+    - **What the game does** (Doom3.exe disassembly, scratch `pdafix\list.asm`/`edit.asm`):
+      - The list maps the wheel to up and down arrows (0x535A4B..0x535A78), so the selection moves and onAction runs.
+      - The editDef handler has no wheel case.
+      - Focus moves on a mouse-1 press to the window under the cursor (0x54F520).
+      - So: after clicking the list, the wheel changes the email. After clicking the message body, the wheel does nothing
+        until the list is clicked again. This is the behaviour the user reported, and it is the game's.
+    - **dhewm3 can't confirm this:** none of the tools inject the wheel or keys into GUIs.
+    - **The mount does the same** (scratch harness, `2d3\pdah\wheel.txt`). Selection after each step:
+
+      | step | selection |
+      |---|---|
+      | wheel before any click | 0 |
+      | click a row | 1 |
+      | wheel, wheel | 2, 3 |
+      | click the body, then wheel down and up | stays 3 |
+      | click a row again | 5 |
+      | wheel down, then up | 6, 5 |
+
+      "Stops completely" is the body taking focus, which the game does too.
+    - The 29 scroll cases give output identical to the committed run that matched dhewm3 29/29; cmpall against dhewm3's
+      out1/out32 reports 0 differences.
+
+    **4. Artifact screen effect: off-centre ring and a ghost on the left** (`powerfx.shader`, `Doom3PowerScreen.cs`)
+    - **Game reference:** doom3-screen-fx-capture, RoE, agenttest, HUD and weapon off, invulnerability at 0.5/1.5/2.5 s and
+      after a turn, berserk and helltime at 1.5/2.5 s (`2d3\fx\d3_*`). It shows a centred clear oval, and the trail fills
+      every edge.
+    - **Cause 1:** `_accum` was read with the alpha the accumulation was written with, which is 0 at the edges where the mask
+      is 0.
+      - So ac_capture's and ac_draw's first stage ("blend blend", alpha 1) didn't cover the edges. They showed the plain frame.
+      - In the bottom-left 512 × 512, the unscaled accumulation left there showed through: the ghost.
+      - Now `_accum` reads with alpha 1, taken to be the game's copy of the framebuffer keeping no alpha. That is inferred
+        from the game's frames, not found in the dll.
+    - **Cause 2:** positions came from the camera's ScreenRect, which isn't the target's size when the camera renders at
+      another size (screenshots). The shader now uses the grabbed frame's dimensions.
+    - **Cause 3:** the trail stepped once per rendered frame. Each step rotates, scales and tints by a fixed amount, so above
+      60 fps it smeared several times faster.
+      - It now steps at most 60 times a second. Doom 3 runs and draws at 60 Hz; that this explains the game's rate is an
+        assumption.
+    - **After** (`2d3\fx\sheet2_inv.png`, `sheet2_bh.png`, mount shots `2d3\amb\fx\after2_*`):
+      - Invulnerability: a centred clear oval with red edges, like the game.
+      - Berserk: still a stronger red swirl than the game's.
+      - Helltime: a stronger edge blur than the game's.
+      - The scenes differ (bright sky on flatgrass, the grey room in the game), so the colours can't be compared. Matching
+        needs the same Doom 3 map on both sides.
+    - **Not done:** the packaged build in the Steam folder was made before these screen-effect edits (it has fixes 1 and 2).
+
+    **Not done this round:**
+    - The pistol/plasma raise position against the game in the bright test room.
+    - 2d4's remote weapon sounds and late joiner with doom3-mp-run plus doom3-sound-trace.
+
+    **Tool notes for the tools agent:**
+    - doom3-sound-trace worked as documented (`record heard` with `record entity`, `-TestMap -Sound`).
+    - doom3-screen-fx-capture worked as documented. There is no trace action to set the view's pitch smoothly; `angles` and
+      `hold turn` were enough.
+    - No limits hit, apart from the known one: GUIs get no wheel or key input in any tool.
+
+    dhewm3 config hashes (SHA-256 prefixes) unchanged: 413c4eab / d5b3403a / 95fa8c30. All dhewm3 runs went through hidrun.ps1
+    on the hidden desktop, and the runners use their own temporary home.
 - **The PDA, usable in game as a weapon (user, 2026-12-05; the plan).** The game ships it as one: `def/weapon_pda.def`'s `weapon_pda` (`inv_weapon` "weapon_pda", `weapon_scriptobject` "item_pda", view model `viewmodel_pda` with raise/idle/putaway anims, `mtr_guiLightShader`, no ammo or clip), `script/weapon_pda.script`, and `guis/pda.gui` (152 KB). So it's another weapon on the VM, plus its screen:
   - A prefab like the other weapons' (spawn menu, inventory slot, raise and lower through its script), given by picking up an `idPDAItem` or from the spawn menu.
   - Selecting it raises it and opens `guis/pda.gui` for that player; putting it away closes it. Find in the dll and with dhewm3 what `openPDA` and `inPDA` do, when the game opens and closes the screen against the raise and lower anims, what input it takes while open (cursor, clicks, movement), and what it does to the view.

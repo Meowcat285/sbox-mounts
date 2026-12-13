@@ -677,6 +677,21 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			handle.SpacialBlend = 0;
 		if ( key is not null && handle.IsValid() )
 			channels[key] = handle;
+		// A looping shader on channel 0 (SND_CHANNEL_ANY) has no channel to stop it by; kept so that putting the weapon
+		// away or removing it stops it, as it does the channels' sounds.
+		else if ( handle.IsValid() && IsLoopingShader( shader ) )
+		{
+			anyLoops.RemoveAll( x => !x.IsValid() );
+			anyLoops.Add( handle );
+		}
+	}
+
+	readonly List<SoundHandle> anyLoops = [];
+
+	bool IsLoopingShader( string shaderOrKey )
+	{
+		var name = shaderOrKey.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) ? Weapon?.Sounds.GetValueOrDefault( shaderOrKey ) : shaderOrKey;
+		return name is not null && Game?.FindSoundShader( name ) is { IsLooping: true };
 	}
 
 	void StopSound( int channel )
@@ -700,6 +715,12 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 				handle.Stop();
 		}
 		channels.Clear();
+		foreach ( var handle in anyLoops )
+		{
+			if ( handle.IsValid() )
+				handle.Stop();
+		}
+		anyLoops.Clear();
 	}
 
 	#endregion

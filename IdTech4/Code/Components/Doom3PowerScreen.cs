@@ -38,6 +38,10 @@ sealed class Doom3PowerScreen : IDisposable
 	float fade;
 	bool clearAccum = true;
 
+	/// <summary>The game's frame time at most (Doom 3 runs and draws at 60 Hz).</summary>
+	const double StepSeconds = 1.0 / 60;
+	double lastStep;
+
 	public Doom3PowerScreen( IdTech4Mount mount )
 	{
 		mask = mount.FindTexture( ImageProgram.Of( "textures/smf/bloodorb3" ) );
@@ -104,12 +108,25 @@ sealed class Doom3PowerScreen : IDisposable
 		list.Attributes.Set( "Doom3PowerFade", fade );
 		list.Attributes.Set( "Doom3PowerScreen", new Vector2( screen.x, screen.y ) );
 
-		list.SetRenderTarget( targets[current] );
-		list.Attributes.Set( "Doom3PowerAccum", previous );
-		list.Attributes.Set( "Doom3PowerPass", clearAccum ? 0f : 1f );
-		list.Blit( material );
-		list.ClearRenderTarget();
-		clearAccum = false;
+		// The accumulation moves on once per game frame, which the game draws at most 60 times a second: each pass rotates,
+		// scales and tints the trail by a fixed step, so at a higher frame rate it smeared several times faster than the game
+		// (seen against doom3-screen-fx-capture, 2026-12-13). Between steps the last accumulation is drawn again.
+		double now = RealTime.NowDouble;
+		if ( clearAccum || now - lastStep >= StepSeconds || now < lastStep )
+		{
+			lastStep = clearAccum ? now : Math.Max( lastStep + StepSeconds, now - StepSeconds );
+			list.SetRenderTarget( targets[current] );
+			list.Attributes.Set( "Doom3PowerAccum", previous );
+			list.Attributes.Set( "Doom3PowerPass", clearAccum ? 0f : 1f );
+			list.Blit( material );
+			list.ClearRenderTarget();
+			clearAccum = false;
+		}
+		else
+		{
+			current ^= 1;
+			next = previous;
+		}
 
 		list.Attributes.Set( "Doom3PowerAccum", next );
 		list.Attributes.Set( "Doom3PowerPass", 2f );
