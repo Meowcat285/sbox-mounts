@@ -729,7 +729,13 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( player.IsValid() )
 				Knockback( player, tr.Direction, damage, IsAttacker( player.GameObject, Attacker ) );
 		}
-		if ( description.Splash is { } splash )
+		// The BFG ball splashes only when it hit something it damaged directly (then leaving that out): idBFGProjectile's
+		// Explode (gamex86.dll 0x10090AA9..0x10090AB1) sets the "no splash" flag (+0x280 bit 0x10) when it has nothing to
+		// leave out, and idProjectile::Explode then skips RadiusDamage, its push included (0x1008FF64). dhewm3: a ball into
+		// alphalabs1's floor 31 units from its owner, and one gone off by its 4.5 s fuse 85 units from the player (test
+		// corridor), hurt and push nobody; one that hits a player splashes the player beside it. What the game passes as the
+		// thing to leave out when the ball hits a damageable non-actor isn't read: taken as the mount's `direct` (actors).
+		if ( description.Splash is { } splash && (direct is not null || !IsBfg( description )) )
 			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct );
 
 		var type = hit is { } h ? Doom3Surfaces.TypeOf( h ) : null;
@@ -998,7 +1004,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		float scale = isAttacker ? damage.AttackerPushScale : 1;
 		if ( scale == 0 )
 			return;
-		var kick = direction.Normal * (KnockbackCvar * damage.Knockback * scale * 0.005f);		float seconds = Math.Clamp( damage.Knockback * 2, 50, 200 ) / 1000f;
+		var kick = direction.Normal * (KnockbackCvar * damage.Knockback * scale * 0.005f);
+		float seconds = Math.Clamp( damage.Knockback * 2, 50, 200 ) / 1000f;
 		var owner = player.Network.Owner ?? Connection.Local;
 		using ( Rpc.FilterInclude( owner ) )
 			ApplyKnockback( player.GameObject, kick, seconds );

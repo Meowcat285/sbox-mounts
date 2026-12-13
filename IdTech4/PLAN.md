@@ -2514,6 +2514,116 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 3 (2026-12-13; committed)
+
+Reviewed by the main session: built (0 errors, 0 warnings), read the BFG no-splash diff, checked no sbox/dhewm3 process left; the rest is the agent's. No multiplayer run and no package this round. The agent's notes:
+
+
+#### 1. BFG radius damage (X4 leftover): the ball splashes only after a direct hit
+- **Game, dhewm3:**
+  - alphalabs1, map logic off, BFG fired 60° down at the player start (`p2close3\bfg\d3al1b`, `record players projectiles`
+    + `record damage`): the ball went off at tic 165, 31 units from its owner and 7 above the floor. The owner took no
+    damage, no knockback, no `radius_damage` record; health stayed 100.
+  - Test corridor, fired level, the player teleported 85 units beside where it would go off (`d3fuse2`): it went off by
+    its 4.5 s fuse (tic 156 -> 420-426), in the air. Again no damage, no knockback, health 100.
+  - Multiplayer, test room (`mp1`, doom3-mp-run, all god): client1 hit the server directly with the ball (power 2). The
+    server took `damage_bfg` (direct, knockback 100 u/s) and no splash. client2, standing 60 to the side, got
+    `damage_bfgSplash`: dist 51.8, `damage_scale` 1.309 = power × (1 − 51.8/150), dir = its feet − explosion + 24 up, kick
+    400 u/s (80 × 5, not scaled by distance), knockback time 160 ms. No `player2_head` record: the MP player def
+    (`player_doommarine_mp` inherits `player_base`) has no `def_head`. The mount uses single-player defs (U7 a), so its
+    players keep the head's second hit.
+- **Why (gamex86.dll disassembly):** idBFGProjectile's Explode (0x100906C0) sets the projectile's "no splash" flag
+  (+0x280 bit 0x10) when its second argument, the entity to leave out, is null (0x10090AA9..0x10090AB1), then calls
+  idProjectile::Explode (0x1008FA00), which skips RadiusDamage on that flag (0x1008FF64). RadiusDamage (0x10040BF0) reads
+  `push`/`attackerPushScale` itself, so the push goes too. The call just before the test (0x100388B0) is gameLocal
+  bookkeeping of a projectile handle, not damage.
+- **Mount before:** every BFG detonation, floor and fuse included, ran RadiusDamage: a floor shot at the feet hurt and
+  threw its owner.
+- **Fixed** (`Doom3Projectile.Explode`): the BFG's splash only when the ball hit something it damaged directly (`direct`,
+  which the splash leaves out). Inferred: what the game passes as "leave out" for a damageable non-actor (not read; the
+  mount's `direct` is actors only).
+- **Mount numbers:** RadiusDamage/Knockback already follow the formula above (rocket measured in rounds 1 and 2).
+- **Mount, editor (Mars City 1, BFG fired 70° down at the start):** the ball went off at the floor 18 units from the
+  player (`exploded` true at 4.23 s); health stayed 100, no push, as in the game. A direct hit's splash on a third player
+  wasn't run in the mount (needs multiplayer; not done this round).
+
+#### X38: soul cube damage under berserk
+- No defect. d3xp's gamex86.dll: idPlayer::PowerUpModifier (0x1007D790) has five callers: projectile direct hit
+  (0x100A01F8), BFG beam (0x100A474D), melee (0x100B8BDC, 0x100B8D87, 0x100B8FD6). The soul cube's KillTarget
+  (0x1009E66A..) calls Damage with a fixed scale of 1.0 (0x1009E7CC) and before it only the health-pool add (0x1007D720:
+  pool += enemy health, clamped, time stored). The mount's KillTarget doesn't scale either.
+
+#### X30: DamageImpulse 150 ms throttle
+- Game (base gamex86.dll, disassembly only, no dhewm3 run): DamageImpulse (0x10087B10) is skipped whole while
+  idPlayerView's lastDamageTime (+0x1B8, seconds) is above 0 and int(lastDamageTime × 1000) + 150 > game time
+  (0x10087B17..0x10087B53); lastDamageTime is set to now at the end of each impulse that isn't skipped (0x10087EE1) and
+  put far in the past by ClearEffects (0x100879E0, time − 100000).
+- Done (`Doom3ViewKick.Impulse`): the same; a clock that went back (new map) counts as none. The game's player damage
+  also calls DamageImpulse; the mount has no damage kick yet, so only fx shakes share the throttle.
+- Camera turn from the kick vs dhewm3's render_angles: not compared (offsets matched before to 4 decimals).
+
+#### X27: startWeaponLight / startWeaponParticle / startWeaponSmoke (RoE; only the grabber's script uses them)
+- Game (d3xp gamex86.dll disassembly): see `Doom3Weapon.WeaponFx.cs`'s remarks for the addresses. Made with the weapon:
+  each `weapon_particle*` key names a particle (`<name>_joint`, `<name>_smoke`, `<name>_particle`), each `weapon_light*` a
+  point light (`<name>_joint`, `<name>_shader`, `<name>_radius` on all three axes, parms 0). Start marks it on with the
+  time (and shows a model particle); stop marks it off (hides it, frees the light). Each frame a smoke particle is let go
+  at its view model joint until the smoke system is done (then it's off), a model particle and lights are placed at their
+  joints. startWeaponSmoke sets the muzzle smoke's start to now (as a shot), stop clears it; muzzle smoke comes from
+  `smoke_joint` when the def has one.
+- Done: `Doom3Weapon.WeaponFx.cs` (new), `WeaponDescription.SmokeJoint`, `Muzzle()` prefers it, `WeaponDecls.WithPrefix`
+  internal. Profiler scope `Doom3Weapon.WeaponFx`.
+- Inferred: the light struct's owner number + 1 (0x100BEE0A) read as "owner's view only"; the lights and particles are the owner's alone here (the script runs there, nothing is sent). A model
+  particle's parms are left at 0 (the game's render entity is zeroed; its time offset not read).
+
+- dhewm3 (doom3-particle-trace `lights=1` dumps, `-game d3xp`, test room, grabber held on a carton box,
+  `p2close3\glow\d3grab`): `lights/grabberlight` ×2, `lights/grabberlight2` (radius 50), `lights/grabberguilightred`
+  (radius 3) at their joints, parms (0,0,0,0), all `no_shadows`; particle `grabber_upper` drawn. Idle: only
+  `lights/grabberguilightblue` (radius 3).
+- Mount, editor (`p2close3\grab.cs`, the script world's start calls made by hand, not the grabber's own fire): the four
+  lights at their joints in front of the eye, radius 50 × √3 (the mount's point-light convention), no shadows; particle
+  `grabber_upper` at `barrel_upper`; stopping removes the light and hides the particle. Shadows are now off for all
+  weapon lights (dhewm3's dumps: every one `no_shadows`). Not run: the grabber's real open-fire on a moveable in the
+  mount (the grabber pull itself is X26).
+
+#### X9: plasma gun nozzle glow light
+- Game: dhewm3 light dump (`p2close3\glow\d3plasma`): `lights/plasmaglow`, radius 8, at the view model's vent, parms =
+  `nozzleGlowColor` × parm 5 ((0.18, 0.7, 0.82) idle, × 0.51 just after a shot), parm 4 = −time, `no_shadows`. Its stage
+  colour evaluated to (1,1,1): the material's `rgb bathroomtable[...]` after `colored` sets the colour, so the parms don't
+  show. Base gamex86.dll disassembly: UpdateNozzleFx 0x100A1A70, keys at 0x100A451D..0x100A464D, `ventLight` 0x100A40F5.
+- Done (`UpdateNozzleGlow` in `Doom3Weapon.WeaponFx.cs`, fed by `UpdateNozzle`): the light at `ventLight` while the
+  nozzle parm is being set (held and active). Mount editor (Mars City 1): light on at the vent, ~17 units ahead, 6.5
+  below the eye, radius 8√3, no shadows, colour white × the table (1.6–4.4 with the light scale), parms carrying the colour
+  × parm 5. Regression shot: the plasma gun's front lit a little more blue than in round 2.
+
+#### X29: channel 0 and GUI `play` with a looping shader
+- GUI `play`/`localSound` names in every base and RoE `.gui` (18 + 23 shaders): none is `looping` (the only looping GUI
+  shaders, `guisounds_menuingame` and `guisounds_menuroq`, aren't played by any GUI). So a dropped handle can't leave a
+  loop playing; no change. Channel 0 (`SND_CHANNEL_ANY`) stopping nothing: not checked further than the earlier traces.
+
+#### X28 (RoE weapons on a Doom 3 map, NextBestWeapon's d3xp branch): not finished
+- dhewm3 `-game d3xp`, double-barrel only + machine gun, attack held 11 s (`p2close3\nbw`): fire / reload loop, no switch
+  (14 shells carried), so the empty branch wasn't reached. Needs a run with the shells used up. Mount not run.
+
+#### Regression
+- Mars City 1 and flatgrass, four weapons, two poses (`p2close\shots\r2_*` vs `p2close3\shots\r3_*`): mean difference
+  0.14–1.91 of 255, inside rounds 1–2's range. Looked at Mars City plasma a side by side: the same apart from the new
+  nozzle glow on the gun's front.
+- PDA: 29 scroll cases identical (`2d3\pdah` on `pdafix\shots_scroll.txt` vs `pdafix\mout_scroll`).
+- Build: 0 errors, 89 warnings (as committed).
+
+#### Not done this round (still FIX in the inventory)
+- Multiplayer: BFG direct-hit splash on a third player in the mount, X16, X18 (no package built this round).
+- X26, X28 (above), and the visual list: X23, X24, X21, X22, X25, X7, X10, X11, X12, X17, X19, X20, X31–X35, X37,
+  X39–X42, X44.
+
+#### Tool notes
+- alphalabs1's floor does set the BFG off (the test room's floor in round 2 was a 20 s MP client copy; in single player
+  the test corridor's ball went off by fuse at 4.5 s).
+- doom3-weapon-capture: `record players every=N projectiles` works in single player and gives the projectile's state
+  (`launched`/`exploded`), which `record weapon` doesn't.
+- My slip: a `python - <<EOF` with an empty heredoc opened the interactive REPL and hung (stopped by task id; no python
+  process left).
+
 ### Phase 2 close-out, round 2 (2026-12-13; committed)
 
 Reviewed by the main session: built (0 errors, 0 warnings), read the melee knockback and `selfDamageScale` diffs (moved Melee's doc comment back onto Melee), checked no sbox/dhewm3 process left; the rest is the agent's. **Incident:** a user-started `sboxbuild build --skip-native --skip-managed` (17:15) left sbox-public's engine2.dll out of step with the managed engine; the agent's `SboxBuild build-mount` then failed after deleting Steam's `mounts\IdTech4`, which the agent restored at 17:32 with Steam's own `bin\managed\ProjectBuild.exe` plus BuildMount's copy steps by hand (`p2close\pkg.sh`). `SboxBuild build-mount` fails until the managed engine is rebuilt. The agent's notes:

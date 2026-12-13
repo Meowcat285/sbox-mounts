@@ -67,7 +67,7 @@ public sealed partial class Doom3Weapon
 
 	/// <summary>
 	/// The nozzle glow's parms 5 and 6 on the view model (0x100a1a70), for a weapon with <c>nozzleFx</c>, after its script's
-	/// frame. The glow light it also places (<c>nozzleGlow*</c>) isn't made.
+	/// frame. Parm 5 also scales the glow light's colour (see <see cref="UpdateNozzleGlow"/>).
 	/// </summary>
 	void UpdateNozzle( int timeMs )
 	{
@@ -86,6 +86,8 @@ public sealed partial class Doom3Weapon
 		}
 		viewParms.Set( 5, a );
 		viewParms.Set( 6, b );
+		nozzleGlow = a;
+		nozzleGlowAt = Doom3ParticleSystem.SmokeNow;
 	}
 
 	/// <summary>Each frame: the models' blended draws sorted as translucent, and their parms put into their materials.</summary>

@@ -100,8 +100,11 @@ public sealed partial class Doom3Weapon
 	{
 		bool firstPerson = !IsProxy && Holder is PlayerController { ThirdPerson: false };
 		var model = firstPerson && ViewModel.IsValid() ? ViewModel : WorldModel;
+		// Resurrection of Evil's def key smoke_joint (d3xp 0x100BD800) puts it at that joint when the model has it (0x100B9EA6)
+		var smokeJoint = Weapon?.SmokeJoint;
 		if ( model.IsValid() && model.GetComponent<SkinnedModelRenderer>( true ) is { } renderer
-			&& (renderer.TryGetBoneTransform( "barrel", out var bone ) || renderer.TryGetBoneTransform( "flash", out bone )) )
+			&& ((smokeJoint is not null && renderer.TryGetBoneTransform( smokeJoint, out var bone ))
+				|| renderer.TryGetBoneTransform( "barrel", out bone ) || renderer.TryGetBoneTransform( "flash", out bone )) )
 		{
 			origin = bone.Position;
 			axis = bone.Rotation;

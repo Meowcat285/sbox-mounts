@@ -13,12 +13,12 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 | X1 | Owed 2d: pistol/plasma world model during the raise vs dhewm3 (bright test room) | 2283, 2290, 2415 | fixed: remote raise predicted; late joiner's held weapon posed (MP host + late joiner checked) |
 | X2 | Owed 2d4: remote players' weapon sounds (plasma, chaingun, BFG fire, soul cube fire) on client + late joiner, no doubles | 2290, 2322, 2416 | checked: matches dhewm3's listener set, no doubles (host + late joiner); game's listen-server double -> U21 |
 | X3 | Berserk / helltime screen effects stronger than the game; compare on the same map and camera | 2287, 2290, 2399, 2404, 2408-2411 | fixed (drawn after the tonemap); same view not matched |
-| X4 (done: SP and MP client measured) | **8b** rocket/BFG self-knockback: actors get def `push` (10000) not `knockback` x attackerPushScale; player thrown ~100-118 u vs dhewm3 38/0 | 1037, 1141, 1768, 2245 | round 2: the vertical kick matches (118 vs 119 u/s; the low reading was a late sample); the hop's height and length come from s&box's gravity of 800 against the game's 1066 (LATER, Phase 6). Knockback added for direct hits, bullets, pellets, BFG beams and melee, all matching dhewm3 in MP; players no longer get Sandbox's impulse on top. BFG splash not measured (BFG doesn't go off on the test map) |
+| X4 (done: SP and MP client measured) | **8b** rocket/BFG self-knockback: actors get def `push` (10000) not `knockback` x attackerPushScale; player thrown ~100-118 u vs dhewm3 38/0 | 1037, 1141, 1768, 2245 | round 2: the vertical kick matches (118 vs 119 u/s; the low reading was a late sample); the hop's height and length come from s&box's gravity of 800 against the game's 1066 (LATER, Phase 6). Knockback added for direct hits, bullets, pellets, BFG beams and melee, all matching dhewm3 in MP; players no longer get Sandbox's impulse on top. BFG splash not measured (BFG doesn't go off on the test map). Round 3: the ball splashes only after a direct hit (dll 0x10090AA9, 0x1008FF64; dhewm3 alphalabs1 floor + fuse: no self damage/push; MP third player 1.31x at 52 u); mount fixed, floor shot checked in the editor; direct-hit splash in the mount not run (MP) |
 | X5 | `global_flashlight_intensity` not sent to a late joiner until it changes | 558, 770 | fixed round 2: a client joining after the change gets it (MP checked on Mars City 1) |
 | X6 | Soul cube can be selected while its missile flies (game refuses) | 2237 | fixed (SP vs dhewm3); round 2: refused on a client while out, allowed after (MP checked) |
 | X7 | `smoke_bounce` (grenade bounce smoke) not read | 1087, 1147, 1150, 1172 | |
 | X8 | func_smoke (`smoke` key) not done | 1086 | |
-| X9 | Plasma gun nozzle glow light (`nozzleGlow*`) not made | 933, 961 | |
+| X9 | Plasma gun nozzle glow light (`nozzleGlow*`) not made | 933, 961 | done round 3: light at `ventLight` (dhewm3 light dump: radius 8, colour x parm 5, no shadows; checked in the editor) |
 | X10 | Weapon smoke, wound smoke, bouncing-projectile trail emitted per frame, not per tic (grenade trail 20/19/18 vs 20/19/19/1) | 1752, 1756 | |
 | X11 | Chaingun first smoke particle timing (dhewm3 smoke at tic 150, mount none) | 1724, 1730 | |
 | X12 | Chainsaw strike smoke 261 particles vs dhewm3 195 | 1726, 1730 | |
@@ -36,10 +36,10 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 | X24 | Plasma gun haze not re-measured after trail/launch fixes; plasma blast barely visible | 1029, 1084, 1134-1137, 1223, 1030, 1767 | |
 | X25 | Plasma/BFG see-through re-shoot at a real roof edge | 1033, 1147, 1725, 1730, 1744, 1757 | |
 | X26 | Grabber: pull is a fitted velocity, no jitter/shake, no beam (`flareSizeable`); Doom 3 map movables, others hearing it, throw spin | 2273 | |
-| X27 | `startWeaponLight` / `startWeaponParticle` / `startWeaponSmoke` are no-ops (d3xp) | 2265 | |
-| X28 | RoE weapons on a Doom 3 map; NextBestWeapon's d3xp branch | 726, 734-737, 2264 | |
-| X29 | Channel-0 (ANY) sounds stop nothing: not checked beyond traces; GUI `play` with looping shader keeps no handle | 740, 2315 | |
-| X30 | `DamageImpulse` 150 ms throttle missing; fx view-kick camera turn not compared | 1419, 1357, 1432 | |
+| X27 | `startWeaponLight` / `startWeaponParticle` / `startWeaponSmoke` are no-ops (d3xp) | 2265 | done round 3 (d3xp dll); grabber lights/particle vs dhewm3 dump, placed in the editor by direct calls; the grabber's own open-fire in the mount not run (X26) |
+| X28 | RoE weapons on a Doom 3 map; NextBestWeapon's d3xp branch | 726, 734-737, 2264 | open: round 3's dhewm3 run never emptied the double-barrel (14 shells); mount not run |
+| X29 | Channel-0 (ANY) sounds stop nothing: not checked beyond traces; GUI `play` with looping shader keeps no handle | 740, 2315 | round 3: moot for GUIs (no base/RoE GUI plays a looping shader); channel 0 not checked further |
+| X30 | `DamageImpulse` 150 ms throttle missing; fx view-kick camera turn not compared | 1419, 1357, 1432 | throttle done round 3 (dll 0x10087B10, disassembly only); camera turn still not compared |
 | X31 | Projectile in-flight lights fade linearly; flashlight light vs its material; muzzle light seen by a watching client | 1710, 2091 | |
 | X32 | Muzzle flash light's look on the view model; translucent view-model parts under the ambient change; blended view-model draws maybe drawn twice | 869, 874, 953, 1002 | |
 | X33 | Detonation cones' timing; rocket fireball >= 3 tics late from the side; firejets | 1709, 1717, 1755 | |
@@ -47,7 +47,7 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 | X35 | First rocket/plasma shot after editor start stalls the host (first-use load) | 1688, 1753 | |
 | X36 | Player eye 64 above the feet vs the game's ~68 | 1938 | moved to LATER round 2: Sandbox's player controller, a Phase 6 movement item like the 800-vs-1066 gravity |
 | X37 | Moveables vs player clip in the game; laptop material surface type; second `snd_ricochet` use at 0x1008D60A; player clip inside brush entities | 1722, 1729, 1732, 1737 | |
-| X38 | Powers: soul cube damage not x2 under berserk/"actor" rule from the d3xp dll | 2287 | |
+| X38 | Powers: soul cube damage not x2 under berserk/"actor" rule from the d3xp dll | 2287 | round 3: no defect (soul cube KillTarget damage scale 1.0, 0x1009E7CC; PowerUpModifier not called there) |
 | X39 | 2d1 grabber/soul cube screens untested; `DstColor, One` GUI stages skipped | 2225, 2227, 2230 | |
 | X40 | PDA: late joiner; wheel in MP; world model held by another player looks dark; video audio never listened; email body not played in editor; UpdateList every tick | 2209, 2212, 2217, 2221, 2222, 2426, 2498 | |
 | X41 | PDA dll leftovers: list centring rule fitted to 14 cases; scrollbar track 114 vs 47 grey; [3E4h] thumb top; [40Ch] forces slider end; arrows/Ctrl/mouse2 reaching the GUI | 2215, 2490-2500 | |

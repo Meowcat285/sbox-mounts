@@ -12,9 +12,12 @@ namespace IdTech4;
 /// each clamped to ±70°.</item>
 /// </list>
 /// g_kickTime 1 and g_kickAmplitude 0.0001 are the values dhewm3's view_kick shows (fx/teleporter, kick_time 125,
-/// amplitude 2.5, offset (−1, 0, 0): pitch −3.9062 at its first tic, −2.916 a tic later). The game also skips a
-/// DamageImpulse within 150 ms of the last one (0x10087b17..0x10087b53, its lastDamageTime, set by real damage too),
-/// which isn't done. Each machine kicks its own player's camera; times are game milliseconds.
+/// amplitude 2.5, offset (−1, 0, 0): pitch −3.9062 at its first tic, −2.916 a tic later). The game skips a whole
+/// DamageImpulse while its last one is under 150 ms old: idPlayerView's lastDamageTime (+0x1B8, seconds), when above 0,
+/// as int(lastDamageTime × 1000) + 150 > the game time (0x10087b17..0x10087b53); lastDamageTime is set to now at the end of
+/// every DamageImpulse that isn't skipped (0x10087ee1) and put far in the past by ClearEffects (0x100879e0). The game's
+/// player damage calls DamageImpulse too; the mount has no damage kick yet, so only fx shakes count here.
+/// Each machine kicks its own player's camera; times are game milliseconds.
 /// </summary>
 [Title( "Doom 3 View Kick" ), Category( "Doom 3" ), Icon( "vibration" )]
 public sealed class Doom3ViewKick : Component, ICameraModifier
@@ -23,6 +26,8 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 
 	int finishMs;
 	Angles kick;
+	/// <summary>The game time of the last DamageImpulse that wasn't skipped (lastDamageTime); none yet when below 0.</summary>
+	int lastImpulseMs = -1;
 
 	int ICameraModifier.CameraOrder => 50;
 
@@ -48,6 +53,10 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 		if ( kickTime == 0 || For( scene ) is not { } view || Doom3ScriptSystem.Get( scene ) is not { } scripts )
 			return;
 		int now = scripts.GameTime;
+		// A clock that went back (a new map's) has no last one, as the game's ClearEffects puts it in the past
+		if ( view.lastImpulseMs > 0 && view.lastImpulseMs <= now && view.lastImpulseMs + 150 > now )
+			return;
+		view.lastImpulseMs = now;
 		view.finishMs = now + (int)(KickTime * kickTime);
 		var angles = new Angles( localDirection.x + localDirection.z, localDirection.y * 0.5f, localDirection.y );
 		if ( kickAmplitude != 0 )

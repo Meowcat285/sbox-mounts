@@ -135,6 +135,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		ReleaseHold();
 		ReleaseWorldAnim();
 		flashlightOn = false;
+		ClearWeaponFx();
 		base.OnHolstered();
 	}
 
@@ -151,6 +152,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		if ( flashlight.IsValid() ) flashlight.Enabled = false;
 		if ( flash.IsValid() ) flash.Enabled = false;
 		if ( flashRecord.IsValid() ) flashRecord.Enabled = false;
+		ClearWeaponFx();
 		flashOn = false;
 		base.OnDisabled();
 	}
@@ -184,6 +186,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		StopScript();
 		ReleaseHold();
 		DestroyWorldModel();
+		ClearWeaponFx();
 		base.OnDestroy();
 	}
 

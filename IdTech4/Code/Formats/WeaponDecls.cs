@@ -281,6 +281,8 @@ public sealed record WeaponDescription
 	/// </summary>
 	public string SmokeMuzzle { get; init; }
 	public bool ContinuousSmoke { get; init; }
+	/// <summary>Resurrection of Evil's <c>smoke_joint</c>: the view model joint its muzzle smoke comes from (the grabber's).</summary>
+	public string SmokeJoint { get; init; }
 
 	/// <summary>The smoke where a melee attack strikes (<c>smoke_strike</c>, the chainsaw's).</summary>
 	public string SmokeStrike { get; init; }
@@ -368,7 +370,7 @@ public static class WeaponDecls
 	static string NonEmpty( string text ) => string.IsNullOrWhiteSpace( text ) ? null : text.Trim();
 
 	/// <summary>Every value whose key starts with something, from the entity and what it's based on, those nearest winning.</summary>
-	static Dictionary<string, string> WithPrefix( Decls decls, EntityDecl entity, string prefix )
+	internal static Dictionary<string, string> WithPrefix( Decls decls, EntityDecl entity, string prefix )
 	{
 		var chain = new List<EntityDecl>();
 		for ( var next = entity; next is not null && chain.Count < 32 && !chain.Contains( next ); )
@@ -573,6 +575,7 @@ public static class WeaponDecls
 			ImpactDamageEffect = Number( Value( "impact_damage_effect" ) ) != 0,
 			SmokeMuzzle = NonEmpty( Value( "smoke_muzzle" ) ),
 			ContinuousSmoke = Number( Value( "continuousSmoke" ) ) != 0,
+			SmokeJoint = NonEmpty( Value( "smoke_joint" ) ),
 			SmokeStrike = NonEmpty( Value( "smoke_strike" ) ),
 			Brass = ReadDebris( decls, Value( "def_ejectBrass" ) ),
 			BrassDelayMs = (int)Number( Value( "ejectBrassDelay" ) ),
