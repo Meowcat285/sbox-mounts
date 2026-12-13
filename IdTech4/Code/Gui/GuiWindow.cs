@@ -383,6 +383,9 @@ public sealed class GuiWindow : IGuiScope
 		// list's onAction still runs, but its selection stays (seen in dhewm3). Otherwise a list takes the row under the
 		// cursor as its selection before its onAction runs (the PDA's lists read it in their onAction through the game's
 		// updatepda).
+		// The scroll bar is the list's or edit field's child, and the click reaches it through them, so they keep the
+		// focus: the slider only takes the mouse's capture (it sets 0x4000, 0x53de3e, which 0x54f6ea captures for), never
+		// the focus (SetFocus 0x540df0 wants 0x800, which edit fields, 0x523e07, and lists, 0x53741e, set and it doesn't).
 		if ( down && !ran && Contains( x, y ) && (IsList || IsEdit) && ScrollerAt( x, y ) )
 		{
 			Gui.Dragging = this;
@@ -517,6 +520,19 @@ public sealed class GuiWindow : IGuiScope
 
 	void SetScroll( float value ) => Scroll = Math.Clamp( value, 0, MathF.Max( ScrollRange, 0 ) );
 
+	/// <summary>The list or edit field, here or inside, whose drawn scroll bar is at a point of the GUI (the frontmost), or null.</summary>
+	internal GuiWindow ScrollerUnder( float x, float y )
+	{
+		if ( Visible[0] == 0 || !TakesEvents )
+			return null;
+		for ( int i = Children.Count - 1; i >= 0; i-- )
+		{
+			if ( !Children[i].IsSimple && Children[i].ScrollerUnder( x, y ) is { } found )
+				return found;
+		}
+		return (IsList || IsEdit) && Contains( x, y ) && ScrollerAt( x, y ) ? this : null;
+	}
+
 	/// <summary>Whether a point of the GUI is on its scroll bar while it's drawn.</summary>
 	bool ScrollerAt( float x, float y )
 	{
@@ -540,6 +556,23 @@ public sealed class GuiWindow : IGuiScope
 			return;
 		float fraction = Math.Clamp( (y - (ScreenRect.Top + bar.Top + ScrollerSize / 2)) / travel, 0, 1 );
 		SetScroll( MathF.Round( fraction * ScrollRange ) );
+	}
+
+	/// <summary>
+	/// The second mouse button went down on its scroll bar (the slider's HandleEvent 0x53e070): a step on if the cursor is
+	/// below the thumb's top, a step back if it's above. The step is 1, a row or a line (SetRange 0x53d8a0 from the list's
+	/// 0x5380a0 and the edit field's 0x5238f3). The window code also captures the mouse for the slider on this button
+	/// (0x54f94c); whether a held second button then drags the thumb isn't followed here.
+	/// </summary>
+	internal void ScrollerClick2( float y )
+	{
+		if ( ScrollRange <= 0 )
+			return;
+		float thumb = ScreenRect.Top + ThumbTop;
+		if ( y > thumb )
+			SetScroll( Scroll + 1 );
+		else if ( y < thumb )
+			SetScroll( Scroll - 1 );
 	}
 
 	/// <summary>The rows it shows at once: as many whole rows as its text rect has room for (HandleEvent 0x535990).</summary>
@@ -614,13 +647,29 @@ public sealed class GuiWindow : IGuiScope
 	}
 
 	/// <summary>
-	/// A key went down while it has focus, from the list's HandleEvent (0x535990): the wheel is the up and down arrows,
-	/// which move the selection a row, page up and down half the rows shown; then its <c>onAction</c> runs, as the list
-	/// makes it do for any key but the first mouse button. Edit fields aren't given keys here: the edit field's event
-	/// handling has no case for the wheel, and the PDA's is read-only. Gives whether it took the key.
+	/// A key went down while it has focus. <paramref name="ctrl"/>: a Ctrl key is held.
+	/// <list type="bullet">
+	/// <item>A list (HandleEvent 0x535990): the wheel is the up and down arrows (0x535a4b..0x535a78), which move the
+	/// selection a row, page up and down half the rows shown; then its <c>onAction</c> runs, as the list makes it do for
+	/// any key but the first mouse button.</item>
+	/// <item>An edit field (HandleEvent 0x524470): Ctrl with the up or down arrow moves its scroll bar a line (0x524b0f..
+	/// 0x524b36 and 0x524b95..0x524bbc: the scroll bar's value ± 1.0, 0x74bedc). Without Ctrl the arrows, Home and End
+	/// move the text cursor, which a read-only field (the PDA's) puts back to none before it scrolls to it
+	/// (UpdateScroller 0x5235f0..0x52360a, and 0x52392d skips the scrolling to the cursor when read-only), so they don't
+	/// scroll it. The mount has no editing, so editable fields ignore those keys too. It has no case for the wheel: in
+	/// all of Doom3.exe only the list (and the console, 0x4291c8) compares a key with the wheel's.</item>
+	/// </list>
+	/// Gives whether it took the key.
 	/// </summary>
-	internal bool Key( GuiKey key )
+	internal bool Key( GuiKey key, bool ctrl = false )
 	{
+		if ( IsEdit && TakesEvents )
+		{
+			if ( !ctrl || key is not (GuiKey.Up or GuiKey.Down) )
+				return false;
+			SetScroll( Scroll + (key == GuiKey.Down ? 1 : -1) );
+			return true;
+		}
 		if ( !IsList || !TakesEvents )
 			return false;
 		int count = ListCount();
@@ -628,8 +677,8 @@ public sealed class GuiWindow : IGuiScope
 			return true;
 		int step = key switch
 		{
-			GuiKey.Up => -1,
-			GuiKey.Down => 1,
+			GuiKey.Up or GuiKey.WheelUp => -1,
+			GuiKey.Down or GuiKey.WheelDown => 1,
 			GuiKey.PageUp => -(ListVisibleRows / 2),
 			GuiKey.PageDown => ListVisibleRows / 2,
 			_ => 0,

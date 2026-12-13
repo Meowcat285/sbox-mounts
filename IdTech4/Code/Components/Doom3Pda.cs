@@ -76,7 +76,22 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	int storeVersion = -1;
 
 	float lastHealth = float.NaN;
-	bool buttonDown;
+	bool buttonDown, button2Down;
+
+	/// <summary>
+	/// The keyboard's keys that the PDA's windows take, by their s&box key names: a list's up and down arrows and page up
+	/// and down, an edit field's Ctrl with the up and down arrows. The others (left, right, Home, End) only move an edit
+	/// field's text cursor, which a read-only one doesn't keep.
+	/// </summary>
+	static readonly (string Name, GuiKey Key)[] ArrowKeys = [("uparrow", GuiKey.Up), ("downarrow", GuiKey.Down), ("pgup", GuiKey.PageUp), ("pgdn", GuiKey.PageDown)];
+
+	/// <summary>A key to the GUI, and the commands its scripts give run. Gives whether a window took it.</summary>
+	bool SendKey( GuiKey key, bool ctrl )
+	{
+		var (taken, commands) = gui.Key( key, ctrl );
+		RunCommands( commands );
+		return taken;
+	}
 
 	/// <summary>openPDA: open it if it's closed, close it if it's open (TogglePDA).</summary>
 	public void Toggle( Doom3Weapon weapon )
@@ -120,6 +135,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		openFor = weapon;
 		lastHealth = float.NaN;
 		buttonDown = Input.Down( "attack1" ) || Input.Down( "use", false );
+		button2Down = Input.Down( "attack2" );
 		BuildScreen( resources );
 
 		// TogglePDA: the inventory's items and weapons, the saved selections, the PDA's information and the objectives, then
@@ -219,14 +235,23 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		}
 		buttonDown = down;
 
-		// The wheel goes to the GUI as keys (the game sends a focused GUI all key events, and a list takes the wheel as
-		// its up and down arrows), and nothing else hears of it: no changing weapons behind the PDA.
+		// The second mouse button: a step of a scroll bar under the cursor (the slider's HandleEvent).
+		bool down2 = Input.Down( "attack2" );
+		if ( down2 && !button2Down && gui.MouseButton2() )
+			changed = true;
+		button2Down = down2;
+
+		// The wheel and the keys go to the GUI (the game sends a focused GUI all key events): a list takes the wheel as
+		// its up and down arrows, an edit field Ctrl with the up and down arrows. Nothing else hears of the wheel: no
+		// changing weapons behind the PDA.
 		float wheel = Input.MouseWheel.y;
 		if ( wheel != 0 )
+			changed |= SendKey( wheel > 0 ? GuiKey.WheelUp : GuiKey.WheelDown, false );
+		bool ctrl = Input.Keyboard.Down( "ctrl" ) || Input.Keyboard.Down( "rctrl" );
+		foreach ( var (name, key) in ArrowKeys )
 		{
-			var (taken, commands) = gui.Key( wheel > 0 ? GuiKey.Up : GuiKey.Down );
-			RunCommands( commands );
-			changed |= taken;
+			if ( Input.Keyboard.Pressed( name ) )
+				changed |= SendKey( key, ctrl );
 		}
 
 		// Nothing else of the player's moves: no walking, turning, jumping, firing or using (Think and UpdateViewAngles).

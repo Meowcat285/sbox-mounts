@@ -47,8 +47,11 @@ public sealed class GuiState
 	}
 }
 
-/// <summary>The keys GUIs here hear of: the wheel comes as up and down, as a list makes it (0x535990).</summary>
-public enum GuiKey { Up, Down, PageUp, PageDown }
+/// <summary>
+/// The keys GUIs here hear of: the arrows, page up and down, and the wheel, which only a list takes (as its up and down
+/// arrows, 0x535990).
+/// </summary>
+public enum GuiKey { Up, Down, PageUp, PageDown, WheelUp, WheelDown }
 
 /// <summary>
 /// A GUI that's running: its windows, its time and its state. Time is the GUI's own, in milliseconds, which is the
@@ -268,6 +271,22 @@ public sealed class GuiInstance
 	}
 
 	/// <summary>
+	/// The second mouse button went down at the cursor: the scroll bar of a list or edit field under the cursor moves a
+	/// step (<see cref="GuiWindow.ScrollerClick2"/>), and that list or edit field takes the focus, as the window code gives
+	/// it for this button too (0x54f8eb). Nothing else of the second button is followed (no scripts: the PDA has none for
+	/// it). Gives whether a scroll bar took it.
+	/// </summary>
+	public bool MouseButton2()
+	{
+		var window = Desktop.ScrollerUnder( CursorX, CursorY );
+		if ( window is null )
+			return false;
+		Focused = window;
+		window.ScrollerClick2( CursorY );
+		return true;
+	}
+
+	/// <summary>
 	/// The window that hears of keys: the list or edit field last clicked (0x54f520 gives focus to a window that can take
 	/// it when the mouse goes down on it). None until one is clicked.
 	/// </summary>
@@ -277,12 +296,13 @@ public sealed class GuiInstance
 	internal GuiWindow Dragging { get; set; }
 
 	/// <summary>
-	/// A key went down, from HandleEvent: the focused window hears of it. The wheel is <see cref="GuiKey.Up"/> and
-	/// <see cref="GuiKey.Down"/>, as the list makes it. Gives whether a window took it and the commands their scripts gave.
+	/// A key went down, from HandleEvent: the focused window hears of it (0x54fa72..0x54fc51 give keys to the focus
+	/// 0x540dd0). <paramref name="ctrl"/>: a Ctrl key is held. Gives whether a window took it and the commands their
+	/// scripts gave.
 	/// </summary>
-	public (bool Taken, string Commands) Key( GuiKey key )
+	public (bool Taken, string Commands) Key( GuiKey key, bool ctrl = false )
 	{
-		bool taken = Focused is { } focused && focused.Visible[0] != 0 && focused.Key( key );
+		bool taken = Focused is { } focused && focused.Visible[0] != 0 && focused.Key( key, ctrl );
 		return (taken, TakeCommands());
 	}
 

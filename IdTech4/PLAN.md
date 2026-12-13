@@ -2423,6 +2423,82 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
 
     dhewm3 config hashes (SHA-256 prefixes) unchanged: 413c4eab / d5b3403a / 95fa8c30. All dhewm3 runs went through hidrun.ps1
     on the hidden desktop, and the runners use their own temporary home.
+  - **PDA email body scrolling (2026-12-13; committed).** Reopened by the user. Reviewed by the main session: built (0 errors), read the `Doom3Pda.cs` diff; the rest is the agent's, from Doom3.exe's disassembly (no dhewm3 tool sends wheel, Ctrl+keys or mouse2). Not yet played in the editor. The agent's notes:
+
+    The user remembers scrolling an email's text in Doom 3. The body is `editDef DDUBMail2` (wrap 1, readonly 1, 445x170).
+    Doom3.exe's disassembly shows the ways it can scroll; the mount now has all of them.
+
+    **What Doom3.exe does** (addresses in Doom3.exe):
+    - **The wheel never scrolls the body.** The edit field's HandleEvent (0x524470) has no case for 0xC3/0xC4. In the whole
+      of Doom3.exe the only GUI code that compares a key with the wheel's is the list's (0x535a4b/0x535a64, which turns it
+      into the up and down arrows) and the console's (0x4291c8). The slider's HandleEvent (0x53e070) has no wheel case either.
+    - **Ctrl+Up / Ctrl+Down scroll the body one line** (0x524b07..0x524bda: the scroll bar's value ± 1.0, 0x74bedc, via
+      SetValue 0x53de60).
+    - **Plain Up/Down, Left/Right, Home and End do not scroll it.** They move the text cursor, but UpdateScroller (0x5235f0)
+      sets the cursor to -1 when the field is read-only, and returns before scrolling to the cursor (0x52392d). PgUp and PgDn
+      have no case in the edit field.
+    - **The scroll bar.** A wrapped edit field has a slider child as its scroll bar. UpdateScroller sets its range to
+      0..lines - visible + 1, step 1 (SetRange 0x53d8a0, called at 0x5238f3).
+      - Dragging with mouse1: the slider takes the mouse capture. Its flag 0x4000 (0x53de3e) makes 0x54f6ea call
+        SetCapture 0x541560. RouteMouseCoords (0x53e4f0) then moves the thumb. The mount already had this.
+      - Mouse2 on the bar: one step towards the cursor, judged against the thumb's position (0x53e070).
+    - **Focus.**
+      - SetFocus (0x540df0) only takes windows with flag 0x800. The edit field sets it unconditionally, read-only too
+        (0x523e07), and so does the list (0x53741e). The slider never sets it.
+      - A click on the scroll bar reaches it through the edit field, so the edit field takes the focus and keeps it.
+        Ctrl+arrows still work after dragging the bar.
+      - The slider's own arrow-key case (left/right, ± step) is therefore unreachable inside a list or edit field.
+      - Keys go to the focused window (0x540dd0, used from 0x54fa72 to 0x54fc51), not to the window under the cursor.
+      - Mouse2 also gives focus (0x54f8eb).
+    - **Correction to an earlier note:** 0x541460 is not SetFocus. It moves a child with flag 0x200 to the front of its
+      parent's children.
+
+    So the user's memory fits the scroll bar (drag or right-click) or Ctrl+arrows. It does not fit the wheel. After a click
+    in the body, the wheel does nothing because the focus has left the list. That is the game's behaviour, and the mount
+    keeps it.
+
+    **Mount changes (uncommitted):**
+    - `GuiWindow.Key( key, ctrl )`: a focused edit field takes Ctrl+Up/Down as ± one line. It ignores everything else,
+      including the wheel.
+    - The list takes the new `GuiKey.WheelUp`/`WheelDown` exactly as it took Up/Down before.
+    - `GuiWindow.ScrollerClick2` and `ScrollerUnder`, with `GuiInstance.MouseButton2()`: mouse2 on a list's or edit field's
+      scroll bar moves it one step and focuses that window.
+    - `Doom3Pda` now:
+      - sends the wheel as WheelUp/WheelDown;
+      - sends the keyboard's up/down arrows and PgUp/PgDn, with Ctrl state from `Input.Keyboard` ("ctrl"/"rctrl");
+      - sends attack2 presses as mouse2.
+    - Scrollbar clicks keep the focus on the list or edit field, as before; a comment now cites the flags.
+    - Files: `IdTech4/Code/Gui/GuiWindow.cs`, `IdTech4/Code/Gui/GuiInstance.cs`, `IdTech4/Code/Components/Doom3Pda.cs`.
+      `dotnet build` gives 0 errors.
+
+    **Verified (scratch harness `2d3\pdah`, `2d3\shots_body.txt`, outputs in `2d3\out_body2`):**
+    - The 29 PDA scroll cases are identical to `pdafix\mout_scroll` (29 same, 0 differ). cmpall against the dhewm3
+      references gives 0 differences.
+    - The wheel sequence (`wheel.txt`) is unchanged.
+    - New body cases. The harness has no GuiPanel layout, so the body gets a stand-in of 40 wrapped lines with 7 shown
+      (range 34). The real line count is GuiPanel's and has not changed.
+      - **wheel:** wheel after a body click gives no change.
+      - **Ctrl+arrows:** Ctrl+Down ×3 goes 0→3. Ctrl+Up goes 3→2. Plain Up/Down and PgDn give no change.
+      - **Top clamp:** Ctrl+Up at the top stays at 0.
+      - **Drag:** dragging the bar goes to 25. The wheel then does nothing, Ctrl+Down goes to 26, and dragging back up goes
+        to 0.
+      - **Bottom clamp:** a drag to the bottom gives 34, and Ctrl+Down stays at 34.
+      - **Right-click:** right-click below the thumb ×2 goes 0→2, above it goes to 1, and the body has the focus.
+      - **List scrollbar:** after a click on the list's scroll bar the wheel still moves the selection.
+
+    **What the dll leaves open, or wasn't checked:**
+    - **Mouse2 compare:** the slider compares the cursor's y with [3E4h] (0x53e0d7 and 0x53e127). Greater than it adds a
+      step, less than it subtracts one, and equal leaves it alone. [3E4h] is read as the thumb's top in GUI coordinates,
+      which is not confirmed. If it is the thumb's centre, a click in the thumb's lower half would page the other way.
+    - **Held mouse2:** whether holding mouse2 drags the thumb, as the capture suggests, isn't followed.
+    - **Keyboard reaching the PDA:** that Doom3.exe hands the PDA GUI the keyboard's arrows and Ctrl was not re-checked
+      this round, only the mouse routing (gamex86 0x1006d7a0).
+    - **Mouse2 reaching the PDA:** that mouse2 reaches the PDA rather than a binding was also not checked.
+    - **No dhewm3 confirmation:** none of the tools send the wheel, Ctrl+keys or mouse2.
+    - **In-game:** the in-game PDA was not played. A real long email (one whose text overflows 170 px) should be scrolled
+      in the editor with Ctrl+Down, the bar and right-click.
+    - **[40Ch] in UpdateScroller:** this field forces the slider to the end. Its name and source weren't identified, and
+      the PDA doesn't seem to set it.
 - **The PDA, usable in game as a weapon (user, 2026-12-05; the plan).** The game ships it as one: `def/weapon_pda.def`'s `weapon_pda` (`inv_weapon` "weapon_pda", `weapon_scriptobject` "item_pda", view model `viewmodel_pda` with raise/idle/putaway anims, `mtr_guiLightShader`, no ammo or clip), `script/weapon_pda.script`, and `guis/pda.gui` (152 KB). So it's another weapon on the VM, plus its screen:
   - A prefab like the other weapons' (spawn menu, inventory slot, raise and lower through its script), given by picking up an `idPDAItem` or from the spawn menu.
   - Selecting it raises it and opens `guis/pda.gui` for that player; putting it away closes it. Find in the dll and with dhewm3 what `openPDA` and `inPDA` do, when the game opens and closes the screen against the raise and lower anims, what input it takes while open (cursor, clicks, movement), and what it does to the view.
