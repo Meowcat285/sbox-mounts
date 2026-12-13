@@ -25,10 +25,14 @@ public sealed partial class Doom3Weapon
 	BaseInventoryComponent watchedInventory;
 
 	/// <summary>
-	/// Whether it needs the game's previous weapon: the PDA (its Lower selects it) and the soul cube (FireWeapon selects it
-	/// when the cube is fired, base gamex86.dll 0x1007927f).
+	/// Whether it needs the game's previous weapon: the PDA (its Lower selects it), the soul cube (FireWeapon selects it
+	/// when the cube is fired, base gamex86.dll 0x1007927f) and Resurrection of Evil's artifact (its scripts and FireWeapon,
+	/// d3xp 0x1008A97A, select it).
 	/// </summary>
-	bool RemembersPrevious => IsPda || string.Equals( Definition, WeaponScript.SoulCube, StringComparison.OrdinalIgnoreCase );
+	bool RemembersPrevious => IsPda || string.Equals( Definition, WeaponScript.SoulCube, StringComparison.OrdinalIgnoreCase ) || IsArtifact;
+
+	/// <summary>Resurrection of Evil's artifact, the passive one or a power (<c>weapon_bloodstone_*</c>).</summary>
+	bool IsArtifact => Definition?.StartsWith( "weapon_bloodstone_", StringComparison.OrdinalIgnoreCase ) == true;
 
 	/// <summary>The PDA and the soul cube watch their inventory's switches, on every machine, to know what was held before them.</summary>
 	void WatchSwitches()
@@ -54,19 +58,24 @@ public sealed partial class Doom3Weapon
 		previousItem = old;
 	}
 
+	/// <summary>Whether its player slot has <c>weaponN_toggle</c> (the flashlight, Resurrection of Evil's artifact).</summary>
+	internal bool IsToggleWeapon => Weapon is { Slot: >= 0 } description && PlayerFlag( description.Slot, "toggle" );
+
 	/// <summary>Whether a weapon is one the game doesn't remember as previous (<c>weaponN_toggle</c>: the flashlight's).</summary>
 	bool IsToggle( BaseInventoryItem item ) =>
 		(item as Doom3Weapon)?.IsPda == true || item is Doom3Weapon { Weapon: { Slot: >= 0 } description } && PlayerFlag( description.Slot, "toggle" );
 
 	/// <summary>
 	/// The PDA's <c>getPreviousWeapon</c> (0x100777b0): the previous weapon's entityDef, or with none the player's
-	/// <c>def_weapon0</c> (the fists); "" when what was held isn't a Doom 3 weapon, which <c>selectWeapon</c> then takes back.
+	/// <c>def_weapon0</c> (the base game's fists, Resurrection of Evil's flashlight: d3xp 0x100844B4); "" when what was held
+	/// isn't a Doom 3 weapon, which <c>selectWeapon</c> then takes back.
 	/// </summary>
 	string PdaPreviousWeapon => previousItem switch
 	{
 		Doom3Weapon weapon when weapon.IsValid() => weapon.Definition ?? "",
 		{ } item when item.IsValid() => "",
-		_ => "weapon_fists",
+		_ => Game?.Decls.Entities.GetValueOrDefault( "player_doommarine" ) is { } player
+			&& Game.Decls.ValueOf( player, "def_weapon0" )?.Trim() is { Length: > 0 } first ? first : "weapon_fists",
 	};
 
 	/// <summary>

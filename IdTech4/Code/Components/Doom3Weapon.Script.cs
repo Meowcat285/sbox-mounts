@@ -137,6 +137,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// </summary>
 	protected override void OnDestroy()
 	{
+		StopPowerupSounds();
 		ClosePda();
 		UnwatchSwitches();
 		StopScript();
@@ -330,6 +331,15 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 				fists ??= weapon;
 			bool isBest = player is not null && game.Decls.ValueOf( player, $"weapon{description.Slot}_best" )?.Trim() is { Length: > 0 } flag && flag != "0";
 			bool hasAmmo = !weapon.UsesAmmo || weapon.AmmoCount / Math.Max( description.AmmoRequired, 1 ) > 0;
+			if ( game.ClipApartFromInventory && weapon.UsesAmmo )
+			{
+				// d3xp 0x10086993..0x10086A2D: uses carried (without the clip) plus its clip, and not an empty clip that what's
+				// carried can't fill to its minclipsize (0x10085420; the double-barrel's 2).
+				int clip = Math.Max( weapon.AmmoInClip, 0 );
+				int uses = (weapon.AmmoCount - clip) / Math.Max( description.AmmoRequired, 1 );
+				int minimum = ((IWeaponWorld)weapon).Key( "minclipsize" ) is { } text && int.TryParse( text.Trim(), out int value ) ? value : 0;
+				hasAmmo = uses + clip != 0 && !(clip == 0 && minimum != 0 && uses < minimum);
+			}
 			if ( isBest && hasAmmo && (best is null || description.Slot > best.Weapon.Slot) )
 				best = weapon;
 		}
@@ -363,6 +373,27 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	int IWeaponWorld.AmmoCount => AmmoCount;
 	int IWeaponWorld.Clip => AmmoInClip;
 	void IWeaponWorld.SetAmmo( int count, int clip ) => SetAmmo( count, clip );
+	bool IWeaponWorld.ClipApart => Game?.ClipApartFromInventory ?? false;
+
+	/// <summary>The owner's <c>weaponAvailable</c> (d3xp 0x1008A120): a weapon by entityDef in the same inventory.</summary>
+	bool IWeaponWorld.HasWeapon( string definition ) => FindCarried( definition ) is not null;
+
+	/// <summary>
+	/// <c>launchPowerup</c> (d3xp 0x100BB870) after its ammo: the shot parms, then the host gives the holder the powerup
+	/// (<see cref="Doom3Weapon.GivePowerup"/>). The game calls the muzzle flash too (0x100BB9B1) unless idWeapon +0xBB0 is set,
+	/// but dhewm3 -game d3xp shows no flash when the first power is fired (tic 1980 of the artifact trace), so +0xBB0 is taken
+	/// to be set for these and none is made.
+	/// </summary>
+	void IWeaponWorld.LaunchPowerup( string powerup, float seconds )
+	{
+		ShotParms();
+		HostLaunchPowerup( powerup, seconds );
+	}
+
+	[Rpc.Host( NetFlags.OwnerOnly )]
+	void HostLaunchPowerup( string powerup, float seconds ) => GivePowerup( powerup, seconds );
+
+	bool IWeaponWorld.IsPowerupActive( int powerup ) => IsPowerupOn( powerup );
 	WeaponAnim IWeaponWorld.FindAnim( string name ) => FindAnim( name );
 	void IWeaponWorld.AnimStarted( WeaponAnim anim, int startMs, int blendMs, bool cycle ) => AnimStarted( anim, startMs, blendMs, cycle );
 	void IWeaponWorld.StartSound( string shaderOrKey, int channel ) => PlaySound( SoundShader( shaderOrKey ), channel );
@@ -501,10 +532,12 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			State = script?.State ?? "",
 			Status = WeaponTimeline.StatusName( script?.Status ?? WeaponStatus.Holstered ),
 			// The flashlight's "flash" is its light (the dhewm3 traces: on from its raise).
-			Flash = Weapon is { FlashIsPointLight: false } ? flashlightOn : timeMs < flashUntilMs,
+			// A point-light weapon's flashlight is its muzzle light held on (the artifact's: dhewm3 has flash on from its raise).
+			Flash = Weapon is { FlashIsPointLight: false } ? flashlightOn : timeMs < flashUntilMs || flashlightOn,
 			Clip = AmmoInClip,
 			ClipSize = Weapon?.ClipSize ?? 0,
-			Reserve = AmmoCount,
+			// The game's inventory count: with the clip in it for base Doom 3, apart from it for Resurrection of Evil.
+			Reserve = Game?.ClipApartFromInventory == true ? AmmoCount - Math.Max( AmmoInClip, 0 ) : AmmoCount,
 			AmmoType = UsesAmmo ? Weapon?.AmmoType : "",
 		};
 		if ( script?.Anim is { } anim )

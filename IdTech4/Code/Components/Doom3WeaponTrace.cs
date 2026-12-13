@@ -79,14 +79,15 @@ public sealed class Doom3WeaponTrace
 	}
 
 	/// <summary>Start playing a trace's text, writing its timeline to a writer (closed when it's done, then <paramref name="finished"/> called).</summary>
-	public static void Begin( string traceText, TextWriter output, string label, Action finished = null )
+	/// <param name="mountIdent">Whose weapons: <c>doom3</c>, or <c>d3xp</c> for Resurrection of Evil's (dhewm3 <c>-game d3xp</c>).</param>
+	public static void Begin( string traceText, TextWriter output, string label, Action finished = null, string mountIdent = "doom3" )
 	{
 		Active?.Finish( "replaced" );
 		var player = Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( x => !x.IsProxy );
 		var inventory = player?.GetComponentInChildren<BaseInventoryComponent>( true ) ?? player?.GetComponentInParent<BaseInventoryComponent>( true );
-		if ( inventory is null || Sandbox.Mounting.Directory.Get( "doom3" ) is not IdTech4Mount mount )
+		if ( inventory is null || Sandbox.Mounting.Directory.Get( mountIdent ) is not IdTech4Mount mount )
 		{
-			Log.Warning( "doom3_weapon_trace: no local player with an inventory, or no doom3 mount" );
+			Log.Warning( $"doom3_weapon_trace: no local player with an inventory, or no {mountIdent} mount" );
 			output.Dispose();
 			return;
 		}
@@ -145,6 +146,20 @@ public sealed class Doom3WeaponTrace
 					SetCount( type, type.MaxReserve );
 			return true;
 		}
+		// An ammo item (ammo_bloodstone_normal): its inv_ammo_* twice, as dhewm3's give does (0 → 2000 → 3000, the cap, of the
+		// artifact's charge for its 1000).
+		if ( definition.StartsWith( "ammo_", StringComparison.OrdinalIgnoreCase )
+			&& mount.Decls.Entities.GetValueOrDefault( definition.ToLowerInvariant() ) is { } ammoItem )
+		{
+			bool any = false;
+			foreach ( var key in ammoItem.Values.Keys.Where( k => k.StartsWith( "inv_ammo_", StringComparison.OrdinalIgnoreCase ) ) )
+				if ( mount.FindAmmo( key["inv_".Length..] ) is { } type && int.TryParse( mount.Decls.ValueOf( ammoItem, key )?.Trim(), out int amount ) )
+				{
+					inventory.GiveAmmo( type, amount * 2 );
+					any = true;
+				}
+			return any;
+		}
 		// dhewm3's give calls the item's pickup twice (see AgentTraces.md), so its ammo comes twice: 10 grenades, not 5.
 		if ( Find( definition ) is { } carried )
 		{
@@ -196,14 +211,18 @@ public sealed class Doom3WeaponTrace
 					(ok, error) = (false, "the host gives");
 					break;
 				case "give":
-					ok = Give( argument, true );
+					// Resurrection of Evil's artifact powers aren't switched to (dhewm3 -game d3xp: given, the artifact stays out).
+					ok = Give( argument, !argument.StartsWith( "weapon_bloodstone_active", StringComparison.OrdinalIgnoreCase ) );
 					break;
 				case "weapon":
 					// The active weapon chosen again (while it's lowered for another) is raised again, as the game's ideal weapon
-					// going back; Sandbox's inventory doesn't ask the weapon about that, so it's told directly.
+					// going back; Sandbox's inventory doesn't ask the weapon about that, so it's told directly. One with
+					// weaponN_toggle chosen while it's out puts the previous one back (dhewm3 -game d3xp: the artifact's).
 					if ( Find( argument ) is { } weapon )
 					{
-						if ( weapon == inventory.ActiveItem )
+						if ( weapon == inventory.ActiveItem && weapon.IsToggleWeapon && previousActive.IsValid() && previousActive.Inventory == inventory )
+							inventory.Switch( previousActive );
+						else if ( weapon == inventory.ActiveItem )
 							weapon.Reselect();
 						else
 							inventory.Switch( weapon );
@@ -229,10 +248,17 @@ public sealed class Doom3WeaponTrace
 	internal void AfterFrame( Doom3ScriptSystem system )
 	{
 		if ( tic >= 0 && inventory.IsValid() && inventory.ActiveItem is Doom3Weapon active )
+		{
 			timeline.Weapon( active.Sample( system.WeaponTimeMs ) );
+			if ( active != currentActive )
+				(previousActive, currentActive) = (currentActive, active);
+		}
 		if ( tic + 1 >= trace.DurationTics )
 			Finish( "duration" );
 	}
+
+	/// <summary>The weapon out and the one out before it, for <c>weaponN_toggle</c>.</summary>
+	Doom3Weapon currentActive, previousActive;
 
 	bool Records( Doom3Weapon weapon ) => weapon.IsValid() && weapon.Inventory == inventory;
 

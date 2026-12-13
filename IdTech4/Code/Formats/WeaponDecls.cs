@@ -323,6 +323,9 @@ public static class WeaponDecls
 		"weapon_fists", "weapon_flashlight", "weapon_chainsaw", "weapon_pistol", "weapon_shotgun", "weapon_machinegun",
 		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg", "item_pda",
 		"weapon_soulcube",
+		// Resurrection of Evil's (d3xp's weapon_scriptobjects): the double-barrel and the artifact with its three powers.
+		"weapon_shotgun_double", "weapon_bloodstone_passive", "weapon_bloodstone_active1", "weapon_bloodstone_active2",
+		"weapon_bloodstone_active3",
 	};
 
 	/// <summary>The PDA's entityDef (<c>def_weapon12</c> of the player).</summary>
@@ -537,7 +540,8 @@ public static class WeaponDecls
 			Title = NonEmpty( Value( "inv_name" ) ) ?? entity.Name,
 			ScriptObject = script,
 			Slot = slots.GetValueOrDefault( entity.Name, -1 ),
-			PickupModel = NonEmpty( Value( "model" ) ) is { } model ? GameFiles.Normalize( model ) : null,
+			// "_DEFAULT" (Resurrection of Evil's artifact) is the engine's placeholder model, not a file.
+			PickupModel = NonEmpty( Value( "model" ) ) is { } model && !model.Trim().Equals( "_default", StringComparison.OrdinalIgnoreCase ) ? GameFiles.Normalize( model ) : null,
 			ViewModel = NonEmpty( Value( "model_view" ) )?.ToLowerInvariant(),
 			WorldModel = NonEmpty( Value( "model_world" ) )?.ToLowerInvariant(),
 			AmmoType = ammo,

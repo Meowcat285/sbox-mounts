@@ -51,6 +51,45 @@ public interface IWeaponWorld
 	/// <summary>Make what's carried and what's in the clip so (in the game's terms).</summary>
 	void SetAmmo( int count, int clip );
 
+	/// <summary>
+	/// Whether the game's code keeps the clip apart from what's carried, as Resurrection of Evil's does (d3xp gamex86.dll: the
+	/// inventory's ammo doesn't count the clip, which a shot takes from alone and a reload fills from the inventory; see
+	/// <see cref="WeaponScript"/>). Base Doom 3's counts the clip as carried. <see cref="AmmoCount"/> counts it either way.
+	/// </summary>
+	bool ClipApart => false;
+
+	/// <summary>
+	/// <c>launchProjectilesEllipse</c> (d3xp 0x100BAFD0): so many projectiles, each off the view by up to <paramref name="spreadA"/>
+	/// degrees across and <paramref name="spreadB"/> up and down, launched with <paramref name="launchPower"/> and damage power 1.
+	/// </summary>
+	void LaunchProjectilesEllipse( int count, float spreadA, float spreadB, float fuseOffset, float launchPower ) { }
+
+	/// <summary>Another weapon's entityDef is carried (the owner's <c>weaponAvailable</c>, d3xp 0x1008A120).</summary>
+	bool HasWeapon( string definition ) => false;
+
+	/// <summary>
+	/// <c>launchPowerup</c> (d3xp 0x100BB870) once its ammo is spent: the shot parms, the muzzle flash, and the owner given a
+	/// powerup by name for so many seconds.
+	/// </summary>
+	void LaunchPowerup( string powerup, float seconds ) { }
+
+	/// <summary>The owner's <c>isPowerupActive</c> (d3xp 0x1007A870), by the game's powerup number.</summary>
+	bool IsPowerupActive( int powerup ) => false;
+
+	/// <summary>A weapon light (<c>weapon_lightN</c>) or particle (<c>weapon_particleN</c>) by name turned on or off (d3xp 0x100BC720..0x100BC940).</summary>
+	void WeaponLight( string name, bool on ) { }
+	void WeaponParticle( string name, bool on ) { }
+
+	/// <summary><c>startWeaponSmoke</c> / <c>stopWeaponSmoke</c> (d3xp 0x100B5450 / 0x100B5460): the muzzle smoke at the def's <c>smoke_joint</c>.</summary>
+	void WeaponSmoke( bool on ) { }
+
+	/// <summary>The grabber's state (d3xp idWeapon +0x1164) as <c>grabberHasTarget</c> gives it: -1 off, 0 nothing, 1 aimed at something, 2 holding it, 3 thrown.</summary>
+	int GrabberState => -1;
+
+	/// <summary><c>grabber( on )</c> (d3xp 0x100B5390) and <c>grabberGrabDistance</c> (0x100B53C0).</summary>
+	void Grabber( bool on ) { }
+	void GrabberDistance( float distance ) { }
+
 	/// <summary>An animation by the name a script plays, chosen as the game chooses one; null if there's none.</summary>
 	WeaponAnim FindAnim( string name );
 
@@ -419,6 +458,19 @@ public sealed class WeaponScript : IScriptEventHandler
 						World.HudEvent( "soulCubeNotReady" );
 						World.SelectPreviousWeapon();
 					}
+					// d3xp 0x1008A97A: the artifact (the slot found by "weapon_bloodstone_passive", +0x1DEC) as the current weapon,
+					// with the first power carried (+0x1DF0), ready and still the one to hold: the previous weapon if there's one
+					// other than it, else the best. Its Fire plays out (dhewm3 -game d3xp: fired on tic 1440, lowered on 1478).
+					else if ( string.Equals( World.Definition, ArtifactPassive, StringComparison.OrdinalIgnoreCase )
+						&& World.HasWeapon( ArtifactPowers[0] ) && Status == WeaponStatus.Ready
+						&& string.Equals( World.IdealWeapon, World.Definition, StringComparison.OrdinalIgnoreCase ) )
+					{
+						var previous = World.PreviousWeapon;
+						if ( previous.Length > 0 && !string.Equals( previous, ArtifactPassive, StringComparison.OrdinalIgnoreCase ) )
+							World.SelectWeapon( previous );
+						else
+							World.NextBestWeapon();
+					}
 				}
 			}
 		}
@@ -443,6 +495,7 @@ public sealed class WeaponScript : IScriptEventHandler
 
 	/// <summary>What UpdateGui last gave the GUI (what's available, what's in the clip), so it's written only when it changes.</summary>
 	(int Available, int Clip)? guiAmmo;
+	int guiGrabber = int.MinValue;
 
 	/// <summary>Write the ammo to the GUI again on the next frame, as for a GUI made new (the weapon taken out again).</summary>
 	public void ResetGui() => guiAmmo = null;
@@ -461,6 +514,34 @@ public sealed class WeaponScript : IScriptEventHandler
 		if ( Status == WeaponStatus.Holstered || !World.HasGui )
 			return;
 		int available = AmmoAvailable(), clip = World.Clip;
+		var invariant = System.Globalization.CultureInfo.InvariantCulture;
+		if ( World.ClipApart )
+		{
+			// d3xp 0x100B5F40: the same keys with what's available apart from the clip, so totalammo is it whole and allammo
+			// "clip/available"; then player_ammo_count (HasAmmo of 1, 0x100B5010) and grabber_state (+0x1164) every frame.
+			int state = World.GrabberState;
+			if ( guiAmmo == (available, clip) && guiGrabber == state )
+				return;
+			guiAmmo = (available, clip);
+			guiGrabber = state;
+			int size = World.ClipSize;
+			if ( available < 0 )
+				World.SetGuiParm( "player_ammo", "" );
+			else
+			{
+				World.SetGuiParm( "player_totalammo", available.ToString( invariant ) );
+				World.SetGuiParm( "player_ammo", size != 0 ? clip.ToString( invariant ) : "--" );
+				World.SetGuiParm( "player_clips", size != 0 ? (available / size).ToString( invariant ) : "--" );
+				World.SetGuiParm( "player_allammo", $"{clip.ToString( invariant )}/{available.ToString( invariant )}" );
+			}
+			int low = (int)LeadingNumber( World.Key( "lowAmmo" ) ?? "0" );
+			World.SetGuiParm( "player_ammo_empty", available == 0 ? "1" : "0" );
+			World.SetGuiParm( "player_clip_empty", clip == 0 ? "1" : "0" );
+			World.SetGuiParm( "player_clip_low", clip <= low ? "1" : "0" );
+			World.SetGuiParm( "player_ammo_count", HasAmmo( 1 ).ToString( invariant ) );
+			World.SetGuiParm( "grabber_state", state.ToString( invariant ) );
+			return;
+		}
 		if ( guiAmmo == (available, clip) )
 			return;
 		guiAmmo = (available, clip);
@@ -469,7 +550,6 @@ public sealed class WeaponScript : IScriptEventHandler
 			World.SetGuiParm( "player_ammo", "" );
 		else
 		{
-			var invariant = System.Globalization.CultureInfo.InvariantCulture;
 			World.SetGuiParm( "player_totalammo", (available - clip).ToString( invariant ) );
 			World.SetGuiParm( "player_ammo", clipSize != 0 ? clip.ToString( invariant ) : "--" );
 			World.SetGuiParm( "player_clips", clipSize != 0 ? (available / clipSize).ToString( invariant ) : "--" );
@@ -610,6 +690,14 @@ public sealed class WeaponScript : IScriptEventHandler
 				else
 					World.Warn( $"Unknown function '{command.Argument}' called for frame command on entity '{Entity.Name}'" );
 				return;
+			case "call":
+				// A global function with the entity as its one argument (the artifact's raise: call setShaderTime, doom_util's
+				// setShaderTime( entity self ), which sets shader parm 4 to -time).
+				if ( IsLinked && Runtime.Program.FindFunction( command.Argument?.Trim() ?? "" ) is { } function )
+					Runtime.Call( function, null, [ScriptValue.FromEntity( Entity )], this );
+				else
+					World.Warn( $"Unknown function '{command.Argument}' called for frame command on entity '{Entity.Name}'" );
+				return;
 		}
 		World.FrameCommand( name, command.Argument );
 	}
@@ -644,17 +732,51 @@ public sealed class WeaponScript : IScriptEventHandler
 
 	// ---- Ammo, in the game's terms (idInventory::HasAmmo 0x1006d350, UseAmmo 0x1006d380).
 
-	/// <summary>HasAmmo: how many uses of so much are carried; -1 (any) without an ammo type or for nothing.</summary>
+	/// <summary>
+	/// HasAmmo: how many uses of so much are carried; -1 (any) without an ammo type or for nothing. With the clip apart (d3xp
+	/// 0x10079FD0, the same code over an inventory that doesn't count the clip) the clip isn't counted.
+	/// </summary>
 	int HasAmmo( int amount )
 	{
 		if ( !World.HasAmmoType || amount == 0 )
 			return -1;
-		int count = World.AmmoCount;
+		int count = World.ClipApart ? Reserve : World.AmmoCount;
 		return count < 0 ? -1 : count / amount;
 	}
 
-	/// <summary>ammoAvailable (0x1009fac0): uses of the ammo it needs that are carried.</summary>
+	/// <summary>What the inventory holds of its ammo type apart from the clip (the game's count, with the clip apart).</summary>
+	int Reserve => World.AmmoCount - Math.Max( World.Clip, 0 );
+
+	/// <summary>
+	/// idWeapon::AmmoAvailable (base 0x1009f920, d3xp 0x100B4F80), which the player's fire and weapon update ask: uses of the ammo
+	/// it needs in the inventory, which with the clip apart is without the clip.
+	/// </summary>
 	public int AmmoAvailable() => HasAmmo( World.AmmoRequired );
+
+	/// <summary>
+	/// The script's <c>ammoAvailable</c> (base 0x1009fac0): the same as <see cref="AmmoAvailable"/>; with the clip apart (d3xp
+	/// 0x100B5190) the clip is added.
+	/// </summary>
+	int ScriptAmmoAvailable() => World.ClipApart ? AmmoAvailable() + World.Clip : AmmoAvailable();
+
+	/// <summary>
+	/// idInventory::UseAmmo with the clip apart (d3xp 0x1007A000): false if what's carried isn't one use of so much (unless there's
+	/// no type or no amount), else so much less is carried (none for an inventory that counts nothing).
+	/// </summary>
+	bool UseReserve( int amount )
+	{
+		if ( !World.HasAmmoType )
+			return true;
+		int reserve = Reserve;
+		if ( amount != 0 && reserve >= 0 && reserve / amount == 0 )
+			return false;
+		if ( reserve >= 0 )
+			World.SetAmmo( reserve - amount + Math.Max( World.Clip, 0 ), Math.Max( World.Clip, 0 ) );
+		return true;
+	}
+
+	/// <summary>With the clip apart, set the clip and leave what's carried as it is.</summary>
+	void SetClip( int clip ) => World.SetAmmo( Reserve + clip, clip );
 
 	/// <summary>ammoInClip (0x1009faa0).</summary>
 	public int AmmoInClip() => World.Clip;
@@ -734,11 +856,31 @@ public sealed class WeaponScript : IScriptEventHandler
 			{
 				int amount = (int)c.Float( 0 );
 				int spent = World.PowerAmmo ? amount : World.AmmoRequired * amount;
+				if ( World.ClipApart )
+				{
+					// d3xp 0x100B5060: from the inventory, then from the clip by the same, at least 0 left.
+					UseReserve( spent );
+					if ( World.ClipSize != 0 && World.AmmoRequired != 0 )
+						SetClip( Math.Max( 0, World.Clip - spent ) );
+					return true;
+				}
 				Spend( spent, spent );
 				return true;
 			}
 			case "addToClip": // 0x1009fa40: up to the clip's size and to what's carried
 			{
+				if ( World.ClipApart )
+				{
+					// d3xp 0x100B50E0: up to the clip's size and to what was in it plus the inventory's uses, then what went
+					// in taken from the inventory.
+					if ( !World.HasAmmoType )
+						return true;
+					int old = Math.Max( World.Clip, 0 );
+					int filled = Math.Min( old + (int)c.Float( 0 ), World.ClipSize );
+					filled = Math.Min( filled, HasAmmo( World.AmmoRequired ) + old );
+					World.SetAmmo( Reserve - (filled - old) + filled, filled );
+					return true;
+				}
 				if ( !World.HasAmmoType && World.ClipSize == 0 )
 					return true;
 				int clip = Math.Min( World.Clip + (int)c.Float( 0 ), World.ClipSize );
@@ -752,7 +894,7 @@ public sealed class WeaponScript : IScriptEventHandler
 				c.Return( (float)AmmoInClip() );
 				return true;
 			case "ammoAvailable":
-				c.Return( (float)AmmoAvailable() );
+				c.Return( (float)ScriptAmmoAvailable() );
 				return true;
 			case "totalAmmoCount": // 0x1009fb00
 				c.Return( (float)HasAmmo( 1 ) );
@@ -825,6 +967,47 @@ public sealed class WeaponScript : IScriptEventHandler
 			case "launchProjectiles":
 				LaunchProjectiles( (int)c.Float( 0 ), c.Float( 1 ), c.Float( 2 ), c.Float( 3 ), c.Float( 4 ) );
 				return true;
+			// d3xp's additions to the weapon's event table (d3xp gamex86.dll 0x102068C8..0x10206A38).
+			case "launchProjectilesEllipse": // 0x100BAFD0
+				LaunchProjectilesEllipse( (int)c.Float( 0 ), c.Float( 1 ), c.Float( 2 ), c.Float( 3 ), c.Float( 4 ) );
+				return true;
+			case "launchPowerup": // 0x100BB870
+			{
+				// With useAmmo: nothing unless what's carried is a use (HasAmmo of ammoRequired), then that use taken from the
+				// inventory (0x1007A000); then the shot parms, the muzzle flash unless the weapon's is off, and the owner given it.
+				if ( c.Float( 2 ) != 0 && World.HasAmmoType )
+				{
+					if ( HasAmmo( World.AmmoRequired ) == 0 )
+						return true;
+					if ( World.ClipApart )
+						UseReserve( World.AmmoRequired );
+					else
+						Spend( World.AmmoRequired, 0 );
+				}
+				World.LaunchPowerup( c.String( 0 ), c.Float( 1 ) );
+				return true;
+			}
+			case "startWeaponSmoke": // 0x100B5450
+			case "stopWeaponSmoke": // 0x100B5460
+				World.WeaponSmoke( c.Name == "startWeaponSmoke" );
+				return true;
+			case "startWeaponParticle": // 0x100BC720
+			case "stopWeaponParticle": // 0x100BC7F0
+				World.WeaponParticle( c.String( 0 ), c.Name == "startWeaponParticle" );
+				return true;
+			case "startWeaponLight": // 0x100BC8B0
+			case "stopWeaponLight": // 0x100BC940
+				World.WeaponLight( c.String( 0 ), c.Name == "startWeaponLight" );
+				return true;
+			case "grabber": // 0x100B5390: +0x1164 = on ? 0 : -1
+				World.Grabber( c.Float( 0 ) != 0 );
+				return true;
+			case "grabberHasTarget": // 0x100B53B0: +0x1164
+				c.Return( (float)World.GrabberState );
+				return true;
+			case "grabberGrabDistance": // 0x100B53C0: the grabber's drag distance (+0x3C0 of idGrabber, 384 at first)
+				World.GrabberDistance( c.Float( 0 ) );
+				return true;
 			case "createProjectile": // 0x1009fcb0: the projectile made now, hidden and held, which the next launch throws
 				heldProjectile = new ScriptEntity( $"{Entity.Name}_projectile", new ProjectileEvents( this ) );
 				c.Return( heldProjectile );
@@ -891,7 +1074,12 @@ public sealed class WeaponScript : IScriptEventHandler
 	/// </summary>
 	void LaunchProjectiles( int count, float spread, float fuseOffset, float launchPower, float damagePower )
 	{
-		if ( World.HasAmmoType )
+		if ( World.ClipApart )
+		{
+			if ( !SpendShot( ref damagePower, World.PowerAmmo ) )
+				return;
+		}
+		else if ( World.HasAmmoType )
 		{
 			if ( HasAmmo( World.AmmoRequired ) == 0 )
 				return;
@@ -911,6 +1099,47 @@ public sealed class WeaponScript : IScriptEventHandler
 		// The owner's fire feedback (0x10070400, from 0x100a74b7): AI_WEAPON_FIRED for the torso.
 		Torso?.WeaponFired();
 		World.LaunchProjectiles( count, spread, fuseOffset, launchPower, damagePower );
+	}
+
+	/// <summary>
+	/// What a shot spends with the clip apart (d3xp launchProjectiles 0x100BA41F..0x100BA51D, launchProjectilesEllipse
+	/// 0x100BB03B..0x100BB0B6): HasAmmo is asked and its answer dropped, so only an empty clip stops it; powerAmmo makes the damage
+	/// power its whole part plus one, at most what's in the clip; without a clip the inventory pays (what a shot needs, or that
+	/// power), its refusal ignored; with one the clip loses what a shot needs (or the power), not one as base's does. False when
+	/// nothing is launched.
+	/// </summary>
+	bool SpendShot( ref float damagePower, bool powerAmmo )
+	{
+		if ( !World.HasAmmoType )
+			return true;
+		int clipSize = World.ClipSize, clip = Math.Max( World.Clip, 0 );
+		if ( clipSize != 0 && clip <= 0 )
+			return false;
+		if ( powerAmmo )
+		{
+			damagePower = (int)damagePower + 1;
+			if ( damagePower > clip )
+				damagePower = clip;
+		}
+		if ( clipSize == 0 )
+			UseReserve( powerAmmo ? (int)damagePower : World.AmmoRequired );
+		else if ( World.AmmoRequired != 0 )
+			SetClip( (int)(clip - (powerAmmo ? damagePower : World.AmmoRequired)) );
+		return true;
+	}
+
+	/// <summary>
+	/// launchProjectilesEllipse (d3xp 0x100BAFD0): spends as launchProjectiles does without powerAmmo, then launches with the
+	/// script's power as the launch power and a damage power of 1 (0x100BB7C7..0x100BB7F4).
+	/// </summary>
+	void LaunchProjectilesEllipse( int count, float spreadA, float spreadB, float fuseOffset, float launchPower )
+	{
+		float unused = 1;
+		if ( !SpendShot( ref unused, false ) )
+			return;
+		heldProjectile = null;
+		Torso?.WeaponFired();
+		World.LaunchProjectilesEllipse( count, spreadA, spreadB, fuseOffset, launchPower );
 	}
 
 	int JointHandle( string name )
@@ -941,6 +1170,10 @@ public sealed class WeaponScript : IScriptEventHandler
 
 	/// <summary>The soul cube's entityDef, which the player's FireWeapon looks for by name.</summary>
 	public const string SoulCube = "weapon_soulcube";
+
+	/// <summary>Resurrection of Evil's artifact and its three powers, which map scripts give (d3xp 0x10095E7F..0x10095EB5).</summary>
+	public const string ArtifactPassive = "weapon_bloodstone_passive";
+	public static readonly string[] ArtifactPowers = ["weapon_bloodstone_active1", "weapon_bloodstone_active2", "weapon_bloodstone_active3"];
 
 	/// <summary>
 	/// The <c>sys.</c> events weapon scripts call that need the world: <c>radiusDamage</c> from the weapon (the grenade in
@@ -1008,6 +1241,12 @@ public sealed class WeaponScript : IScriptEventHandler
 					return true;
 				case "getButtons":
 					c.Return( weapon.wasAttacking ? 1f : 0f );
+					return true;
+				case "weaponAvailable": // d3xp 0x1008A120
+					c.Return( weapon.World.HasWeapon( c.String( 0 ) ) ? 1f : 0f );
+					return true;
+				case "isPowerupActive": // d3xp 0x1007A870
+					c.Return( weapon.World.IsPowerupActive( (int)c.Float( 0 ) ) ? 1f : 0f );
 					return true;
 			}
 			// The player's own script (its torso) calls the actor's animation events.

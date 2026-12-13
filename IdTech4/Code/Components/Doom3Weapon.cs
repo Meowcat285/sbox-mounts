@@ -74,7 +74,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Radius = 0,
 		};
 		Npc = Npc with { MaxRange = weapon.Melee is not null ? weapon.MeleeDistance : Npc.MaxRange };
-		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda" or "weapon_soulcube");
+		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda" or "weapon_soulcube"
+			or "weapon_grabber") && weapon.ScriptObject?.StartsWith( "weapon_bloodstone_", StringComparison.OrdinalIgnoreCase ) != true;
 	}
 
 	/// <summary>How the engine's bodies hold each of them.</summary>
@@ -92,6 +93,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		["weapon_rocketlauncher"] = WeaponHolds.Shoulder,
 		["weapon_bfg"] = WeaponHolds.Rifle,
 		["item_pda"] = WeaponHolds.Pistol,
+		["weapon_shotgun_double"] = WeaponHolds.Shotgun,
+		["weapon_grabber"] = WeaponHolds.Rifle,
 	};
 
 	#region Ammo
@@ -100,13 +103,44 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// What's carried of its ammo type in the game's terms, where what's in the clip counts as carried: here what's carried
 	/// is apart from the clip, so the two are added up.
 	/// </summary>
-	int AmmoCount => !UsesAmmo ? 0 : (UsesPrimaryClip ? Math.Max( Clip1, 0 ) : 0) + Math.Min( Ammo1, int.MaxValue / 2 );
+	int AmmoCount => !UsesAmmo ? 0 : (UsesPrimaryClip ? Math.Max( ClipSeen, 0 ) : 0) + Math.Min( Ammo1, int.MaxValue / 2 );
 
 	/// <summary>
 	/// The game's ammoClip: what's in the clip, 0 for a weapon with ammo but no clip, -1 for one with neither (the dhewm3
 	/// traces' fists).
 	/// </summary>
-	int AmmoInClip => UsesPrimaryClip ? Math.Max( Clip1, 0 ) : UsesAmmo ? 0 : -1;
+	int AmmoInClip => UsesPrimaryClip ? Math.Max( ClipSeen, 0 ) : UsesAmmo ? 0 : -1;
+
+	/// <summary>
+	/// What the owner's own script last made the clip, until the host's copy says the same (or a second passes). Clip1 is
+	/// synced from the host and a client's write to it is dropped, so without this a client's script saw its reload's
+	/// addToClip a tic or more late and took the empty branch (the double-barrel went out of ammo with a full clip).
+	/// </summary>
+	int ownerClip = -1;
+	RealTimeSince ownerClipSince;
+
+	int ClipSeen
+	{
+		get
+		{
+			if ( ownerClip < 0 )
+				return Clip1;
+			if ( Clip1 == ownerClip || ownerClipSince > 1f )
+			{
+				ownerClip = -1;
+				return Clip1;
+			}
+			return ownerClip;
+		}
+	}
+
+	void SetOwnerClip( int clip )
+	{
+		if ( Networking.IsHost )
+			return;
+		ownerClip = Math.Max( clip, 0 );
+		ownerClipSince = 0;
+	}
 
 	/// <summary>
 	/// Make what's carried (the clip counted) and what's in the clip so: shots take from the clip, or from what's carried
@@ -123,7 +157,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 				TakeReserveAmmo( PrimaryAmmoType, Ammo1 - count );
 			return;
 		}
-		int oldClip = Math.Max( Clip1, 0 );
+		int oldClip = Math.Max( ClipSeen, 0 );
 		int reserve = count - clip;
 		if ( reserve < Ammo1 )
 		{
@@ -137,13 +171,22 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		}
 		if ( clip < oldClip )
 		{
-			TakePrimaryAmmo( oldClip - clip );
+			if ( Networking.IsHost )
+				TakePrimaryAmmo( oldClip - clip );
+			else
+			{
+				SetOwnerClip( clip );
+				HostTakeClip( oldClip - clip );
+			}
 		}
 		else if ( clip > oldClip )
 		{
 			Clip1 = clip;
 			if ( !Networking.IsHost )
+			{
+				SetOwnerClip( clip );
 				HostLoadClip( clip - oldClip );
+			}
 		}
 	}
 
@@ -153,6 +196,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( amount > 0 )
 			Clip1 = Math.Min( Math.Max( Clip1, 0 ) + amount, ClipMaxSize );
+	}
+
+	/// <summary>
+	/// What the owner's shot took from the clip. The base's TakePrimaryAmmo checks the clip it sees, which on a client lags
+	/// the owner's own changes, so the owner sends the spend itself.
+	/// </summary>
+	[Rpc.Host( NetFlags.OwnerOnly )]
+	void HostTakeClip( int amount )
+	{
+		if ( amount > 0 )
+			Clip1 = Math.Max( 0, Math.Max( Clip1, 0 ) - amount );
 	}
 
 	/// <summary>
@@ -659,6 +713,19 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <param name="launchPower">What its speed is multiplied by.</param>
 	/// <param name="damagePower">What its damage is multiplied by.</param>
 	void LaunchProjectiles( int count, float spread, float fuseOffset, float launchPower, float damagePower )
+		=> LaunchProjectiles( count, spread, -1, fuseOffset, launchPower, damagePower );
+
+	/// <summary>
+	/// <c>launchProjectilesEllipse</c> (Resurrection of Evil's gamex86.dll 0x100BAFD0): as <see cref="LaunchProjectiles(int,float,float,float,float)"/>
+	/// but each off the view by an angle up to <paramref name="spreadA"/> degrees across and <paramref name="spreadB"/> up and
+	/// down (see <see cref="EllipseSpread"/>), with damage power 1. The game traces the launch origin out of the owner's bounds
+	/// once, for the first (0x100BB2F8), and starts the rest there too, as here.
+	/// </summary>
+	void Weapons.IWeaponWorld.LaunchProjectilesEllipse( int count, float spreadA, float spreadB, float fuseOffset, float launchPower )
+		=> LaunchProjectiles( count, spreadA, MathF.Max( spreadB, 0 ), fuseOffset, launchPower, 1 );
+
+	/// <param name="spreadB">Negative for the base game's spread, a cone of <paramref name="spread"/>; else an ellipse's up-and-down half.</param>
+	void LaunchProjectiles( int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower )
 	{
 		if ( Weapon?.Projectile is not { } projectile )
 			return;
@@ -672,19 +739,19 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// The soul cube's own launch moves it on (Doom3Projectile.SoulCubeStart), before dhewm3's record of it
 		var traced = Doom3Projectile.IsSoulCube( projectile ) ? Doom3Projectile.SoulCubeStart( projectile, origin, eye.Rotation.Forward ) : origin;
 		TraceProjectiles( projectile, count, traced - eye.Position, eye.Rotation, launchPower );
-		HostLaunch( projectile.Name, origin, eye.Rotation, count, spread, fuseOffset, launchPower, damagePower, velocity );
+		HostLaunch( projectile.Name, origin, eye.Rotation, count, spread, spreadB, fuseOffset, launchPower, damagePower, velocity );
 		ShootEffects();
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostLaunch( string projectile, Vector3 origin, Rotation aim, int count, float spread, float fuseOffset, float launchPower, float damagePower, Vector3 velocity )
+	void HostLaunch( string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity )
 	{
 		var attacker = Holder?.GameObject ?? GameObject;
 		for ( int i = 0; i < Math.Min( count, 64 ); i++ )
 		{
 			if ( Doom3WeaponTrace.Counting is { } counts )
 				counts.HostProjectiles++;
-			var direction = Spread( aim, spread );
+			var direction = spreadB < 0 ? Spread( aim, spread ) : EllipseSpread( aim, spread, spreadB );
 			Doom3Projectile.Launch( Scene, Game, projectile, origin, Rotation.LookAt( direction, aim.Up ), fuseOffset, launchPower, damagePower, attacker, GameObject, velocity );
 		}
 	}
@@ -695,6 +762,20 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		float angle = MathF.Sin( (System.Random.Shared.Float( 0, 1 ) * degrees).DegreeToRadian() );
 		float spin = System.Random.Shared.Float( 0, 1 ) * MathF.PI * 2;
 		return (aim.Forward + aim.Up * (angle * MathF.Sin( spin )) - aim.Right * (angle * MathF.Cos( spin ))).Normal;
+	}
+
+	/// <summary>
+	/// A direction for <c>launchProjectilesEllipse</c> (d3xp 0x100BB1E0..0x100BB2B0): three even randoms r1, r2, r3; a spin of
+	/// r1 turns, then forward + up·sin(r3·<paramref name="up"/>°)·sin(spin) − across·sin(r2·<paramref name="across"/>°)·cos(spin),
+	/// made unit length. So each axis has its own angle as well as its own limit, and the spread fills an ellipse.
+	/// </summary>
+	static Vector3 EllipseSpread( Rotation aim, float across, float up )
+	{
+		var random = System.Random.Shared;
+		float spin = random.Float( 0, 1 ) * MathF.PI * 2;
+		float a = MathF.Sin( (random.Float( 0, 1 ) * across).DegreeToRadian() );
+		float b = MathF.Sin( (random.Float( 0, 1 ) * up).DegreeToRadian() );
+		return (aim.Forward + aim.Up * (b * MathF.Sin( spin )) - aim.Right * (a * MathF.Cos( spin ))).Normal;
 	}
 
 	/// <summary>
@@ -754,7 +835,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>The game time (ms) the light of the last shot came on, and when it goes off.</summary>
 	int flashStartMs, flashEndMs;
-	bool flashOn;
+	bool flashOn, flashSteady;
 
 	/// <summary>The light's parms: <c>flashColor</c>, 1, minus the time it came on (s), as dhewm3's light dumps show them.</summary>
 	readonly float[] flashParms = new float[Expression.ParmCount];
@@ -800,10 +881,20 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	[Rpc.Broadcast]
 	void BroadcastFlash()
 	{
-		if ( Application.IsDedicatedServer || Weapon is not { FlashRadius: > 0, FlashIsPointLight: true } weapon )
-			return;
 		if ( IsProxy && Doom3WeaponTrace.Counting is { } counts )
 			counts.RemoteFlashes++;
+		LightFlash( false );
+	}
+
+	/// <summary>
+	/// The muzzle light on, on this machine: for a shot, for <c>flashTime</c>; or <paramref name="steady"/>, as long as the
+	/// script's <c>flashlight</c> is on, for a weapon whose flash is a point light (Resurrection of Evil's artifact: its Raise
+	/// turns it on, its Lower off; dhewm3 -game d3xp has its flash on from the end of its raise).
+	/// </summary>
+	void LightFlash( bool steady )
+	{
+		if ( Application.IsDedicatedServer || Weapon is not { FlashRadius: > 0, FlashIsPointLight: true } weapon )
+			return;
 		if ( Doom3ScriptSystem.Get( Scene ) is not { } system )
 			return;
 		if ( !flash.IsValid() )
@@ -847,7 +938,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// are (Doom3Weapon.Parms): the game clock stands still on a machine with nothing of Doom 3's to run (a client watching
 		// another player fire on an s&box map), where the light would never go out.
 		flashStartMs = FlashNowMs;
-		flashEndMs = flashStartMs + (int)((weapon.FlashTime > 0 ? weapon.FlashTime : DefaultFlashTime) * 1000);
+		flashEndMs = steady ? int.MaxValue : flashStartMs + (int)((weapon.FlashTime > 0 ? weapon.FlashTime : DefaultFlashTime) * 1000);
+		flashSteady = steady;
 		(flashParms[0], flashParms[1], flashParms[2], flashParms[3], flashParms[4]) = (weapon.FlashColor.r, weapon.FlashColor.g, weapon.FlashColor.b, 1, -flashStartMs * 0.001f);
 		DrawFlash( system );
 	}
@@ -899,7 +991,16 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// </summary>
 	void UpdateLights()
 	{
-		if ( flash.IsValid() && flashOn && Doom3ScriptSystem.Get( Scene ) is { } system )
+		// A point-light weapon's flashlight is its muzzle light held on (see LightFlash).
+		bool steady = flashlightOn && IsActive && IsHeld && Weapon is { FlashIsPointLight: true };
+		if ( steady && !(flashOn && flashSteady) )
+			LightFlash( true );
+		else if ( !steady && flashSteady )
+		{
+			flashSteady = false;
+			flashEndMs = 0;
+		}
+		if ( flash.IsValid() && (flashOn || flash.Enabled) && Doom3ScriptSystem.Get( Scene ) is { } system )
 		{
 			flash.WorldTransform = FlashTransform;
 			DrawFlash( system );

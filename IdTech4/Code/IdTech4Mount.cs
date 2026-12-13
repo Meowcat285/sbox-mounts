@@ -263,6 +263,12 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// </summary>
 	protected virtual IReadOnlyList<string> ScriptFiles => ["script/doom_main.script"];
 
+	/// <summary>
+	/// Whether the game's code keeps a weapon's clip apart from the ammo carried (see <see cref="Weapons.IWeaponWorld.ClipApart"/>):
+	/// Resurrection of Evil's does, for all its weapons; base Doom 3's counts the clip as carried.
+	/// </summary>
+	public virtual bool ClipApartFromInventory => false;
+
 	readonly object scriptsLock = new();
 	Scripting.ScriptProgram scripts;
 	bool scriptsFailed;

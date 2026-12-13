@@ -18,4 +18,11 @@ public sealed class ResurrectionOfEvilMount : IdTech4Mount
 	/// (0x10042b3e, 0x100fcf96), defines carrying over. With fs_game d3xp and no fs_game_base that's <c>script/d3xp_main.script</c>.
 	/// </summary>
 	protected override IReadOnlyList<string> ScriptFiles => ["script/doom_main.script", "script/d3xp_main.script"];
+
+	/// <summary>
+	/// d3xp/gamex86.dll's inventory doesn't count the clip (idWeapon's ammo events 0x100B5060..0x100B51E0, launchProjectiles
+	/// 0x100BA3B0, UpdateGUI 0x100B5F40; dhewm3 -game d3xp: the double-barrel's shot takes the clip from 2 to 0 and leaves
+	/// 318 carried, its reload moves 2 from 318 to the clip).
+	/// </summary>
+	public override bool ClipApartFromInventory => true;
 }

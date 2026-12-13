@@ -581,10 +581,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// each weapon's. A weapon taken out during a frame (the next one, once the last is holstered) runs in that frame too, as
 	/// the game raises the next weapon in the frame it takes it out.
 	/// </summary>
+	/// <summary>On the host: artifact weapons that gave powerups still on, whose time runs out even while they're put away.</summary>
+	internal readonly HashSet<Doom3Weapon> PowerupGivers = [];
+
 	void TickWeapons()
 	{
 		if ( Scene.IsEditor )
 			return;
+		if ( PowerupGivers.Count > 0 )
+			PowerupGivers.RemoveWhere( x => !x.IsValid() || !x.UpdatePowerups() );
 		weaponAccumulated = Math.Min( weaponAccumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
 		while ( weaponAccumulated >= FrameTime )
 		{
@@ -1091,6 +1096,11 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	public ScriptEntity FindEntity( string name, ScriptThread thread )
 	{
+		// A weapon's own scripts name its holder $player1 (Resurrection of Evil's artifact: $player1.weaponAvailable, its
+		// getWeaponEntity, selectWeapon): in the single-player game that's who holds every weapon, so here the weapon's owner,
+		// whichever player that is.
+		if ( (thread?.Owner ?? thread?.Self?.Handler) is Weapons.WeaponScript weapon && string.Equals( name?.TrimStart( '$' ), "player1", StringComparison.OrdinalIgnoreCase ) )
+			return weapon.Owner;
 		var near = (thread?.Self?.Handler as Doom3Entity)?.GameObject;
 		return Find( name, near )?.Script;
 	}

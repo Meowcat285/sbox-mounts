@@ -30,10 +30,14 @@ public sealed partial class Doom3Weapon
 	readonly double[] brassDue = new double[8];
 	int brassPending;
 
-	/// <summary>A shot on this machine's copy of the weapon: brass after <c>ejectBrassDelay</c>.</summary>
+	/// <summary>
+	/// A shot on this machine's copy of the weapon: brass after <c>ejectBrassDelay</c>. A negative delay posts nothing (d3xp
+	/// gamex86.dll 0x100BB81A: the post only when the delay is 0 or more): RoE's double-barrel (-1) throws its casings only from
+	/// its reload's <c>EjectBrass</c> frame call.
+	/// </summary>
 	void QueueBrass()
 	{
-		if ( Application.IsDedicatedServer || Weapon is not { Brass: not null } weapon || brassPending >= brassDue.Length )
+		if ( Application.IsDedicatedServer || Weapon is not { Brass: not null, BrassDelayMs: >= 0 } weapon || brassPending >= brassDue.Length )
 			return;
 		brassDue[brassPending++] = Time.NowDouble + weapon.BrassDelayMs * 0.001;
 	}

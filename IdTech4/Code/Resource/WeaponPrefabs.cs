@@ -72,7 +72,12 @@ abstract class ItemPrefabLoader : ResourceLoader<IdTech4Mount>
 /// </summary>
 sealed class WeaponPrefabLoader( WeaponDescription weapon ) : ItemPrefabLoader
 {
-	protected override (string Title, string Model) Describe() => (weapon.Title, weapon.PickupModel);
+	/// <summary>
+	/// Its model in the world; one without (the artifact's def names the engine's placeholder, <c>_DEFAULT</c>, a box) lies as
+	/// its third-person model, which is the mount's choice.
+	/// </summary>
+	protected override (string Title, string Model) Describe() =>
+		(weapon.Title, weapon.PickupModel ?? (Host.Decls.Models.GetValueOrDefault( weapon.WorldModel ?? "" ) is { } decl ? Host.Decls.Resolve( decl ).Mesh : null));
 
 	protected override void Build( GameObject root ) => root.AddComponent<Doom3Weapon>().Configure( Host, weapon );
 }
