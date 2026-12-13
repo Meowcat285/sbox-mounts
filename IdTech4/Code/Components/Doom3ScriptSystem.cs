@@ -509,7 +509,22 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				Doom3Weapon.BroadcastSharedGlobal( mount, index, value );
 			}
 		}
+
+		// A client that's in the game since the last send gets what was sent so far (it joined after the change).
+		foreach ( var connection in Connection.All )
+		{
+			if ( connection == Connection.Local || !connection.IsActive || !globalsSentTo.Add( connection.Id ) )
+				continue;
+			using ( Rpc.FilterInclude( connection ) )
+			{
+				foreach ( var ((mount, index), value) in sentGlobals )
+					Doom3Weapon.BroadcastSharedGlobal( mount, index, value );
+			}
+		}
 	}
+
+	/// <summary>On the host, the clients that have been sent every shared global (see <see cref="SendSharedGlobals"/>).</summary>
+	readonly HashSet<Guid> globalsSentTo = [];
 
 	/// <summary>A shared global as the host sent it (see <see cref="SendSharedGlobals"/>).</summary>
 	internal void ReceiveSharedGlobal( string mount, int index, float value ) => receivedGlobals[(mount, index)] = value;

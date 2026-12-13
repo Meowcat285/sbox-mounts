@@ -719,8 +719,15 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 		if ( hit is { } tr && description.Damage is { } damage )
 		{
-			var push = (description.Push > 0 ? description.Push : damage.Push) * DirectPushScale;
+			// The game's Damage knocks a player back along the projectile's flight (dhewm3 doom3-mp-run, the server's
+			// knockback records of a client's bullets, pellets, plasma, rocket and BFG ball: dir = the shot's direction), and
+			// that's all a player gets: the def's push isn't added (the rocket's direct hit, push 1000, gave exactly the
+			// knockback's 100 u/s), so Sandbox's bullet impulse on the player's body is left out.
+			var player = tr.GameObject?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
+			var push = player.IsValid() ? 0 : (description.Push > 0 ? description.Push : damage.Push) * DirectPushScale;
 			BaseCombatWeapon.ShootBullet( tr, damage.Damage * DamagePower * BerserkScale( tr.GameObject ), push, Attacker, Weapon, ["projectile"] );
+			if ( player.IsValid() )
+				Knockback( player, tr.Direction, damage, IsAttacker( player.GameObject, Attacker ) );
 		}
 		if ( description.Splash is { } splash )
 			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct );
@@ -904,6 +911,10 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( isAttacker )
 				amount *= splash.AttackerDamageScale;
 			var player = component.GameObject.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
+			// A player's own: × selfDamageScale too (idPlayer's damage points; dhewm3 weapon capture, a grenade held until it goes
+			// off: 570 to the body, 532 to the head, with 20)
+			if ( isAttacker && player.IsValid() )
+				amount *= splash.SelfDamageScale;
 			// The game damages a player whatever the amount, and its Damage knocks the player back: direction from the
 			// explosion to the entity's origin (the feet) 24 units up (0x10041070..0x100410B5)
 			if ( player.IsValid() )
@@ -933,6 +944,11 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			// What was damaged was pushed by its damage.
 			if ( body.GameObject.GetComponentInParent<IDamageable>() is { } damaged && done.Contains( damaged ) && damaged != skipped )
 				continue;
+			// Never a player's: the game moves players by their knockback alone (dhewm3: a rocket's direct hit, whose splash
+			// leaves the struck player out, gave exactly its 100 u/s knockback), and this used to throw the struck player
+			// ~50 u/s more.
+			if ( body.GameObject.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors ) is not null )
+				continue;
 			float scale = IsAttacker( body.GameObject, attacker ) ? splash.AttackerPushScale : 1;
 			if ( scale > 0 )
 				body.ApplyImpulse( ((body.WorldPosition - origin).Normal + Vector3.Up) * splash.SplashPush * power * scale );
@@ -957,7 +973,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( sight.Hit && sight.Fraction < 0.99f )
 			return;
 		Knockback( player, head + Vector3.Up * 24 - origin, splash, isAttacker );
-		float amount = splash.Damage * power * (1 - distance / splash.Radius) * (isAttacker ? splash.AttackerDamageScale : 1);
+		float amount = splash.Damage * power * (1 - distance / splash.Radius) * (isAttacker ? splash.AttackerDamageScale * splash.SelfDamageScale : 1);
 		if ( amount <= 0 )
 			return;
 		var direction = (head + Vector3.Up * 24 - origin).Normal;
@@ -982,8 +998,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		float scale = isAttacker ? damage.AttackerPushScale : 1;
 		if ( scale == 0 )
 			return;
-		var kick = direction.Normal * (KnockbackCvar * damage.Knockback * scale * 0.005f);
-		float seconds = Math.Clamp( damage.Knockback * 2, 50, 200 ) / 1000f;
+		var kick = direction.Normal * (KnockbackCvar * damage.Knockback * scale * 0.005f);		float seconds = Math.Clamp( damage.Knockback * 2, 50, 200 ) / 1000f;
 		var owner = player.Network.Owner ?? Connection.Local;
 		using ( Rpc.FilterInclude( owner ) )
 			ApplyKnockback( player.GameObject, kick, seconds );

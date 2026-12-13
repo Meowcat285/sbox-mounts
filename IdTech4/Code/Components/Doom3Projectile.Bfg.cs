@@ -96,18 +96,22 @@ public sealed partial class Doom3Projectile
 			if ( !target.IsValid() )
 				continue;
 			if ( freq is not null && CanDamage( Scene, WorldPosition, target ) )
-				DamageTarget( target, freq.Damage * (DamagePower != 0 ? DamagePower : 1), freq.Push );
+				DamageTarget( target, freq, freq.Damage * (DamagePower != 0 ? DamagePower : 1), freq.Push );
 			nextBeamDamage = Time.NowDouble + 0.333;
 			break;
 		}
 	}
 
-	void DamageTarget( GameObject target, float amount, float push )
+	void DamageTarget( GameObject target, DamageDescription damage, float amount, float push )
 	{
 		if ( target.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is not { } damageable )
 			return;
 		var center = target.GetBounds().Center;
 		var direction = (target.WorldPosition - WorldPosition).Normal;
+		// The game's Damage knocks a player back from the ball to the player's origin, the feet (dhewm3 doom3-mp-run: a beam
+		// tick's knockback dir equals the feet minus the ball's position, 20 = the default knockback, 100 u/s)
+		if ( target.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is { } player )
+			Knockback( player, target.WorldPosition - WorldPosition, damage, IsAttacker( target, Attacker ) );
 		var info = new DamageInfo( amount * BerserkScale( target ), Attacker, Weapon )
 		{
 			Origin = WorldPosition,
@@ -128,7 +132,7 @@ public sealed partial class Doom3Projectile
 				continue;
 			if ( target.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is not null )
 				continue;
-			DamageTarget( target, damage.Damage * (DamagePower != 0 ? DamagePower : 1), damage.Push );
+			DamageTarget( target, damage, damage.Damage * (DamagePower != 0 ? DamagePower : 1), damage.Push );
 		}
 	}
 

@@ -13,18 +13,18 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 | X1 | Owed 2d: pistol/plasma world model during the raise vs dhewm3 (bright test room) | 2283, 2290, 2415 | fixed: remote raise predicted; late joiner's held weapon posed (MP host + late joiner checked) |
 | X2 | Owed 2d4: remote players' weapon sounds (plasma, chaingun, BFG fire, soul cube fire) on client + late joiner, no doubles | 2290, 2322, 2416 | checked: matches dhewm3's listener set, no doubles (host + late joiner); game's listen-server double -> U21 |
 | X3 | Berserk / helltime screen effects stronger than the game; compare on the same map and camera | 2287, 2290, 2399, 2404, 2408-2411 | fixed (drawn after the tonemap); same view not matched |
-| X4 (done: SP and MP client measured) | **8b** rocket/BFG self-knockback: actors get def `push` (10000) not `knockback` x attackerPushScale; player thrown ~100-118 u vs dhewm3 38/0 | 1037, 1141, 1768, 2245 | see report |
-| X5 | `global_flashlight_intensity` not sent to a late joiner until it changes | 558, 770 | |
-| X6 | Soul cube can be selected while its missile flies (game refuses) | 2237 | fixed (SP vs dhewm3); MP inferred |
+| X4 (done: SP and MP client measured) | **8b** rocket/BFG self-knockback: actors get def `push` (10000) not `knockback` x attackerPushScale; player thrown ~100-118 u vs dhewm3 38/0 | 1037, 1141, 1768, 2245 | round 2: the vertical kick matches (118 vs 119 u/s; the low reading was a late sample); the hop's height and length come from s&box's gravity of 800 against the game's 1066 (LATER, Phase 6). Knockback added for direct hits, bullets, pellets, BFG beams and melee, all matching dhewm3 in MP; players no longer get Sandbox's impulse on top. BFG splash not measured (BFG doesn't go off on the test map) |
+| X5 | `global_flashlight_intensity` not sent to a late joiner until it changes | 558, 770 | fixed round 2: a client joining after the change gets it (MP checked on Mars City 1) |
+| X6 | Soul cube can be selected while its missile flies (game refuses) | 2237 | fixed (SP vs dhewm3); round 2: refused on a client while out, allowed after (MP checked) |
 | X7 | `smoke_bounce` (grenade bounce smoke) not read | 1087, 1147, 1150, 1172 | |
 | X8 | func_smoke (`smoke` key) not done | 1086 | |
 | X9 | Plasma gun nozzle glow light (`nozzleGlow*`) not made | 933, 961 | |
 | X10 | Weapon smoke, wound smoke, bouncing-projectile trail emitted per frame, not per tic (grenade trail 20/19/18 vs 20/19/19/1) | 1752, 1756 | |
 | X11 | Chaingun first smoke particle timing (dhewm3 smoke at tic 150, mount none) | 1724, 1730 | |
 | X12 | Chainsaw strike smoke 261 particles vs dhewm3 195 | 1726, 1730 | |
-| X13 | Grenade in-hand explosion and BFG overcharge damage amounts not compared | 724 | |
-| X14 | Damage numbers from a client's projectiles on another player not compared | 721 | |
-| X15 | First grenade given to a client lost from its inventory | 2107 | |
+| X13 | Grenade in-hand explosion and BFG overcharge damage amounts not compared | 724 | fixed round 2: `selfDamageScale` (20 for the in-hand grenade) was ignored, so a grenade held too long did 30 + 28 instead of killing. Now 600 + 565 (game 570 + 532); BFG overcharge 250 + 240 (game 237 + 231). The game's own ~5% lower result is not explained |
+| X14 | Damage numbers from a client's projectiles on another player not compared | 721 | measured round 2: the mount gives the single-player defs' amounts (pistol 14, pellet 14, machinegun 9, plasma 16, chaingun 20, rocket 170); dhewm3 MP uses the `_mp` defs (pistol 15, pellet 15, machinegun 12, plasma 30). Depends on U7 |
+| X15 | First grenade given to a client lost from its inventory | 2107 | not reproduced round 2 (given 10, threw one, 9 left on client and host). Starting a second weapon trace removes every Doom 3 weapon (the trace's Prepare), which is likely what was seen. Inferred |
 | X16 | Grenade hitting another player; grenade with a late joiner; friction/elasticity fit on other maps' floors | 2106, 2107 | |
 | X17 | Curved/bouncing projectiles' trails lag on clients | 1150, 1160, 1176 | |
 | X18 | A client raises the next weapon one frame later than the host; client dry run 3-5 tics late | 768, 2275 | |
@@ -45,7 +45,7 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 | X33 | Detonation cones' timing; rocket fireball >= 3 tics late from the side; firejets | 1709, 1717, 1755 | |
 | X34 | BFG shot parallel to a wall < 10 u; beam damage target order (scene order vs clip list) | 2241, 2244 | |
 | X35 | First rocket/plasma shot after editor start stalls the host (first-use load) | 1688, 1753 | |
-| X36 | Player eye 64 above the feet vs the game's ~68 | 1938 | |
+| X36 | Player eye 64 above the feet vs the game's ~68 | 1938 | moved to LATER round 2: Sandbox's player controller, a Phase 6 movement item like the 800-vs-1066 gravity |
 | X37 | Moveables vs player clip in the game; laptop material surface type; second `snd_ricochet` use at 0x1008D60A; player clip inside brush entities | 1722, 1729, 1732, 1737 | |
 | X38 | Powers: soul cube damage not x2 under berserk/"actor" rule from the d3xp dll | 2287 | |
 | X39 | 2d1 grabber/soul cube screens untested; `DstColor, One` GUI stages skipped | 2225, 2227, 2230 | |
@@ -66,7 +66,7 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 | U4 | Switching to a non-Doom item still lowers first | 738 | (a, rec.) keep (the game always lowers); (b) instant |
 | U5 | Ammo per mount: Doom 3 shells don't feed d3xp's double-barrel; slot numbers collide | 2265 | (a, rec.) share ammo pools by ammo name across base/d3xp; (b) keep separate |
 | U6 | Flashlight random fire1/fire2 pick; `.prt` static random parm 4 | 662, 732, 1110 | (a, rec.) accept (machines must agree); (b) emulate idRandom |
-| U7 | MP defs: single-player defs used, `_mp` (e.g. `tracers 0`) not | 1205 | (a, rec.) single-player defs (campaign co-op); (b) `_mp` defs in MP |
+| U7 | MP defs: single-player defs used, `_mp` (e.g. `tracers 0`) not | 1205 | (a, rec.) single-player defs (campaign co-op); (b) `_mp` defs in MP. Round 2 found what (b) would change: dhewm3 MP damage pistol 15, pellet 15, machinegun 12, plasma 30 (the mount's single-player 14, 14, 9, 16). The game also defaults `selfDamageScale` to 0.5 in MP (1 in single player, gamex86 0x10074C7C..0x10074C9F); the mount uses 1 |
 | U8 | Soul cube kill without a weapon gives +0 | 2236 | (a, rec.) keep; (b) count it |
 | U9 | Brass pooling; `g_showBrass` / `ui_showGun` equivalents | 2102, 2118, 2119 | (a, rec.) no pool (cap suffices), add `doom3_showbrass` convar only if asked; (b) both |
 | U10 | 2e defaults: reuse of `holdtype_*` floats, LookAt pitch off, HandTurn for NPCs, 24-30 in wrist distance | 2136 | keep all (rec.) or change each |
@@ -87,6 +87,7 @@ A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mir
 
 | Item | PLAN line | Phase |
 |---|---|---|
+| Player movement on Doom 3 maps: the game's gravity is 1066 (dhewm3 player records), s&box's is 800, so knockback hops run higher and longer; Sandbox's ground friction gives a longer slide (-31 vs -27.2); eye height 64 vs ~68 (X36) | round 2 | 6 |
 | Enter/ExitCinematic hooks; powers ending on teleport/cinematic; intro-cinematic fog (0001) and func_door_1 cover plate | 532, 610, 725, 2280, 2286, 1558, 1867 | 6 |
 | Flesh hits, wound smoke types, `model_burn`, wound smoke on joints; brass through ragdolls | 1087, 1106, 1719, 2118 | 5 |
 | Monster projectiles, monster fx keys, anim frame command `fx`, monster maskcolor materials | 1222, 1417, 1994 | 5 |

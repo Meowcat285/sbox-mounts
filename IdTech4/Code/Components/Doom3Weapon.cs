@@ -936,6 +936,23 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	}
 
 	/// <summary>
+	/// The game's Damage knockback for a player struck in melee, on the host (a client's own hit reaches the host as a
+	/// claim, which carries no knockback). Its direction is level along the striker's facing: dhewm3 doom3-mp-run, the
+	/// server's knockback record of a client's fists, dir (-1, 0, 0) for a client facing yaw 180 with pitch 5 and with
+	/// pitch 30. Facing, not striker to target, is inferred (both were the same in that run).
+	/// </summary>
+	[Rpc.Host]
+	void MeleeKnockback( GameObject target )
+	{
+		if ( !Rpc.Caller.IsHost && Rpc.Caller != Network.Owner )
+			return;
+		if ( Weapon?.Melee is not { } damage || Holder is not PlayerController striker
+			|| target?.Components.Get<PlayerController>() is not { } player || player.WorldPosition.Distance( striker.WorldPosition ) > 256 )
+			return;
+		Doom3Projectile.Knockback( player, striker.EyeAngles.WithPitch( 0 ).Forward, damage, player == striker );
+	}
+
+	/// <summary>
 	/// <c>melee</c>: hit whatever's within <c>melee_distance</c> of the eye, with the damage of <c>def_melee</c>. Its
 	/// sound, from that damage, is chosen as the game does (gamex86.dll): <c>snd_miss</c> if nothing's hit or the
 	/// weapon isn't <c>impact_damage_effect</c>; else <c>snd_hit</c> for what bleeds, which characters are taken to
@@ -958,11 +975,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			PlaySound( sound, Weapons.SoundChannel.Body2 );
 			return false;
 		}
-		float push = damage.Push > 0 ? damage.Push / 10 : BulletForce;
+		// A player struck gets the game's knockback alone (see MeleeKnockback), not Sandbox's impulse on its body.
+		var struck = tr.GameObject?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
+		float push = struck.IsValid() ? 0 : damage.Push > 0 ? damage.Push / 10 : BulletForce;
 		if ( berserk )
 			ShootBullet( tr, damage.Damage * Doom3Powers.BerserkMeleeDamage, push * Doom3Powers.BerserkSpeed, ["melee"], false );
 		else
 			ShootBullet( tr, damage.Damage, push, ["melee"], false );
+		if ( struck.IsValid() )
+			MeleeKnockback( struck.GameObject );
 		if ( weapon.ImpactDamageEffect )
 		{
 			var type = Doom3Surfaces.TypeOf( tr );

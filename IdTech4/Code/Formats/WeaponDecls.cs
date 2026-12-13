@@ -24,6 +24,13 @@ public sealed record DamageDescription
 	public float AttackerPushScale { get; init; }
 
 	/// <summary>
+	/// What a player's damage is multiplied by when the player caused it (<c>selfDamageScale</c>; idPlayer's damage points,
+	/// gamex86.dll 0x10074C68..0x10074CB6: "1" in single player, "0.5" in multiplayer when the def hasn't got it). The
+	/// in-hand grenade's 20 is what kills a player who holds it too long.
+	/// </summary>
+	public float SelfDamageScale { get; init; } = 1;
+
+	/// <summary>
 	/// How hard a player it damages is knocked back (<c>knockback</c>, read as an integer with "20" as its default: idPlayer's
 	/// Damage, gamex86.dll 0x10074F7E..0x10074F8A).
 	/// </summary>
@@ -399,6 +406,8 @@ public static class WeaponDecls
 			SplashPush = Number( Value( "push" ), damage * 100 ),
 			AttackerDamageScale = Number( Value( "attackerDamageScale" ), 0.5f ),
 			AttackerPushScale = Number( Value( "attackerPushScale" ) ),
+			// The single-player default (U7: the mount plays the campaign's rules in multiplayer too)
+			SelfDamageScale = Number( Value( "selfDamageScale" ), 1 ),
 			// GetInt: atoi of the text, so "0.5" is 0
 			Knockback = (int)Math.Truncate( Number( Value( "knockback" ), 20 ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),

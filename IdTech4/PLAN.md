@@ -2514,6 +2514,124 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 2 (2026-12-13; committed)
+
+Reviewed by the main session: built (0 errors, 0 warnings), read the melee knockback and `selfDamageScale` diffs (moved Melee's doc comment back onto Melee), checked no sbox/dhewm3 process left; the rest is the agent's. **Incident:** a user-started `sboxbuild build --skip-native --skip-managed` (17:15) left sbox-public's engine2.dll out of step with the managed engine; the agent's `SboxBuild build-mount` then failed after deleting Steam's `mounts\IdTech4`, which the agent restored at 17:32 with Steam's own `bin\managed\ProjectBuild.exe` plus BuildMount's copy steps by hand (`p2close\pkg.sh`). `SboxBuild build-mount` fails until the managed engine is rebuilt. The agent's notes:
+
+
+#### X4 follow-up: the self-knockback's upward speed
+- No defect. The "72 u/s up" was a sample taken some frames after the kick, with gravity already acting. Worked back from
+  the mount's own flight (multiplayer client, `kb.cs`): it peaked 8.74 above the floor, and with s&box's gravity of 800
+  that needs v0 = sqrt(2 × 800 × 8.74) ≈ 118 u/s. The game's is 119 (dhewm3 weapon capture, `knockback` record
+  `velocity_after` z 119.0). The mount's first sample (vz 88.6, 3.94 up) fits a kick of 118 made 37 ms earlier.
+- What does differ is the fall. The game's gravity is 1066 (dhewm3 player records: vz drops 17.1/18.1 per 16/17 ms tic).
+  s&box's is 800, so the mount's hop is higher (8.7 against 6.6) and longer (~0.33 s against 0.23 s). After landing the
+  mount slides further (-31 in total against -27.2): that's Sandbox's ground friction. Both belong to player movement on
+  Doom 3 maps (Phase 6), not to the knockback. -> LATER.
+
+#### Knockback from direct hits, bullets, BFG beams and melee (gamex86 Damage applies `knockback` to every damage def)
+- **Game reference** (dhewm3 doom3-mp-run, test map, a client 300 in front of the server shooting it, the server in god
+  mode, `record damage` on the server, `r2\d3kb` and `r2\d3kb2`). Each hit gives one `knockback` record:
+  - **Direction**: the shot's direction for projectiles, bullets and pellets (pitch 5 gives z -0.087). For a BFG beam
+    tick it's the target's origin (its feet) minus the ball's position. For melee it's level along the striker's facing:
+    (-1, 0, 0) at pitch 5 and at pitch 30.
+  - **Speed**: knockback × 5 (g_knockback 1000 × 0.005).
+    - pistol 1 -> 5 u/s; chaingun 1 -> 5; machinegun 2 -> 10; shotgun 10 -> 50 per pellet.
+    - plasma, rocket direct, BFG direct, BFG beam (`damage_bfgFreq`) and fists: the default of 20 -> 100.
+  - **Knockback time**: 50 ms throughout.
+  - This confirms the mount's default `knockback` of 20 against the game.
+- **Mount:**
+  - Projectile direct hits (bullets, pellets, plasma, rocket, BFG ball) now call `Knockback` along the sweep's direction
+    (`Doom3Projectile.Explode`).
+  - BFG beam ticks and the beams' explosion damage use feet minus ball (`Doom3Projectile.Bfg.DamageTarget`).
+  - Melee goes through a host RPC (`Doom3Weapon.MeleeKnockback`), because a client's melee hit reaches the host as a
+    Sandbox hit claim, and a claim carries no knockback. Its direction is the striker's level facing.
+  - Sandbox doesn't push players for bullet damage (`Player.OnDamage` pushes only explosions that have an origin), so
+    nothing is doubled.
+- Inferred: melee along the facing rather than from striker to target. Both gave the same direction in that run.
+- **BFG radius damage: not measured against the game.** On the test map the BFG ball never goes off. It flew all 20 s
+  of the run (1200 `mp_projectiles` records, state `launched`), and single player's floor shot gave no explosion either.
+  When the ball hits a player directly, the game doesn't give that player splash (the direct target is left out).
+  Measuring it needs a real map (see Tool notes).
+
+- **Measured in the mount** (packaged build, host + client, a client 300 in front of the host shooting it, `r2\hkb.cs`;
+  the host's velocity jump per hit, less one frame of gravity):
+  - pistol 5, a shotgun pellet ~50 (49.6), plasma 99.7, rocket direct 100, client's fists 100 along (-1, 0, 0) at
+    pitch 30.
+  - Two defects found while measuring, both fixed:
+    - Sandbox's bullet impulse moved the struck player's body: +4 for the rocket (push 1000), +19 for the fists (push 2000).
+    - RadiusDamage's physics push reached the directly hit player's body, because splash leaves that player out of the
+      damage: +51 for the rocket.
+    - The game gives a player its knockback alone (dhewm3: the rocket's direct hit gave exactly 100 with push 1000). The
+      mount now passes no force for a struck player, and the splash push skips players' bodies.
+
+#### X13: grenade held until it goes off, and BFG overcharge (dhewm3 weapon capture, test map, `r2\d3gren`, `r2\d3bfgo`)
+- **Game:**
+  - Grenade (`damage_grenadeSplash_inhand`): body 570 at scale 0.2, head 532 at 0.1877. The player dies (health -999).
+  - Overcharge (`damage_bfg_overcharge`): body 237 at 0.5, head 231 at 0.4884.
+- **The cause** (gamex86 idPlayer damage points, 0x10074B80..0x10074CB6): damage = def `damage` (default 20) × location
+  scale × skill scale (single player only, not at skill 1) × damageScale. When the attacker is the player itself, that's
+  then × `selfDamageScale`: "1" in single player, "0.5" in multiplayer when the def hasn't got it. The in-hand grenade
+  has 20. The mount ignored `selfDamageScale`, so a grenade held too long did 30 + 28 and didn't kill.
+- **Fixed** (`DamageDescription.SelfDamageScale`, applied to a player's own splash damage, body and head).
+  - The mount now gives grenade 600 + 565 (the player dies) and overcharge 250 + 240.
+  - The game's results are ~5% lower than the formula throughout: 570/600, 237/250, and the round-1 rocket 26 against
+    28.3. The cause wasn't found in the function's code, so it's left alone and noted.
+
+#### X14: damage amounts of a client's shots on another player
+- **Mount** (host's health per hit, `r2\hdmg.cs`): pistol 14, shotgun 2 pellets 28, machinegun 9, plasma 16, chaingun 20,
+  rocket direct 170. These are the single-player defs.
+- **dhewm3 MP** (`r2\d3dmg`): pistol 15, pellet 15, machinegun 12. These are mp.def's `_mp` overrides (plasma 30 too).
+  The records name the parent def.
+- So this follows U7's choice; no change. U7's row now lists these numbers and the MP `selfDamageScale` default.
+
+#### X15: first grenade given to a client lost
+- Not reproduced: given 10 grenades, one thrown, 9 left on client and host, weapon kept.
+- What I did reproduce: starting a second weapon trace on the client removed the grenade. The trace's Prepare removes
+  every Doom 3 weapon. That is likely what the earlier report saw (inferred).
+
+#### X6 on a client
+- Client, packaged: the soul cube was asked for 0.7 s after its missile appeared. The request was refused (`SoulCubeOut`
+  true on the client, the pistol stayed in Idle), and it was allowed after the cube came back.
+
+#### Skipped or moved
+- X36 (eye 64 vs ~68) and the gravity/friction differences -> LATER, Phase 6 (player movement).
+- Not reached this round: X16, X18, X26-X30, X38, and all the visual items (X7, X9-X12, X17, X19-X25, X31-X35, X37,
+  X39-X42, X44).
+
+#### Regression
+- Mars City 1 and flatgrass, four weapons, two poses (`shots\r2_*` vs `shots\before_*`): mean difference 0.02-2.29 of
+  255, in the same range as round 1. The largest (flatgrass plasma b) looked at side by side: the same apart from idle
+  drift.
+- PDA: 29 scroll cases identical.
+- `dotnet build`: 0 errors.
+
+#### X5: `global_flashlight_intensity` for a late joiner
+- The host now sends every shared global sent so far to each client the first time that client is active
+  (`Connection.IsActive`, `Doom3ScriptSystem.SendSharedGlobals`). Before this, a client got only changes made after it
+  joined.
+- Checked: host on Mars City 1 set the global to 0.3, a client joined afterwards and holds 0.3 (`r2\x5set.cs`,
+  `r2\x5get.cs`).
+
+#### Tool notes
+- doom3-mp-run test map: the BFG ball doesn't detonate on its floor (it flew 20 s); use a real map for BFG splash.
+- doom3-mp-run: the server records `knockback`/`damage` for its own player with `record damage`. A melee at pitch 30
+  facing a target 40 away doesn't separate "facing" from "striker to target" (same direction).
+- Start-OnDesktop with `pwsh -File ... *> log` in `-Arguments`: pwsh exits at once and nothing runs. Leave the
+  redirect out.
+
+#### Housekeeping incident
+- The `sboxbuild.exe` started at 17:15 (not mine) left sbox-public's `game\bin\win64\engine2.dll` (17:16) out of step
+  with the managed `Sandbox.Engine.dll` (14:22). `SboxBuild build-mount` then failed: "interop hash mismatch", and
+  ProjectBuild crashed. It had already deleted the output folder, so the Steam `mounts\IdTech4` folder was empty.
+- Restored at 17:32 with Steam's own `bin\managed\ProjectBuild.exe` (the same project and output; exit 0). BuildMount's
+  remaining steps were then done by hand: the project's compiled `Assets\shaders\idtech4\*.shader_c` (17:13, newer than
+  the .shader sources) were copied in, and the empty `Mounts\{doom3,d3xp}\thumbs` folders made. No
+  `ThirdPartyNotices.txt` exists in the project.
+- sbox-public's engine build was left as it is (mismatched). Rebuilding it isn't my call.
+- Every later package this round was made the same way (`p2close\pkg.sh`), each after checking that no sbox process ran.
+  The package in the Steam folder has all of round 2.
+
 ### Phase 2 close-out, round 1 (2026-12-13; committed)
 
 Reviewed by the main session: built (0 errors, 0 warnings), read the knockback/head-splash diff in `Doom3Projectile.cs`, checked no sbox/dhewm3 process of the agent's is left (an `sboxbuild build --skip-native --skip-managed` started 17:15 isn't the agent's and was left alone); the rest is the agent's. The full inventory (45 FIX, 22 USER, 15 LATER, 23 DROP) is in `IdTech4/Docs/phase2-closeout-inventory.md`. Noted on review: the self-knockback's upward speed is ~72 u/s vs the game's 119 (horizontal matches). The agent's notes:
