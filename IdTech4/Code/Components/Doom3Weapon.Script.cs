@@ -47,7 +47,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	internal (bool Attack, bool Reload)? DebugInput { get; set; }
 
 	/// <summary>For tests (see <see cref="Doom3WeaponTrace.Describe"/>): what its script is doing and its ammo, on this machine.</summary>
-	internal string DebugState => $"{Definition} active={IsActive} script={(script?.IsLinked == true ? $"{script.State}/{script.Status}" : "none")} clip={Clip1} reserve={Ammo1} pending={switchPending} light={flashlightIntensity}";
+	internal string DebugState => $"{Definition} active={IsActive} script={(script?.IsLinked == true ? $"{script.State}/{script.Status}" : "none")} clip={Clip1} reserve={Ammo1Pool} pending={switchPending} light={flashlightIntensity}";
 
 	[ConCmd( "doom3_weapon_trace", Help = "Play a doom3-weapon-capture trace file on the local player's Doom 3 weapons and write timeline.jsonl, both in the data folder: doom3_weapon_trace <trace file> <output folder>" )]
 	static void StartTraceCommand( string traceFile, string outputFolder ) => Doom3WeaponTrace.Start( traceFile, outputFolder );
@@ -84,6 +84,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	protected override void OnEquipped()
 	{
 		playing = null;
+		ownerDiedRun = false;
 		switchedFrames = -1;
 		switchPending = false;
 		switchTarget = null;
@@ -115,13 +116,15 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		if ( !UsesPrimaryClip || PrimaryAmmoType is null )
 			return;
 		int clip = Math.Max( AmmoInClip, 0 );
-		int fill = Math.Min( ClipMaxSize, clip + Ammo1 );
+		int fill = Math.Min( ClipMaxSize, clip + Ammo1Pool );
 		if ( fill > clip )
 			SetAmmo( AmmoCount, fill );
 	}
 
 	protected override void OnHolstered()
 	{
+		// A death force-holsters it: the script's OwnerDied before anything else (Doom3Weapon.Death.cs).
+		CheckOwnerDied();
 		// Sounds first: its destroy may start one (the chainsaw's putaway).
 		StopAllSounds();
 		ClosePda();
@@ -130,16 +133,19 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		grabberState = -1;
 		StopScript();
 		ReleaseHold();
+		ReleaseWorldAnim();
 		flashlightOn = false;
 		base.OnHolstered();
 	}
 
 	protected override void OnDisabled()
 	{
+		CheckOwnerDied();
 		StopAllSounds();
 		ClosePda();
 		StopScript();
 		ReleaseHold();
+		ReleaseWorldAnim();
 		// Casings still to come are dropped: OnUpdate stops while it's put away, and they'd come out when it's taken out again
 		brassPending = 0;
 		if ( flashlight.IsValid() ) flashlight.Enabled = false;
@@ -168,6 +174,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// </summary>
 	protected override void OnDestroy()
 	{
+		CheckOwnerDied();
 		StopPowerupSounds();
 		ClosePda();
 		UnwatchSwitches();
@@ -227,12 +234,15 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			script.Tick( timeMs, input with { WantsSwitch = false }, true );
 			SendSpawns( timeMs );
 			UpdateNozzle( timeMs );
+			EndWorldSpinFrame( timeMs );
 			return;
 		}
 		UpdateGrabber( timeMs, attack, reload );
 		bool holstered = script.Tick( timeMs, input );
 		SendSpawns( timeMs );
 		UpdateNozzle( timeMs );
+		EndWorldSpinFrame( timeMs );
+		RememberBarrel();
 		if ( holstered )
 			CompleteSwitch( switchTarget );
 	}
@@ -460,8 +470,13 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	void IWeaponWorld.SetJointAngles( bool worldModel, string joint, Vector3 angles )
 	{
 		// Turned in its own space (JOINTMOD_LOCAL): the roll (ang_z) about its forward axis, as the chaingun's barrels. The
-		// model held in third person isn't turned.
-		if ( worldModel || string.IsNullOrEmpty( joint ) || !ViewModel.IsValid() || ViewModel.GetComponent<Doom3WeaponView>() is not { } view )
+		// model held in third person is turned by its own (the chaingun's toob by ang_y), for every machine.
+		if ( worldModel )
+		{
+			SetWorldJointAngle( joint, angles );
+			return;
+		}
+		if ( string.IsNullOrEmpty( joint ) || !ViewModel.IsValid() || ViewModel.GetComponent<Doom3WeaponView>() is not { } view )
 			return;
 		if ( angles.z != 0 || angles.x == 0 && angles.y == 0 )
 			view.Spin = (joint, Vector3.Forward, angles.z);

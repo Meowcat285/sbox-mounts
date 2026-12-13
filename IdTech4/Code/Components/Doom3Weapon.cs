@@ -107,7 +107,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// What's carried of its ammo type in the game's terms, where what's in the clip counts as carried: here what's carried
 	/// is apart from the clip, so the two are added up.
 	/// </summary>
-	int AmmoCount => !UsesAmmo ? 0 : (UsesPrimaryClip ? Math.Max( ClipSeen, 0 ) : 0) + Math.Min( Ammo1, int.MaxValue / 2 );
+	int AmmoCount => !UsesAmmo ? 0 : (UsesPrimaryClip ? Math.Max( ClipSeen, 0 ) : 0) + Math.Min( Ammo1Pool, int.MaxValue / 2 );
 
 	/// <summary>
 	/// The game's ammoClip: what's in the clip, 0 for a weapon with ammo but no clip, -1 for one with neither (the dhewm3
@@ -146,7 +146,23 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// </summary>
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseInventoryComponent, Dictionary<BaseAmmoResource, (int Value, RealTimeSince Since)>> ownerReserve = new();
 
+	/// <summary>
+	/// The reserve as others see it (<see cref="BaseCombatWeapon.Ammo1"/>, which Sandbox's HUD and pickup notices show): the
+	/// pool, but for Resurrection of Evil's artifact its uses, charge / 1000 and at most 3, as the game's HUD shows them
+	/// (d3xp UpdateHudAmmo 0x1007cd60; it has no clip, so the HUD's clip is off, the game's "--"). The scripts and every spend
+	/// read the pool in points (<see cref="Reserve"/>).
+	/// </summary>
 	protected override int GetReserveAmmo( BaseAmmoResource ammoType )
+	{
+		int pool = Reserve( ammoType );
+		return IsArtifact && ammoType is not null && ammoType == PrimaryAmmoType ? Math.Clamp( pool / 1000, 0, 3 ) : pool;
+	}
+
+	/// <summary>What's carried of the weapon's own ammo, in the game's points: what the scripts read and spend.</summary>
+	int Ammo1Pool => Reserve( PrimaryAmmoType );
+
+	/// <summary>The pool of an ammo type as this machine sees it: the host's, or the owner's own spends until the host agrees.</summary>
+	int Reserve( BaseAmmoResource ammoType )
 	{
 		int host = base.GetReserveAmmo( ammoType );
 		if ( Networking.IsHost || ammoType is null || Inventory is not { } inventory || !ownerReserve.TryGetValue( inventory, out var seen )
@@ -164,7 +180,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( Networking.IsHost || ammoType is null || Inventory is not { } inventory )
 			return base.TakeReserveAmmo( ammoType, amount );
-		int before = GetReserveAmmo( ammoType );
+		int before = Reserve( ammoType );
 		int taken = Math.Min( before, amount );
 		if ( taken <= 0 )
 			return 0;
@@ -193,15 +209,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			return;
 		if ( !UsesPrimaryClip )
 		{
-			if ( count < Ammo1 )
-				TakeReserveAmmo( PrimaryAmmoType, Ammo1 - count );
+			if ( count < Ammo1Pool )
+				TakeReserveAmmo( PrimaryAmmoType, Ammo1Pool - count );
 			return;
 		}
 		int oldClip = Math.Max( ClipSeen, 0 );
 		int reserve = count - clip;
-		if ( reserve < Ammo1 )
+		if ( reserve < Ammo1Pool )
 		{
-			int moved = TakeReserveAmmo( PrimaryAmmoType, Ammo1 - reserve );
+			int moved = TakeReserveAmmo( PrimaryAmmoType, Ammo1Pool - reserve );
 			if ( clip > oldClip )
 				clip = oldClip + Math.Min( clip - oldClip, moved );
 		}
@@ -265,7 +281,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( given > 0 && PrimaryAmmoType is not null )
 			inventory.GiveAmmo( PrimaryAmmoType, given );
 		if ( isNew )
-			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1 ) );
+			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1Pool ) );
 		GivePersonalPda();
 	}
 
@@ -375,7 +391,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// gun was in the scene it was cut from (worldpistol's body joint 50 units above and 17 to the side of its origin,
 		// turned a quarter); the animation's base frame has it at the origin, which is the hand's attach joint (its
 		// ATTACHER joint renamed origin, -clearorigin).
-		if ( IdleSequence( weapon, model ) is { } idle )
+		var idle = IdleSequence( weapon, model );
+		if ( idle is not null )
 		{
 			renderer.Sequence.Name = idle;
 			renderer.Sequence.Looping = true;
@@ -383,6 +400,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			if ( renderer.SceneModel.IsValid() )
 				renderer.SceneModel.Update( 0 );
 		}
+		// From then on it plays what the script plays (Doom3Weapon.WorldAnim.cs); a player's in the marine's holds starts in
+		// its bind pose, as the game's does.
+		SetUpWorldPose( renderer, idle, held && Holder is PlayerController );
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
 			UseGroup( renderer, MeshBuilder.GroupWithoutLast( null ) );
 		worldParms.Reset();
@@ -555,6 +575,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			BlendTime = Math.Max( blendMs, 0 ) / 1000f,
 			Serial = ++playSerial,
 		};
+		// The world model plays the same name, with the same blend (playAnim/playCycle, 0x100a2d65..0x100a2dcd).
+		WorldAnimStarted( anim.Name, blendMs, cycle );
 	}
 
 	#endregion
@@ -595,11 +617,19 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( string.IsNullOrWhiteSpace( shader ) )
 			return;
 		TraceSoundStart( shader, channel );
-		BroadcastSound( shader, channel );
+		// One the others' copies of the world model play from its own animation (the plasma gun's fire, reload and dry fire,
+		// which the game starts on both models, `2d4\d3\plasma_snd`) is kept here, so nobody hears it twice.
+		if ( WorldModelPlays( shader ) )
+			StartSoundHere( shader, channel );
+		else
+			BroadcastSound( shader, channel );
 	}
 
 	[Rpc.Broadcast]
-	void BroadcastSound( string shader, int channel )
+	void BroadcastSound( string shader, int channel ) => StartSoundHere( shader, channel );
+
+	/// <summary>Start a weapon sound on this machine: a sound on a channel stops what was playing on it.</summary>
+	void StartSoundHere( string shader, int channel )
 	{
 		using var _ = ScopeSound.Start();
 		if ( Application.IsDedicatedServer || FindSound( shader ) is not { } sound )
@@ -671,11 +701,34 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		get
 		{
 			var eye = EyeTransform;
-			if ( ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } renderer } view
-				&& (renderer.TryGetBoneTransform( "barrel", out var barrel ) || renderer.TryGetBoneTransform( "flash", out barrel )) )
-				return eye.Position + eye.Rotation * (view.Offset + renderer.WorldTransform.PointToLocal( barrel.Position ));
-			return eye.Position;
+			if ( BarrelFromEye() is { } offset )
+				return eye.Position + eye.Rotation * offset;
+			// Its view model gone (a death: Sandbox destroys the player, view model and all, before the weapon is disabled),
+			// where it was last weapon frame (RememberBarrel).
+			return barrelSeen is { } seen ? eye.Position + eye.Rotation * seen : eye.Position;
 		}
+	}
+
+	/// <summary>The game's barrel joint from the eye, in the eye's space; null without a view model with one.</summary>
+	Vector3? BarrelFromEye()
+	{
+		if ( ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } renderer } view
+			&& (renderer.TryGetBoneTransform( "barrel", out var barrel ) || renderer.TryGetBoneTransform( "flash", out barrel )) )
+			return view.Offset + renderer.WorldTransform.PointToLocal( barrel.Position );
+		return null;
+	}
+
+	/// <summary>
+	/// The barrel as of the last weapon frame, for a launch from <c>OwnerDied</c> (the cooked grenade let go where the hand
+	/// is: dhewm3 launched it from the view weapon's barrel joint, 20 units to the side of the eye, `2d4\d3\grenade_die`).
+	/// Kept only for weapons whose projectile starts at the barrel.
+	/// </summary>
+	Vector3? barrelSeen;
+
+	void RememberBarrel()
+	{
+		if ( Weapon?.Projectile is { LaunchFromBarrel: true } )
+			barrelSeen = BarrelFromEye() ?? barrelSeen;
 	}
 
 	/// <summary>The eye of whoever holds it, turned as it looks (the aim ray's, for a holder that isn't a player).</summary>
@@ -779,20 +832,28 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// The soul cube's own launch moves it on (Doom3Projectile.SoulCubeStart), before dhewm3's record of it
 		var traced = Doom3Projectile.IsSoulCube( projectile ) ? Doom3Projectile.SoulCubeStart( projectile, origin, eye.Rotation.Forward ) : origin;
 		TraceProjectiles( projectile, count, traced - eye.Position, eye.Rotation, launchPower );
-		HostLaunch( projectile.Name, origin, eye.Rotation, count, spread, spreadB, fuseOffset, launchPower, damagePower, velocity );
+		// A client's weapon whose holder is dying (OwnerDied, Doom3Weapon.Death.cs) is gone on the host before this arrives.
+		if ( dying && !Networking.IsHost )
+			HostLaunchDetached( Mount, projectile.Name, origin, eye.Rotation, count, spread, spreadB, fuseOffset, launchPower, damagePower, velocity, Holder?.GameObject );
+		else
+			HostLaunch( projectile.Name, origin, eye.Rotation, count, spread, spreadB, fuseOffset, launchPower, damagePower, velocity );
 		ShootEffects();
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostLaunch( string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity )
+	void HostLaunch( string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity ) =>
+		LaunchOnHost( Scene, Game, projectile, origin, aim, count, spread, spreadB, fuseOffset, launchPower, damagePower, velocity, Holder?.GameObject ?? GameObject, GameObject );
+
+	static void LaunchOnHost( Scene scene, IdTech4Mount game, string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity, GameObject attacker, GameObject weapon )
 	{
-		var attacker = Holder?.GameObject ?? GameObject;
+		if ( scene is null || game is null )
+			return;
 		for ( int i = 0; i < Math.Min( count, 64 ); i++ )
 		{
 			if ( Doom3WeaponTrace.Counting is { } counts )
 				counts.HostProjectiles++;
 			var direction = spreadB < 0 ? Spread( aim, spread ) : EllipseSpread( aim, spread, spreadB );
-			Doom3Projectile.Launch( Scene, Game, projectile, origin, Rotation.LookAt( direction, aim.Up ), fuseOffset, launchPower, damagePower, attacker, GameObject, velocity );
+			Doom3Projectile.Launch( scene, game, projectile, origin, Rotation.LookAt( direction, aim.Up ), fuseOffset, launchPower, damagePower, attacker, weapon, velocity );
 		}
 	}
 
@@ -1099,6 +1160,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( IsHeld && UsesAmmo && !TakePrimaryAmmo( Math.Max( weapon.AmmoRequired, 1 ) ) )
 			return;
 		LaunchProjectiles( (int)Define( "NUMPROJECTILES", 1 ), weapon.Spread, 0, 1, 1 );
+		// No script to play it: the world model's fire, then back to idle (the mount's choice; the game's monsters don't hold
+		// idWeapons). The barrels don't spin.
+		if ( !RunsScript )
+			WorldAnimStarted( "fire", 0, false, true );
 	}
 
 	protected override void OnUpdate()
@@ -1107,6 +1172,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( GetComponent<ModelRenderer>( true ) is { } loose )
 			loose.Enabled = !IsHeld;
 		UpdateLights();
+		UpdateWorldAnim();
 		UpdateModelParms();
 		UpdateSmoke();
 		UpdateStrike();
