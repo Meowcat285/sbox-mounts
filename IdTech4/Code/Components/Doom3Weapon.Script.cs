@@ -55,6 +55,11 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	[ConCmd( "doom3_weapon_trace_stop", Help = "Stop the running Doom 3 weapon trace" )]
 	static void StopTraceCommand() => Doom3WeaponTrace.Stop();
 
+	/// <summary>A client's weapon trace: its start and gives, done by the host on that client's inventory.</summary>
+	[Rpc.Host]
+	internal static void HostTraceAction( string mountIdent, string action, string argument ) =>
+		Doom3WeaponTrace.DoClientAction( Rpc.Caller, mountIdent, action, argument );
+
 	/// <summary>
 	/// From the host: a global that map scripts write and weapon scripts read (<c>global_flashlight_intensity</c>), for the
 	/// weapon runtimes on every machine (see <c>Doom3ScriptSystem.SendSharedGlobals</c>).
@@ -84,6 +89,11 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		switchTarget = null;
 		base.OnEquipped();
 		WatchSwitches();
+		if ( RunsScript && !raisedBefore )
+		{
+			raisedBefore = true;
+			TopUpNewClip();
+		}
 		if ( RunsScript && Doom3ScriptSystem.Get( Scene ) is { } system )
 		{
 			needsConstruct = true;
@@ -92,11 +102,32 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		}
 	}
 
+	/// <summary>Whether it has been taken out on this machine (its owner's) before.</summary>
+	bool raisedBefore;
+
+	/// <summary>
+	/// A weapon taken out for the first time has its clip filled from what's carried: dhewm3 (base and -game d3xp) raises
+	/// a shotgun given with 4 + 4 shells with 8 in the clip, and the double-barrel given and then ammo with 2. The mount
+	/// fills the clip when the weapon is added, from what came with it only, so the rest goes in here.
+	/// </summary>
+	void TopUpNewClip()
+	{
+		if ( !UsesPrimaryClip || PrimaryAmmoType is null )
+			return;
+		int clip = Math.Max( AmmoInClip, 0 );
+		int fill = Math.Min( ClipMaxSize, clip + Ammo1 );
+		if ( fill > clip )
+			SetAmmo( AmmoCount, fill );
+	}
+
 	protected override void OnHolstered()
 	{
 		// Sounds first: its destroy may start one (the chainsaw's putaway).
 		StopAllSounds();
 		ClosePda();
+		if ( grabbing )
+			EndGrab( false );
+		grabberState = -1;
 		StopScript();
 		ReleaseHold();
 		flashlightOn = false;
@@ -198,6 +229,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			UpdateNozzle( timeMs );
 			return;
 		}
+		UpdateGrabber( timeMs, attack, reload );
 		bool holstered = script.Tick( timeMs, input );
 		SendSpawns( timeMs );
 		UpdateNozzle( timeMs );

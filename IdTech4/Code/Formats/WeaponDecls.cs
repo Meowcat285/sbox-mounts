@@ -323,9 +323,10 @@ public static class WeaponDecls
 		"weapon_fists", "weapon_flashlight", "weapon_chainsaw", "weapon_pistol", "weapon_shotgun", "weapon_machinegun",
 		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg", "item_pda",
 		"weapon_soulcube",
-		// Resurrection of Evil's (d3xp's weapon_scriptobjects): the double-barrel and the artifact with its three powers.
+		// Resurrection of Evil's (d3xp's weapon_scriptobjects): the double-barrel, the artifact with its three powers, and the
+		// grabber (props and movables; monsters and projectiles wait for Phase 5).
 		"weapon_shotgun_double", "weapon_bloodstone_passive", "weapon_bloodstone_active1", "weapon_bloodstone_active2",
-		"weapon_bloodstone_active3",
+		"weapon_bloodstone_active3", "weapon_grabber",
 	};
 
 	/// <summary>The PDA's entityDef (<c>def_weapon12</c> of the player).</summary>

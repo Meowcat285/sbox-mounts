@@ -51,7 +51,7 @@ public sealed class Doom3WeaponTrace
 	int tic = -2;
 	Action finished;
 
-	/// <summary>Played on a client: nothing is given, the carried weapons are used.</summary>
+	/// <summary>Played on a client: the host starts its inventory and does its gives (<see cref="HostClientAction"/>).</summary>
 	bool onClient;
 
 	Doom3WeaponTrace( WeaponTrace trace, TextWriter writer, BaseInventoryComponent inventory, IdTech4Mount mount, string path )
@@ -97,31 +97,63 @@ public sealed class Doom3WeaponTrace
 		var run = new Doom3WeaponTrace( trace, output, inventory, mount, label ) { finished = finished, onClient = !Networking.IsHost };
 		if ( run.onClient )
 		{
-			// A client plays the input on what it carries (the host gives): switches go through the host as usual. Its weapon
-			// clock goes on as it was: a carried weapon's script may be waiting on it (the shotgun's next_attack).
+			// A client asks the host to start its inventory as a host trace starts its own, and to do its gives at their tic,
+			// so a client's timeline lines up with a host's on the same trace. Switches go through the host as usual. Its
+			// weapon clock goes on as it was (the weapons are new, so no script waits on it).
+			HostClientAction( mountIdent, "start", "" );
 			Active = run;
 			Log.Info( $"doom3_weapon_trace (client): {trace.DurationTics} tics, writing {label}" );
 			return;
 		}
 
-		// dhewm3's player_doommarine: the fists, the pistol and the flashlight, 48 bullets; the fists taken out. Doom 3 weapons
-		// carried from before (an earlier trace) go first.
+		run.Prepare();
+		// Every Doom 3 weapon is new by now, so no script waits on the clock.
+		Doom3ScriptSystem.Get( inventory.Scene )?.ResetWeaponClock();
+		Active = run;
+		Log.Info( $"doom3_weapon_trace: {trace.DurationTics} tics, writing {label}" );
+	}
+
+	/// <summary>
+	/// dhewm3's player_doommarine: the fists, the pistol and the flashlight, 48 bullets; the fists taken out. Doom 3 weapons
+	/// carried from before (an earlier trace) go first. Host only.
+	/// </summary>
+	void Prepare()
+	{
 		inventory.ForceHolster();
 		foreach ( var old in inventory.Items.OfType<Doom3Weapon>().ToArray() )
 			inventory.Remove( old );
 		foreach ( var type in mount.AmmoTypes() )
 			inventory.SetAmmo( type, 0 );
 		foreach ( var weapon in new[] { "weapon_fists", "weapon_pistol", "weapon_flashlight" } )
-			run.Give( weapon, false );
+			Give( weapon, false );
 		if ( mount.FindAmmo( "ammo_bullets" ) is { } bullets )
-			run.SetCount( bullets, 48 );
+			SetCount( bullets, 48 );
 		inventory.ForceHolster();
-		// Every Doom 3 weapon is new by now, so no script waits on the clock.
-		Doom3ScriptSystem.Get( inventory.Scene )?.ResetWeaponClock();
-		if ( run.Find( "weapon_fists" ) is { } fists )
+		if ( Find( "weapon_fists" ) is { } fists )
 			inventory.Switch( fists );
-		Active = run;
-		Log.Info( $"doom3_weapon_trace: {trace.DurationTics} tics, writing {label}" );
+	}
+
+	/// <summary>A client's trace start and gives, sent to the host (through <see cref="Doom3Weapon.HostTraceAction"/>).</summary>
+	static void HostClientAction( string mountIdent, string action, string argument ) => Doom3Weapon.HostTraceAction( mountIdent, action, argument );
+
+	/// <summary>
+	/// On the host: a client's trace start and gives, done on that client's inventory. The RPC is on <see cref="Doom3Weapon"/>:
+	/// static RPCs are found only on the types a mount's assembly lists (components), not on this class.
+	/// </summary>
+	internal static void DoClientAction( Connection caller, string mountIdent, string action, string argument )
+	{
+		var player = Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( x => x.Network.Owner is { } owner && owner.Id == caller?.Id );
+		var inventory = player?.GetComponentInChildren<BaseInventoryComponent>( true ) ?? player?.GetComponentInParent<BaseInventoryComponent>( true );
+		if ( inventory is null || Sandbox.Mounting.Directory.Get( mountIdent ) is not IdTech4Mount mount )
+		{
+			Log.Warning( $"doom3_weapon_trace: no player with an inventory for {caller?.DisplayName}, or no {mountIdent} mount" );
+			return;
+		}
+		var helper = new Doom3WeaponTrace( WeaponTrace.Parse( "" ), TextWriter.Null, inventory, mount, "client" );
+		if ( action == "start" )
+			helper.Prepare();
+		else if ( action == "give" )
+			helper.Give( argument, !argument.StartsWith( "weapon_bloodstone_active", StringComparison.OrdinalIgnoreCase ) );
 	}
 
 	/// <summary>The <c>doom3_weapon_trace_stop</c> command (declared on <see cref="Doom3Weapon"/>).</summary>
@@ -208,7 +240,7 @@ public sealed class Doom3WeaponTrace
 			switch ( action.Name )
 			{
 				case "give" when onClient:
-					(ok, error) = (false, "the host gives");
+					HostClientAction( mount.Ident, "give", argument );
 					break;
 				case "give":
 					// Resurrection of Evil's artifact powers aren't switched to (dhewm3 -game d3xp: given, the artifact stays out).

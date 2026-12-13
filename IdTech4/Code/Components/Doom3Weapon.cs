@@ -44,6 +44,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		Definition = weapon.Name;
 		DisplayName = weapon.Title;
 		PreferredSlot = weapon.Slot;
+		// Sandbox's inventory has 6 slots by default and puts every slot past the last in it (the double-barrel's 5 and the
+		// artifact's 12-15 share it); with equal SlotOrder, ties fall to hierarchy order, which a late joiner gets in network
+		// order. The game's slot as the order keeps the list and number-key choice the same on every machine.
+		SlotOrder = Math.Max( weapon.Slot, 0 );
 		Value = Math.Max( weapon.Slot, 0 );
 		DeployTime = 0;
 
@@ -132,6 +136,42 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			}
 			return ownerClip;
 		}
+	}
+
+	/// <summary>
+	/// The owner's own reserve spends, per inventory and ammo type, until the host's pool says the same (or a second
+	/// passes), as <see cref="ClipSeen"/> does for the clip: the inventory's ammo is synced from the host, so a client's
+	/// script saw its reload take from what's carried a tic or two after the clip filled. Shared by every Doom 3 weapon of
+	/// the inventory, as the pool is.
+	/// </summary>
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseInventoryComponent, Dictionary<BaseAmmoResource, (int Value, RealTimeSince Since)>> ownerReserve = new();
+
+	protected override int GetReserveAmmo( BaseAmmoResource ammoType )
+	{
+		int host = base.GetReserveAmmo( ammoType );
+		if ( Networking.IsHost || ammoType is null || Inventory is not { } inventory || !ownerReserve.TryGetValue( inventory, out var seen )
+			|| !seen.TryGetValue( ammoType, out var mine ) )
+			return host;
+		if ( host == mine.Value || mine.Since > 1f )
+		{
+			seen.Remove( ammoType );
+			return host;
+		}
+		return mine.Value;
+	}
+
+	protected override int TakeReserveAmmo( BaseAmmoResource ammoType, int amount )
+	{
+		if ( Networking.IsHost || ammoType is null || Inventory is not { } inventory )
+			return base.TakeReserveAmmo( ammoType, amount );
+		int before = GetReserveAmmo( ammoType );
+		int taken = Math.Min( before, amount );
+		if ( taken <= 0 )
+			return 0;
+		// The inventory spends from what it has seen and tells the host; what's seen here goes down by what was asked.
+		base.TakeReserveAmmo( ammoType, taken );
+		ownerReserve.GetOrCreateValue( inventory )[ammoType] = (before - taken, 0);
+		return taken;
 	}
 
 	void SetOwnerClip( int clip )
