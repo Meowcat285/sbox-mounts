@@ -12,10 +12,10 @@ namespace IdTech4;
 /// </para>
 /// <para>
 /// Numbers as d3xp_main.script defines them: berserk 0, invisibility 1, megahealth 2, adrenaline 3, invulnerability 4,
-/// helltime 5, envirosuit 6, envirotime 7. Only their timing and helltime's sounds are done (dhewm3: the player's
-/// <c>snd_helltime_start</c> and <c>snd_helltime_loop</c> at the launch; <c>snd_helltime_stop</c> taken to be its end). What they do
-/// isn't: helltime's slowed world (the game slows all but the player; s&amp;box's scene time scale would slow the player too,
-/// a decision for the user), berserk's fists and invulnerability.
+/// helltime 5, envirosuit 6, envirotime 7. Here: their timing and helltime's sounds (dhewm3: the player's
+/// <c>snd_helltime_start</c> and <c>snd_helltime_loop</c> at the launch; <c>snd_helltime_stop</c> when it ends, from the game's
+/// slow-motion state machine once helltime is off, 0x1003DF6C calling 0x10081CD0). What berserk, invulnerability and helltime do
+/// is <see cref="Doom3Powers"/>; helltime's slowed world isn't done (user, 2026-12-13: no slow-mo).
 /// </para>
 /// </remarks>
 public sealed partial class Doom3Weapon

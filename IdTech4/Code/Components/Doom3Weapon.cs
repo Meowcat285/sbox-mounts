@@ -60,6 +60,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		AutoReload = true;
 		CanCancelReload = false;
 
+		DisplayIcon = HudIcons.GetValueOrDefault( weapon.Name ?? "" ) is { } icon ? mount.FindTexture( ImageProgram.Of( icon ) ) : null;
+
 		HoldType = HoldTypes.GetValueOrDefault( weapon.ScriptObject ?? "", WeaponHolds.Pistol );
 		Handedness = HoldType == WeaponHolds.Pistol ? WeaponHandedness.Right : WeaponHandedness.Both;
 
@@ -81,6 +83,37 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda" or "weapon_soulcube"
 			or "weapon_grabber") && weapon.ScriptObject?.StartsWith( "weapon_bloodstone_", StringComparison.OrdinalIgnoreCase ) != true;
 	}
+
+	/// <summary>
+	/// The game's own HUD icon of each weapon, for Sandbox's weapon list and pickup notice (<see cref="BaseInventoryItem.DisplayIcon"/>).
+	/// The weapon defs' <c>icon</c> (guis/assets/hud/wpn_N) names images neither game has, but for wpn_9 (a small chainsaw
+	/// glyph, the chainsaw's <c>inv_icon</c>). Base's HUDs pick the icon by weapon number: hud.gui's weapon select
+	/// (WeapIcon0..11 backgrounds) and mphud.gui's gui/hud/* materials (patd.mtr), which map these images. Resurrection of
+	/// Evil's hud.mtr has gui/hud/shotgundouble, grabber and bloodstone mapping its three; what uses them wasn't found (no
+	/// .gui or def names them, nor does its gamex86.dll), so those are assumed. The PDA's is the HUD's PDA icon.
+	/// </summary>
+	static readonly Dictionary<string, string> HudIcons = new( StringComparer.OrdinalIgnoreCase )
+	{
+		["weapon_fists"] = "guis/assets/hud/icons/fistw",
+		["weapon_pistol"] = "guis/assets/hud/icons/pistolw",
+		["weapon_shotgun"] = "guis/assets/hud/icons/shotgunw",
+		["weapon_machinegun"] = "guis/assets/hud/icons/machinegunw",
+		["weapon_chaingun"] = "guis/assets/hud/icons/chaingunw",
+		["weapon_handgrenade"] = "guis/assets/hud/icons/grenadew",
+		["weapon_plasmagun"] = "guis/assets/hud/icons/plasmagunw",
+		["weapon_rocketlauncher"] = "guis/assets/hud/icons/rocketlauncherw",
+		["weapon_bfg"] = "guis/assets/hud/icons/bfgw",
+		["weapon_soulcube"] = "guis/assets/hud/icons/scubew",
+		["weapon_chainsaw"] = "guis/assets/hud/icons/chainsaww",
+		["weapon_flashlight"] = "guis/assets/hud/icons/flashlightw",
+		["weapon_pda"] = "guis/assets/hud/icons/pda",
+		["weapon_shotgun_double"] = "guis/assets/hud/icons/doublebarrelw",
+		["weapon_grabber"] = "guis/assets/hud/icons/grabberw",
+		["weapon_bloodstone_passive"] = "guis/assets/hud/icons/bloodorbw",
+		["weapon_bloodstone_active1"] = "guis/assets/hud/icons/bloodorbw",
+		["weapon_bloodstone_active2"] = "guis/assets/hud/icons/bloodorbw",
+		["weapon_bloodstone_active3"] = "guis/assets/hud/icons/bloodorbw",
+	};
 
 	/// <summary>How the engine's bodies hold each of them.</summary>
 	static readonly Dictionary<string, string> HoldTypes = new( StringComparer.OrdinalIgnoreCase )
@@ -883,14 +916,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <c>melee</c>: hit whatever's within <c>melee_distance</c> of the eye, with the damage of <c>def_melee</c>. Its
 	/// sound, from that damage, is chosen as the game does (gamex86.dll): <c>snd_miss</c> if nothing's hit or the
 	/// weapon isn't <c>impact_damage_effect</c>; else <c>snd_hit</c> for what bleeds, which characters are taken to
-	/// do; else <c>snd_&lt;type&gt;</c> for what the surface is made of, then <c>snd_metal</c>. Berserk's
-	/// <c>snd_hit_berserk</c> isn't played, since there's no berserk. Whether something was hit.
+	/// do (<c>snd_hit_berserk</c> instead with berserk on, 0x100B909B); else <c>snd_&lt;type&gt;</c> for what the surface is made
+	/// of, then <c>snd_metal</c>. Berserk (see <see cref="Doom3Powers"/>) makes the distance ×2, the damage ×30 and the push ×1.7.
+	/// Whether something was hit.
 	/// </summary>
 	bool Melee()
 	{
 		if ( Weapon is not { Melee: { } damage } weapon )
 			return false;
-		var tr = BulletTrace( Eye, weapon.MeleeDistance, 0 ).Run();
+		bool berserk = Holder?.GameObject is { } holder && Doom3Powers.Has( holder, Doom3Powers.Berserk );
+		float distance = weapon.MeleeDistance * (berserk ? Doom3Powers.BerserkMeleeDistance : 1);
+		var tr = BulletTrace( Eye, distance, 0 ).Run();
 		PostWeaponEvent( WeaponEvents.Attack );
 		// On the weapon's body2 channel (the dhewm3 traces: the fists' fist_whoosh on player1_weapon, channel body2).
 		var sound = damage.Sounds.GetValueOrDefault( "snd_miss" );
@@ -899,12 +935,16 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			PlaySound( sound, Weapons.SoundChannel.Body2 );
 			return false;
 		}
-		ShootBullet( tr, damage.Damage, damage.Push > 0 ? damage.Push / 10 : BulletForce, ["melee"], false );
+		float push = damage.Push > 0 ? damage.Push / 10 : BulletForce;
+		if ( berserk )
+			ShootBullet( tr, damage.Damage * Doom3Powers.BerserkMeleeDamage, push * Doom3Powers.BerserkSpeed, ["melee"], false );
+		else
+			ShootBullet( tr, damage.Damage, push, ["melee"], false );
 		if ( weapon.ImpactDamageEffect )
 		{
 			var type = Doom3Surfaces.TypeOf( tr );
 			bool bleeds = Doom3Surfaces.Bleeds( tr.GameObject );
-			sound = bleeds ? damage.Sounds.GetValueOrDefault( "snd_hit" )
+			sound = bleeds ? damage.Sounds.GetValueOrDefault( berserk ? "snd_hit_berserk" : "snd_hit" )
 				: (type is null ? null : damage.Sounds.GetValueOrDefault( $"snd_{type}" )) ?? damage.Sounds.GetValueOrDefault( "snd_metal" );
 			// What doesn't bleed smokes where it was struck (see BroadcastStrike), 0.25 back along the trace as dhewm3 has it
 			if ( !bleeds && weapon.SmokeStrike is not null )

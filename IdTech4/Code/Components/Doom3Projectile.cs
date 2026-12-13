@@ -692,6 +692,18 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		?? projectile.Sounds.GetValueOrDefault( "snd_metal" )
 		?? projectile.Sounds.GetValueOrDefault( "snd_impact" );
 
+	/// <summary>
+	/// Berserk's ×2 on a direct hit (idProjectile 0x100A01F8) and on the BFG's beam damage (0x100A474D): when a player fired it
+	/// and what it hits is an actor (idActor there; here anything that takes damage, as <c>isActor</c> is elsewhere). Not on splash.
+	/// </summary>
+	float BerserkScale( GameObject target )
+	{
+		if ( Attacker is not { } attacker || attacker.Components.Get<PlayerController>() is null
+			|| target?.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndAncestors ) is null )
+			return 1;
+		return Doom3Powers.Has( attacker, Doom3Powers.Berserk ) ? Doom3Powers.BerserkProjectileDamage : 1;
+	}
+
 	/// <summary>Detonate, on the host: direct damage to what it hit, splash damage around it, and its sound and light for everyone.</summary>
 	void Explode( Vector3 position, Vector3 normal, SceneTraceResult? hit, GameObject direct )
 	{
@@ -708,7 +720,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( hit is { } tr && description.Damage is { } damage )
 		{
 			var push = (description.Push > 0 ? description.Push : damage.Push) * DirectPushScale;
-			BaseCombatWeapon.ShootBullet( tr, damage.Damage * DamagePower, push, Attacker, Weapon, ["projectile"] );
+			BaseCombatWeapon.ShootBullet( tr, damage.Damage * DamagePower * BerserkScale( tr.GameObject ), push, Attacker, Weapon, ["projectile"] );
 		}
 		if ( description.Splash is { } splash )
 			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct );

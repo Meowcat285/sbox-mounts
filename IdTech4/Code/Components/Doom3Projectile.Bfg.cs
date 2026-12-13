@@ -108,7 +108,7 @@ public sealed partial class Doom3Projectile
 			return;
 		var center = target.GetBounds().Center;
 		var direction = (target.WorldPosition - WorldPosition).Normal;
-		var info = new DamageInfo( amount, Attacker, Weapon )
+		var info = new DamageInfo( amount * BerserkScale( target ), Attacker, Weapon )
 		{
 			Origin = WorldPosition,
 			Position = center,

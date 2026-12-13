@@ -159,6 +159,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	protected override void OnEnabled()
 	{
 		base.OnEnabled();
+		if ( IsArtifact )
+			Doom3Powers.Get( Scene )?.AddArtifact( this );
 		if ( !ticking && IsActive && RunsScript && Doom3ScriptSystem.Get( Scene ) is { } system )
 		{
 			needsConstruct = true;
@@ -176,6 +178,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	{
 		CheckOwnerDied();
 		StopPowerupSounds();
+		Doom3Powers.Get( Scene )?.RemoveArtifact( this );
 		ClosePda();
 		UnwatchSwitches();
 		StopScript();
