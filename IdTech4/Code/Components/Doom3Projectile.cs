@@ -903,19 +903,29 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			bool isAttacker = IsAttacker( component.GameObject, attacker );
 			if ( isAttacker )
 				amount *= splash.AttackerDamageScale;
-			if ( amount <= 0 )
-				continue;
-			// The game aims it at a point a little above the middle.
-			var direction = (center + Vector3.Up * 24 - origin).Normal;
-			var info = new DamageInfo( amount, attacker, weapon )
+			var player = component.GameObject.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
+			// The game damages a player whatever the amount, and its Damage knocks the player back: direction from the
+			// explosion to the entity's origin (the feet) 24 units up (0x10041070..0x100410B5)
+			if ( player.IsValid() )
+				Knockback( player, player.WorldPosition + Vector3.Up * 24 - origin, splash, isAttacker );
+			if ( amount > 0 )
 			{
-				Origin = origin,
-				Position = closest,
-				Normal = -direction,
-				Impulse = ((center - origin).Normal + Vector3.Up) * splash.SplashPush * power * (isAttacker ? splash.AttackerPushScale : 1),
-			};
-			info.Tags.Add( "explosion" );
-			target.OnDamage( info );
+				// The game aims it at a point a little above the middle.
+				var direction = (center + Vector3.Up * 24 - origin).Normal;
+				var info = new DamageInfo( amount, attacker, weapon )
+				{
+					// Sandbox throws a player 300 to 900 u/s for explosion damage that has an origin; the game's own knockback
+					// (above) replaces that, so a player's origin is left out
+					Origin = player.IsValid() ? Vector3.Zero : origin,
+					Position = closest,
+					Normal = -direction,
+					Impulse = ((center - origin).Normal + Vector3.Up) * splash.SplashPush * power * (isAttacker ? splash.AttackerPushScale : 1),
+				};
+				info.Tags.Add( "explosion" );
+				target.OnDamage( info );
+			}
+			if ( player.IsValid() )
+				HeadSplash( scene, player, target, origin, splash, power, attacker, weapon, isAttacker );
 		}
 
 		foreach ( var body in inReach.Select( x => x.GetComponentInParent<Rigidbody>() ).Where( x => x.IsValid() ).Distinct() )
@@ -927,5 +937,64 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( scale > 0 )
 				body.ApplyImpulse( ((body.WorldPosition - origin).Normal + Vector3.Up) * splash.SplashPush * power * scale );
 		}
+	}
+
+	/// <summary>
+	/// A player's head as the game has it: an entity of its own (<c>player1_head</c>) that splash damage reaches separately
+	/// and that passes its damage on to the player, so one explosion damages and knocks back a player twice (dhewm3's
+	/// weapon capture: a rocket at the feet gives player1 26 and 80 u/s, then player1_head 19 and 80 u/s more). Its distance
+	/// is to a point (dhewm3: the distance equals the one to the head's origin), 58 units above a standing player's feet and
+	/// 4.3 ahead (the same trace), here scaled with the eye height so a crouching player's head is lower (inferred).
+	/// </summary>
+	static void HeadSplash( Scene scene, PlayerController player, IDamageable target, Vector3 origin, DamageDescription splash, float power, GameObject attacker, GameObject weapon, bool isAttacker )
+	{
+		float eyeHeight = player.EyePosition.z - player.WorldPosition.z;
+		var head = player.WorldPosition + Vector3.Up * (eyeHeight * 58f / 68f) + player.EyeAngles.WithPitch( 0 ).Forward * 4.3f;
+		float distance = head.Distance( origin );
+		if ( distance >= splash.Radius )
+			return;
+		var sight = scene.Trace.Ray( origin, head ).WithoutTags( "trigger", "playerclip", "player", "npc", "ragdoll" ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
+		if ( sight.Hit && sight.Fraction < 0.99f )
+			return;
+		Knockback( player, head + Vector3.Up * 24 - origin, splash, isAttacker );
+		float amount = splash.Damage * power * (1 - distance / splash.Radius) * (isAttacker ? splash.AttackerDamageScale : 1);
+		if ( amount <= 0 )
+			return;
+		var direction = (head + Vector3.Up * 24 - origin).Normal;
+		var info = new DamageInfo( amount, attacker, weapon ) { Origin = Vector3.Zero, Position = head, Normal = -direction };
+		info.Tags.Add( "explosion" );
+		target.OnDamage( info );
+	}
+
+	/// <summary>What <c>g_knockback</c> is in the game (its default; gamex86.dll's cvar at 0x101E50C8).</summary>
+	const float KnockbackCvar = 1000;
+
+	/// <summary>
+	/// idPlayer's Damage knockback (gamex86.dll 0x10074F7E..0x10075105), on the host: the velocity gains the direction,
+	/// normalized, times <c>g_knockback</c> × the damage's <c>knockback</c> × 0.005 × (<c>attackerPushScale</c> if the player
+	/// caused it, else 1), and the player's physics gets a knockback time of 2 × <c>knockback</c> ms held to 50..200. Sent
+	/// to the player's owner, who moves it. The knockback time is taken as Sandbox's "don't ground" time (inferred).
+	/// </summary>
+	internal static void Knockback( PlayerController player, Vector3 direction, DamageDescription damage, bool isAttacker )
+	{
+		if ( !Networking.IsHost || damage.Knockback == 0 || direction.IsNearlyZero() )
+			return;
+		float scale = isAttacker ? damage.AttackerPushScale : 1;
+		if ( scale == 0 )
+			return;
+		var kick = direction.Normal * (KnockbackCvar * damage.Knockback * scale * 0.005f);
+		float seconds = Math.Clamp( damage.Knockback * 2, 50, 200 ) / 1000f;
+		var owner = player.Network.Owner ?? Connection.Local;
+		using ( Rpc.FilterInclude( owner ) )
+			ApplyKnockback( player.GameObject, kick, seconds );
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly | NetFlags.Reliable )]
+	static void ApplyKnockback( GameObject player, Vector3 kick, float seconds )
+	{
+		if ( player?.Components.Get<PlayerController>() is not { } controller || controller.IsProxy || !controller.Body.IsValid() )
+			return;
+		controller.PreventGrounding( seconds );
+		controller.Body.Velocity += kick;
 	}
 }

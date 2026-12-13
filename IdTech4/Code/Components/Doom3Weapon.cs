@@ -434,13 +434,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 				renderer.SceneModel.Update( 0 );
 		}
 		// From then on it plays what the script plays (Doom3Weapon.WorldAnim.cs); a player's in the marine's holds starts in
-		// its bind pose, as the game's does.
+		// its bind pose, as the game's does. Set as the world model first: the setup starts what's synced through it, which
+		// (set after) left a late joiner's copy of a weapon already out in its bind pose until its next animation (the plasma
+		// gun held by a client, 2026-12-13).
+		WorldModel = go;
 		SetUpWorldPose( renderer, idle, held && Holder is PlayerController );
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
 			UseGroup( renderer, MeshBuilder.GroupWithoutLast( null ) );
 		worldParms.Reset();
 		worldParms.Bind( renderer );
-		WorldModel = go;
 		AddWorldSprites( renderer, path );
 	}
 

@@ -51,6 +51,15 @@ public sealed partial class Doom3Projectile
 
 	internal static bool IsSoulCube( ProjectileDescription description ) => description?.SpawnClass == "idSoulCubeMissile";
 
+	/// <summary>
+	/// Whether <paramref name="owner"/>'s soul cube is out: launched and not yet back. The game's player keeps a handle to it,
+	/// set at the launch (gamex86.dll 0x1008EC3C) and cleared when it gets back and hides (0x1008BF0D, with its removal 2 s
+	/// later), and refuses the soul cube as its next weapon while it's set (idPlayer::UpdateWeapon 0x10079DAD). Seen the same on
+	/// every machine: the projectile is networked and its return is broadcast.
+	/// </summary>
+	internal static bool SoulCubeOut( Scene scene, GameObject owner ) =>
+		owner.IsValid() && scene.GetAllComponents<Doom3Projectile>().Any( x => x.Attacker == owner && !x.exploded && IsSoulCube( x.Description ) );
+
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeSoul = new( "Doom3Projectile.SoulCube" );
 
 	/// <summary>Where it starts for a launch from <paramref name="origin"/> along <paramref name="direction"/> (0x1008E8CB..0x1008E946).</summary>

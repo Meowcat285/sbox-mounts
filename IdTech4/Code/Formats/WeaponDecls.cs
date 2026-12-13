@@ -23,6 +23,12 @@ public sealed record DamageDescription
 	/// <summary>How much whoever caused splash damage is pushed by it (the game's default is 0).</summary>
 	public float AttackerPushScale { get; init; }
 
+	/// <summary>
+	/// How hard a player it damages is knocked back (<c>knockback</c>, read as an integer with "20" as its default: idPlayer's
+	/// Damage, gamex86.dll 0x10074F7E..0x10074F8A).
+	/// </summary>
+	public int Knockback { get; init; } = 20;
+
 	/// <summary>Sound shaders by key, such as <c>snd_hit</c>, <c>snd_miss</c> and <c>snd_flesh</c>.</summary>
 	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
 
@@ -393,6 +399,8 @@ public static class WeaponDecls
 			SplashPush = Number( Value( "push" ), damage * 100 ),
 			AttackerDamageScale = Number( Value( "attackerDamageScale" ), 0.5f ),
 			AttackerPushScale = Number( Value( "attackerPushScale" ) ),
+			// GetInt: atoi of the text, so "0.5" is 0
+			Knockback = (int)Math.Truncate( Number( Value( "knockback" ), 20 ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),
 			Wounds = WithPrefix( decls, entity, "smoke_wound_" ),
 		};

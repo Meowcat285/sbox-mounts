@@ -2514,6 +2514,127 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 1 (2026-12-13; committed)
+
+Reviewed by the main session: built (0 errors, 0 warnings), read the knockback/head-splash diff in `Doom3Projectile.cs`, checked no sbox/dhewm3 process of the agent's is left (an `sboxbuild build --skip-native --skip-managed` started 17:15 isn't the agent's and was left alone); the rest is the agent's. The full inventory (45 FIX, 22 USER, 15 LATER, 23 DROP) is in `IdTech4/Docs/phase2-closeout-inventory.md`. Noted on review: the self-knockback's upward speed is ~72 u/s vs the game's 119 (horizontal matches). The agent's notes:
+
+
+Inventory of every open Phase 2 item: `p2close\inventory.md` (FIX / USER / LATER / DROP).
+
+#### Self-knockback from splash damage (8b, X4)
+- Game (gamex86.dll disassembly): idPlayer::Damage 0x10074F7E..0x10075105 kicks the player by
+  normalize(dir) x g_knockback (1000) x `knockback` (GetInt, default 20) x 0.005, times `attackerPushScale` (default 0) when
+  the attacker is the player; knockback time clamp(2 x knockback, 50, 200) ms. RadiusDamage 0x10040BF0..0x1004119A: dir =
+  target physics origin - explosion + (0,0,24); the head attachment is damaged and kicked separately.
+- dhewm3 (doom3-weapon-capture `record damage`, agenttest, rocket at the feet, pitch 60): two hits (body 26, head 19), kick
+  80 u/s each, final velocity (-90.4, 10.5, 119), displacement (-27.2, 3.2).
+- Mount (`Doom3Projectile.Knockback`/`HeadSplash`, `DamageDescription.Knockback`): velocity (-86.6, 11.3, ~72 first
+  sample), displacement (-31.0, 4.0); before: thrown ~100-118 u by Sandbox's explosion knockback, now off for players
+  (DamageInfo.Origin zero, the game's kick sent to the owner by RPC).
+- Multiplayer (packaged, host + client, the client firing at its feet, `kb.cs` on the client): velocity
+  (-86.7, 11.0, 88.6), a hop of ~8.7, displacement (-26.9, 3.4) on landing, HP 100 -> 48.8: the same as single player.
+- Inferred: PreventGrounding for the knockback time. Not done: knockback from direct hits and bullets (default 20);
+  damage amounts (skill scales, truncation) belong to Phase 4. MP: see below.
+
+#### Plasma gun screen flicker from firing to idle (X45)
+- Game (doom3-weapon-capture PNG frames 30/s around fire->idle, test room, `p2close\flick\d3`): the counter reads steadily as
+  the gun swings back; no change in the text's look.
+- Cause (measured per frame in the mount, `fl2.cs`): two changes of the text's look within half a second of the gun
+  settling. (1) The counter changes with each shot, so it was drawn glyph by glyph (un-halved), then 0.5 s after the last
+  shot drawn from the halved atlas. (2) The fire animation swings the screen's projected size, so the halvings went
+  (4,3)->(3,3)->(3,2)->(3,3)->(4,3) within ~0.4 s, each a repack at another sampling.
+- Fix: weapon screens put changing text in the atlas at once (`GuiTextAtlas.SteadySeconds = 0`, a repack per shot of a
+  ~96x64 texture, under the existing GuiTextAtlas.Repaint profiler scope); the halvings change only once wanted for 0.5 s
+  (`Doom3WeaponScreen.FitText`), except during the first second after the screen is placed (the raise).
+- Level change itself (scene frozen, the same pose drawn at halvings (4,3) and (3,2), `burst\lv_cmp.png`): the screen's
+  text looks the same; one pixel differs by more than 30 of 255. So the one switch left, ~0.9 s after sustained fire, isn't
+  visible at this size.
+- Checked after: per-frame samples show no glyph frames, one halvings change into and one out of sustained fire (0.5 s
+  late), none for a single shot. Machinegun, chaingun, BFG sampled: atlas only, no rapid switches. The soul cube has no weapon screen (no rows);
+  RoE weapons not run. On a client (640x360 window) the plasma screen stayed at (5,4) through firing: no switch to see.
+  Not measured: the repack per shot (`GuiTextAtlas.Repaint` scope) under chaingun fire.
+
+#### Soul cube can't be chosen while it's out (X6)
+- Game: idPlayer::UpdateWeapon 0x10079DAD..0x10079DE6 (disassembly) puts the ideal weapon back to the current one when it's
+  the soul cube (index of "weapon_soulcube", 0x10085836) and the player's soul cube handle is set; set at the launch
+  (0x1008EC3C), cleared when the cube gets back and hides (0x1008BF0D). dhewm3 (doom3-weapon-capture, test room): soul cube
+  fired at 3.5 s, back to the pistol at 4.5 s, `weapon weapon_soulcube` at 5.0 s: the pistol stays (no Lower).
+- Mount (`Doom3Weapon.RequestSwitch`, `Doom3Projectile.SoulCubeOut`): same trace in the editor: at 5.0 s the pistol stays
+  (cube out), at 11.0 s (cube back) the soul cube is raised. Multiplayer not run: the check uses the networked projectile and
+  its broadcast return, so a client should see the same (inferred).
+
+#### Berserk and helltime screen effects (owed check 1c)
+- Game (doom3-screen-fx-capture, -game d3xp; the grey test room `2d3\fx\d3_*`, and Mars City 1 under RoE with map logic off,
+  `p2close\fx\mc_*`): berserk's edge is a muted red ((113, 40, 40) at 1.5 s, (106, 69, 69) at 2.5 s over the room's grey);
+  helltime a faint grey blur. The capture names the effects' clock "game".
+- Cause in the mount: `Doom3PowerScreen` drew at `Stage.AfterTransparent`, on the HDR frame before exposure and the tonemap,
+  clamped to 1 by `Frame()`: the trail was worked out in another space than the game's final framebuffer, and the auto
+  exposure answered the darkened edges by brightening everything (flatgrass: berserk's edge (168, 40, 28) over a grey of 117).
+- Fix: drawn at `Stage.AfterPostProcess` (after the tonemap, under the HUD), the frame read with `SrgbRead( true )` as the
+  engine's own post-processing reads it there (`pp_uber`'s ColorBuffer). After: berserk's edge (128, 65, 63) at 1.5 s and
+  (129, 71, 69) at 2.5 s over 118; the clear oval's inside equals the plain frame on Mars City 1 ((8, 9, 5) vs (8, 10, 6)).
+  Helltime: a fainter edge blur, close to the game's (`p2close\fx\fg_sheet.png`: game, before, after).
+- So the stage move is inferred from the material math and the bright-scene colours, not verified on the same view.
+- Not matched: the same view on both sides. At the same Doom coordinates on Mars City 1 dhewm3 (map logic off) faces a
+  lit monitor and the mount a locker in the dark (frame identity checked), so colours were compared on the bright scenes.
+  The mount's camera FOV (58.7 vertical) isn't the game's (73.7 at 16:9); not changed for the shots.
+
+#### Owed checks from 2d
+- 1a world model during the raise (dhewm3 doom3-mp-run, server's `mp_player` records of client1 and the weapon defs; the
+  640x360 test-room pictures are too small to show the pose): the pistol's and plasma
+  gun's world models play `raise` from the Raise's first frame; both defs map `raise` to their idle file, so the game shows
+  their idle pose during the raise, not the bind pose (bind pose holds only for world models without a `raise`, the chaingun).
+  - Mount before (packaged, host watching a client, `mp\hostA.txt`): every remote world model was made in its bind pose
+    and held it until the owner's synced raise arrived: pistol 167 ms, plasma gun 251 ms, soul cube 281 ms, BFG 133 ms.
+    Chaingun bind pose until its idle (~650 ms), as the game (its world model has no raise).
+  - Fix (`Doom3Weapon.PredictRaise`): on other machines a world model made for a weapon just taken out (synced anim still
+    the last `putaway`, or none) starts `raise` at once when it has one; the owner's raise, arriving within 1 s, isn't
+    started again. World model raise anims are idle files without frame sounds (weapon defs), so nothing is skipped.
+  - After (packaged, host watching a client, `mp\hostA2.txt`; late joiner, `mp\lateB.txt`): no bind-pose frame for the
+    pistol, plasma gun, BFG or soul cube on the host or the late joiner; the chaingun keeps its bind pose until its idle.
+  - Found on the way: a late joiner drew a weapon already out (the client's plasma gun) in its bind pose until its next
+    animation: `Doom3Weapon.CreateWorldModel`-side setup started the synced animation before `WorldModel` was set, so it
+    went nowhere and was marked applied. `WorldModel` is now set first; after: the late joiner's copy is posed at once.
+- 1b remote weapon sounds (dhewm3 doom3-mp-run, sound records per machine):
+  - listen server hears `plasma_fire` twice per remote shot: body torso anim (fire1/fire2 frame 1, emitter 4) and the world
+    model's fire1 (emitter 7); a late joiner hears the body's only. -> USER U21.
+  - Mount (packaged, host listening to a client, `mp\hostA.txt`): one `2plasma_fire*` per shot (no double, as the user
+    decided); chaingun windup, motor loop, shots, winddown; BFG raise, firebegin, fire, fly/arc; soul cube raise,
+    fire start (`fly_start`), fly loop, fly end; pistol and plasma raise (`*_use`). The same sounds dhewm3's listener heard
+    from the remote player, without the world model's plasma double.
+  - chaingun: fire/windup/motorloop/winddown from the body, no anim source; BFG `player_bfg_firebegin`/`player_bfg_fire`,
+    soul cube `soulcube_fire_start` from the body anim.
+
+#### 1b the other way round (host fires, client listens; packaged, `mp\c1hear.txt`)
+- The client hears the host's plasma_fire once per shot, chaingun windup/motor/shots/winddown, bfg_raise, bfg_firebegin,
+  bfg_fire, the BFG ball's fly/arc loops and explosion, and the soul cube's raise, fly_start, fly_loop and fly_end. Nothing
+  missing, nothing doubled. Raise poses on the client: no bind frame except the chaingun's until idle.
+- Seen, not looked into: plasma_idle's loop starts twice, ~0.23 s apart, after a burst.
+- The soul cube refusal (X6) wasn't run on a client: inferred, because the check uses the synced projectile list.
+
+#### Regression checks (after all of the above)
+- Mars City 1 and flatgrass, pistol / plasma gun / machine gun / rocket launcher, two poses each (`shots\before_*` vs
+  `shots\after_*`, 1280x720): mean difference 0.04 to 1.98 of 255, mostly in the weapon's area (idle drift timing); two
+  flatgrass shots differ over the whole frame by a little (sky/grass); looked at the three largest side by side: the same.
+- PDA: the 29 scroll cases (`2d3\pdah`, `pdafix\shots_scroll.txt`): 29 identical to `pdafix\mout_scroll`.
+- `dotnet build IdTech4/Code/idtech4.csproj`: 0 errors. Packaged mount rebuilt three times (no user sbox.exe running each
+  time); the one in the Steam folder has every change here.
+
+#### Still open in Phase 2 (FIX items not reached)
+X5, X7-X44 of `inventory.md` (X43 settled: the packaged mount now postdates 4ff88912). Not done here: knockback from direct
+hits and bullets (default `knockback` 20), the game's damage amounts (Phase 4), the soul cube refusal on a client (inferred),
+the BFG radius damage/knockback against the game.
+
+#### Tool notes
+- doom3-weapon-capture: a BFG shot traced 7 s gave no radius_damage/knockback records.
+- doom3-mp-run: `-LateJoinAt 7` gave a late joiner whose first record is frame 1657 (~8.6 s later than asked); it missed the
+  first plasma and chaingun bursts and arrived 22 frames before the BFG fire.
+- The mount's trace player (Doom3WeaponTrace) has no view angles and no player records.
+- doom3-screen-fx-capture on story maps: erebus1 starts in its intro cinematic (the effect isn't drawn in one), erebus2 in
+  a fade from black; with `set maplogic 0` erebus1's start is black. Mars City 1 under `-Game d3xp` with map logic off works
+  but fades in over ~2 s. No same-view pairing with the mount (no camera mirror in that tool).
+- My own script slip: `client.sh` gave each client its own `+net_local_port`; clients must all use the host's 55333.
+
 ## Phase 3: level flow
 
 - **`idTarget_EndLevel`:** on trigger, go to `nextMap`.

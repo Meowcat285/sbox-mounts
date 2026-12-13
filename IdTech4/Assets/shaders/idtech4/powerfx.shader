@@ -48,7 +48,10 @@ RenderState( DepthEnable, false );
 RenderState( DepthWriteEnable, false );
 RenderState( BlendEnable, false );
 
-Texture2D g_tFrame < Attribute( "Doom3PowerFrame" ); SrgbRead( false ); >;
+// The finished frame (Doom3PowerScreen draws after the tonemap, as the game draws the effect over its final framebuffer):
+// an sRGB target there, read as linear as the engine's own post-processing reads it (pp_uber's ColorBuffer), then encoded
+// to the game's gamma space by Frame().
+Texture2D g_tFrame < Attribute( "Doom3PowerFrame" ); SrgbRead( true ); >;
 Texture2D g_tAccum < Attribute( "Doom3PowerAccum" ); SrgbRead( false ); >;
 Texture2D g_tMask < Attribute( "Doom3PowerMask" ); SrgbRead( false ); >;
 float g_flPass < Attribute( "Doom3PowerPass" ); Default( 0.0 ); >;

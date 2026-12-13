@@ -13,9 +13,14 @@ namespace IdTech4;
 /// It fades in and out over 1000 ms (its fader, 0x100985D0: the fade runs on from where it is when the state flips at either end;
 /// the fade time is set when the effect is made, 0x1009B8A1), and while it fades out it draws as level 0 (DetermineLevel gives -1,
 /// which AccumPass and HighQuality read as 0). Once fully out its accumulation starts over black (0x100992D2). The game's clock
-/// for the fader and the materials' time is taken to be real time, not game time (not checked).
-/// Drawn on the scene camera after the translucent pass (so over the view weapon, under the HUD, as the game draws it before
-/// its HUD); not on other cameras, so the camera mirror's captures leave it out.
+/// for the fader and the materials' time is taken to be real time (doom3-screen-fx-capture names its clock "game"; the same
+/// while nothing slows the game, which the mount's helltime doesn't).
+/// Drawn on the scene camera after the tonemap (over the view weapon, under the HUD, as the game draws it over its finished
+/// framebuffer before its HUD); not on other cameras, so the camera mirror's captures leave it out. It was drawn before the
+/// exposure and tonemap, on the HDR frame clamped to 1: the trail came out in another space than the game's and the auto
+/// exposure answered the darkened edges by brightening the frame: berserk's edge came out (168, 40, 28) over a grey of 117,
+/// where the game's is a muted red ((113, 40, 40) at 1.5 s, (106, 69, 69) at 2.5 s, doom3-screen-fx-capture); now (128, 65, 63)
+/// and (129, 71, 69) (2026-12-13).
 /// </remarks>
 sealed class Doom3PowerScreen : IDisposable
 {
@@ -70,7 +75,7 @@ sealed class Doom3PowerScreen : IDisposable
 			Detach();
 			camera = sceneCamera;
 			list ??= new CommandList( "Doom 3 power screen" );
-			camera.AddCommandList( list, Stage.AfterTransparent, 100 );
+			camera.AddCommandList( list, Stage.AfterPostProcess, 100 );
 		}
 		Record( Math.Max( level, 0 ) );
 		return true;

@@ -46,6 +46,14 @@ public sealed class GuiTextAtlas : IDisposable
 	/// </summary>
 	public (int Across, int Down) Halvings { get; set; }
 
+	/// <summary>
+	/// How long text has to stay the same, in seconds, before it's drawn into the texture (<see cref="SteadyTime"/> unless
+	/// its host says otherwise). A weapon screen puts its counters in at once: drawn glyph by glyph they were sampled
+	/// without the halvings while the count changed, then drawn from the texture half a second after the last shot, a
+	/// visible change of the text each time firing stopped.
+	/// </summary>
+	public float SteadySeconds { get; set; } = SteadyTime;
+
 	/// <summary>The <see cref="Halvings"/> the texture was drawn with.</summary>
 	(int Across, int Down) packedHalvings = (-1, -1);
 
@@ -86,7 +94,7 @@ public sealed class GuiTextAtlas : IDisposable
 				continue;
 			var since = history.TryGetValue( panel, out var known ) && known.Layout == layout ? known.Since : now;
 			nextHistory[panel] = (layout, since);
-			if ( now - since >= SteadyTime )
+			if ( now - since >= SteadySeconds )
 				steady.Add( (panel, layout) );
 		}
 		(history, nextHistory) = (nextHistory, history);

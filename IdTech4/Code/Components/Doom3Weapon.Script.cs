@@ -302,6 +302,10 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// <summary>Lower it for another weapon (or for nothing): the game's ideal weapon changing.</summary>
 	void RequestSwitch( BaseInventoryItem next )
 	{
+		// The soul cube can't be chosen while it's out: the game puts its ideal weapon back to the current one
+		// (idPlayer::UpdateWeapon 0x10079DAD..0x10079DE6).
+		if ( next is Doom3Weapon { Definition: "weapon_soulcube" } && Doom3Projectile.SoulCubeOut( Scene, Holder?.GameObject ) )
+			next = this;
 		if ( next == this )
 		{
 			// Back to this one: it's raised again if it was lowered (the script waits for WEAPON_RAISEWEAPON).

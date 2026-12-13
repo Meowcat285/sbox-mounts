@@ -193,8 +193,12 @@ public sealed partial class Doom3Weapon
 		var pose = renderer.GameObject.AddComponent<Doom3WeaponWorldPose>();
 		pose.Renderer = renderer;
 		renderer.PlaybackRate = 0;
+		raisePredictedAt = -1;
 		if ( fromBindPose )
+		{
 			pose.ShowBindPose();
+			PredictRaise( pose, renderer.Model );
+		}
 		else if ( idle is not null && FindWorldAnim( "idle", renderer.Model ) is { } found )
 			pose.Play( found.Sequence, found.Seconds, true, 0 );
 		else if ( idle is not null )
@@ -205,9 +209,41 @@ public sealed partial class Doom3Weapon
 		// with the owner in idle (2d4 multiplayer run). On a weapon taken out again, what's synced is its lower, which no
 		// world model has but the plasma gun's (its idle file): nothing changes until the new raise arrives.
 		// The script's own machine starts it from its raise, as the game does.
-		if ( !RunsScript && !string.IsNullOrEmpty( WorldAnim ) )
+		if ( !RunsScript && !string.IsNullOrEmpty( WorldAnim ) && raisePredictedAt < 0 )
 			StartWorldAnim( WorldAnim, false );
 	}
+
+	/// <summary>
+	/// On other machines, a weapon just taken out still has what was synced last time it was out (its <c>putaway</c>), or
+	/// nothing, until the owner's raise arrives, which took 130 to 280 ms on one machine (2026-12-13, host watching a client):
+	/// the pistol, plasma gun, BFG and soul cube were drawn in their bind pose meanwhile. The game plays <c>raise</c> on the
+	/// world model from the Raise state's first frame (dhewm3 doom3-mp-run, the server's records of a client: world_anim
+	/// "raise" frame 1 with the weapon's Raise). The Raise of every base weapon script, the double-barrel's and the grabber's
+	/// starts with <c>playAnim( ANIMCHANNEL_ALL, "raise" )</c> (the game's scripts), so it's started here at once for a world
+	/// model that has it; one without (the chaingun) stays in its bind pose, as the game draws it. The artifact's Raise starts
+	/// with other animations (<c>raise_petrified</c>, <c>passivetoone</c>...) that its world model hasn't, so it isn't
+	/// predicted. World model raise animations are idle files with no frame commands (the weapon defs), so nothing is lost by
+	/// not starting the owner's again.
+	/// </summary>
+	void PredictRaise( Doom3WeaponWorldPose pose, Model model )
+	{
+		raisePredictedAt = -1;
+		if ( RunsScript || Holder is not PlayerController || IsArtifact )
+			return;
+		var last = WorldAnim?.Split( '|' );
+		bool raiseComing = string.IsNullOrEmpty( WorldAnim ) || last is { Length: 5 } && last[1] == "putaway";
+		if ( !raiseComing || FindWorldAnim( "raise", model ) is not { } raise )
+			return;
+		pose.Play( raise.Sequence, raise.Seconds, false, 0 );
+		worldAnimApplied = WorldAnim;
+		raisePredictedAt = Time.NowDouble;
+	}
+
+	/// <summary>When <see cref="PredictRaise"/> started the raise here (-1 if it didn't), so the owner's raise, when it arrives, isn't started again.</summary>
+	double raisePredictedAt = -1;
+
+	/// <summary>How long after a predicted raise the owner's is taken to be the same one.</summary>
+	const double RaisePredictionSeconds = 1;
 
 	/// <summary>The world model let go of the script's animation when the weapon's put away.</summary>
 	void ReleaseWorldAnim()
@@ -272,7 +308,14 @@ public sealed partial class Doom3Weapon
 			return;
 		using var _ = ScopeWorldAnim.Start();
 		if ( WorldAnim != worldAnimApplied )
-			StartWorldAnim( WorldAnim );
+		{
+			// The owner's raise, already playing here since the world model was made (PredictRaise)
+			if ( raisePredictedAt >= 0 && Time.NowDouble - raisePredictedAt < RaisePredictionSeconds && WorldAnim?.Split( '|' ) is { Length: 5 } next && next[1] == "raise" )
+				worldAnimApplied = WorldAnim;
+			else
+				StartWorldAnim( WorldAnim );
+			raisePredictedAt = -1;
+		}
 		while ( worldSounds is not null && worldSoundNext < worldSounds.Count && Time.NowDouble - worldSoundStart >= worldSounds[worldSoundNext].At )
 		{
 			var (_, shader, channel) = worldSounds[worldSoundNext++];

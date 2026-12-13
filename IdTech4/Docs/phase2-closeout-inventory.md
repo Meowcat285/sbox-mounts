@@ -1,0 +1,132 @@
+# Phase 2 close-out inventory (2026-12-13)
+
+Source: every open / not done / not verified / owed item in IdTech4/PLAN.md lines 517-2516, extracted range by range, then merged and reclassed by me. "Settled by" was found by grep over PLAN.md and `git log`; DROP rows I relied on were spot-checked (2105-2108, 1768, 2245, 2276, 2290 read in full).
+
+Classes: FIX = Phase 2 scope, can be settled against the game now. USER = needs a decision. LATER = later phase (named). DROP = done/superseded (cited).
+
+A large group of environment-fidelity items (F1-F8, V1/V2, S2, D1, G1/G2, M1 mirror tooling, map lighting/shadows/sky/GUI looks) sits inside Phase 2's text but isn't weapons work. I class them **LATER (fidelity track)** and raise one USER row (U1) on where that track lives.
+
+## FIX
+
+| # | Item | PLAN line | Status after this round |
+|---|---|---|---|
+| X1 | Owed 2d: pistol/plasma world model during the raise vs dhewm3 (bright test room) | 2283, 2290, 2415 | fixed: remote raise predicted; late joiner's held weapon posed (MP host + late joiner checked) |
+| X2 | Owed 2d4: remote players' weapon sounds (plasma, chaingun, BFG fire, soul cube fire) on client + late joiner, no doubles | 2290, 2322, 2416 | checked: matches dhewm3's listener set, no doubles (host + late joiner); game's listen-server double -> U21 |
+| X3 | Berserk / helltime screen effects stronger than the game; compare on the same map and camera | 2287, 2290, 2399, 2404, 2408-2411 | fixed (drawn after the tonemap); same view not matched |
+| X4 (done: SP and MP client measured) | **8b** rocket/BFG self-knockback: actors get def `push` (10000) not `knockback` x attackerPushScale; player thrown ~100-118 u vs dhewm3 38/0 | 1037, 1141, 1768, 2245 | see report |
+| X5 | `global_flashlight_intensity` not sent to a late joiner until it changes | 558, 770 | |
+| X6 | Soul cube can be selected while its missile flies (game refuses) | 2237 | fixed (SP vs dhewm3); MP inferred |
+| X7 | `smoke_bounce` (grenade bounce smoke) not read | 1087, 1147, 1150, 1172 | |
+| X8 | func_smoke (`smoke` key) not done | 1086 | |
+| X9 | Plasma gun nozzle glow light (`nozzleGlow*`) not made | 933, 961 | |
+| X10 | Weapon smoke, wound smoke, bouncing-projectile trail emitted per frame, not per tic (grenade trail 20/19/18 vs 20/19/19/1) | 1752, 1756 | |
+| X11 | Chaingun first smoke particle timing (dhewm3 smoke at tic 150, mount none) | 1724, 1730 | |
+| X12 | Chainsaw strike smoke 261 particles vs dhewm3 195 | 1726, 1730 | |
+| X13 | Grenade in-hand explosion and BFG overcharge damage amounts not compared | 724 | |
+| X14 | Damage numbers from a client's projectiles on another player not compared | 721 | |
+| X15 | First grenade given to a client lost from its inventory | 2107 | |
+| X16 | Grenade hitting another player; grenade with a late joiner; friction/elasticity fit on other maps' floors | 2106, 2107 | |
+| X17 | Curved/bouncing projectiles' trails lag on clients | 1150, 1160, 1176 | |
+| X18 | A client raises the next weapon one frame later than the host; client dry run 3-5 tics late | 768, 2275 | |
+| X19 | Late joiner seeing a world-model flash; host rocket on a late joiner failed once; late joiner caught no fx | 994, 1685, 1372 | |
+| X20 | Brass spawn ~2 u back-left of dhewm3, spin up to 2x, slide distance; joiner saw one casing; pending eject across a switch dropped | 2115, 2116, 2118, 2119 | |
+| X21 | 2d4 world model: machinegun reload above the head (dhewm3 at shoulder), no grenade visible in hands; blend look not verified | 2276, 2283 | |
+| X22 | 2e holds: plasma/BFG/chainsaw/flashlight not compared in play; torso raise 1-2 tics late; neck/head unmapped; female body; RoE holds | 2130, 2134, 2135, 2152 | |
+| X23 | BFG: muzzle white-yellow hot spot, longer/brighter spark streaks, close-up green arcs missing, `vppinch_bfgbolt` haze not compared, streaks aimed? | 1184, 1217, 1220, 1383, 2243 | |
+| X24 | Plasma gun haze not re-measured after trail/launch fixes; plasma blast barely visible | 1029, 1084, 1134-1137, 1223, 1030, 1767 | |
+| X25 | Plasma/BFG see-through re-shoot at a real roof edge | 1033, 1147, 1725, 1730, 1744, 1757 | |
+| X26 | Grabber: pull is a fitted velocity, no jitter/shake, no beam (`flareSizeable`); Doom 3 map movables, others hearing it, throw spin | 2273 | |
+| X27 | `startWeaponLight` / `startWeaponParticle` / `startWeaponSmoke` are no-ops (d3xp) | 2265 | |
+| X28 | RoE weapons on a Doom 3 map; NextBestWeapon's d3xp branch | 726, 734-737, 2264 | |
+| X29 | Channel-0 (ANY) sounds stop nothing: not checked beyond traces; GUI `play` with looping shader keeps no handle | 740, 2315 | |
+| X30 | `DamageImpulse` 150 ms throttle missing; fx view-kick camera turn not compared | 1419, 1357, 1432 | |
+| X31 | Projectile in-flight lights fade linearly; flashlight light vs its material; muzzle light seen by a watching client | 1710, 2091 | |
+| X32 | Muzzle flash light's look on the view model; translucent view-model parts under the ambient change; blended view-model draws maybe drawn twice | 869, 874, 953, 1002 | |
+| X33 | Detonation cones' timing; rocket fireball >= 3 tics late from the side; firejets | 1709, 1717, 1755 | |
+| X34 | BFG shot parallel to a wall < 10 u; beam damage target order (scene order vs clip list) | 2241, 2244 | |
+| X35 | First rocket/plasma shot after editor start stalls the host (first-use load) | 1688, 1753 | |
+| X36 | Player eye 64 above the feet vs the game's ~68 | 1938 | |
+| X37 | Moveables vs player clip in the game; laptop material surface type; second `snd_ricochet` use at 0x1008D60A; player clip inside brush entities | 1722, 1729, 1732, 1737 | |
+| X38 | Powers: soul cube damage not x2 under berserk/"actor" rule from the d3xp dll | 2287 | |
+| X39 | 2d1 grabber/soul cube screens untested; `DstColor, One` GUI stages skipped | 2225, 2227, 2230 | |
+| X40 | PDA: late joiner; wheel in MP; world model held by another player looks dark; video audio never listened; email body not played in editor; UpdateList every tick | 2209, 2212, 2217, 2221, 2222, 2426, 2498 | |
+| X41 | PDA dll leftovers: list centring rule fitted to 14 cases; scrollbar track 114 vs 47 grey; [3E4h] thumb top; [40Ch] forces slider end; arrows/Ctrl/mouse2 reaching the GUI | 2215, 2490-2500 | |
+| X42 | `OnEnabled` re-enabled weapon; `doom3_weapon_trace_stop`; mount traces don't log body/body3 sound stops; artifact HUD for a spectator; RoE HUD icon names assumed | 717, 719, 2280, 2282, 2285 | |
+| X43 | Packaged mount in Steam folder predates 4ff88912 (screen-effect fix 3) | 2412 | done: rebuilt 2026-12-13 |
+| X44 | P3b: `clipmodel` key not read; RoE projectiles | 2106 | |
+| X45 | Plasma gun screen flickers from firing to idle (user play test 2026-12-13) | new | fixed, see PLAN_section |
+
+## USER
+
+| # | Item | PLAN line | Options (recommendation first) |
+|---|---|---|---|
+| U1 | Where the environment-fidelity track lives (F1-F8, V/S2/D1/G, mirror tooling: ~60 rows below marked "fidelity track") | 1436-2085 | (a, rec.) close Phase 2 on weapons and give fidelity its own track/phase; (b) keep it inside Phase 2 (Phase 2 then can't close soon) |
+| U2 | Burn decals (`ballburn01` rocket glow) - "later", no phase named | 1415, 1670, 1681, 1689, 1695, 1701, 1715 | (a, rec.) Phase 6 with all decals; (b) do burn decals now in Phase 2 |
+| U3 | Re-selecting the active weapon while it lowers doesn't cancel; `weaponN_toggle` toggle-select | 767, 780, 2265, 2272 | (a, rec.) accept as known difference (no Sandbox edit); (b) mount reads hotbar input itself |
+| U4 | Switching to a non-Doom item still lowers first | 738 | (a, rec.) keep (the game always lowers); (b) instant |
+| U5 | Ammo per mount: Doom 3 shells don't feed d3xp's double-barrel; slot numbers collide | 2265 | (a, rec.) share ammo pools by ammo name across base/d3xp; (b) keep separate |
+| U6 | Flashlight random fire1/fire2 pick; `.prt` static random parm 4 | 662, 732, 1110 | (a, rec.) accept (machines must agree); (b) emulate idRandom |
+| U7 | MP defs: single-player defs used, `_mp` (e.g. `tracers 0`) not | 1205 | (a, rec.) single-player defs (campaign co-op); (b) `_mp` defs in MP |
+| U8 | Soul cube kill without a weapon gives +0 | 2236 | (a, rec.) keep; (b) count it |
+| U9 | Brass pooling; `g_showBrass` / `ui_showGun` equivalents | 2102, 2118, 2119 | (a, rec.) no pool (cap suffices), add `doom3_showbrass` convar only if asked; (b) both |
+| U10 | 2e defaults: reuse of `holdtype_*` floats, LookAt pitch off, HandTurn for NPCs, 24-30 in wrist distance | 2136 | keep all (rec.) or change each |
+| U11 | PDA: click with attack and use, Tab closes, PDA allowed in MP (game disables it), hotbar keys while open | 2213 | keep the mount's choices (rec.) / follow the game |
+| U12 | Ricochet defaults (`snd_ricochet`; `fabric`/`slippy_wheels` as stone) | 1732, 1745 | keep (rec.) / remap |
+| U13 | `F_TRANSLUCENT` rename for non-weapon mount models on s&box maps (deferred by the user) | 928, 968, 1002, 2097 | try the rename in a separate package (rec.) / leave |
+| U14 | Quad-drawn particles missing from reflection probe captures | 1037, 1142, 1769 | accept (rec.; only s&box materials sample probes) / fix |
+| U15 | Rocket cloud encoding: 2.2 sprite path vs exact sRGB | 1672, 1679 | keep 1.5 / 2.2 (rec.) / exact sRGB |
+| U16 | Client fx start events +-1 frame; dhewm3 vs Doom3.exe x87 timing for 0.2 s delays | 1260, 1370, 1431 | accept (rec.) / fix |
+| U17 | `Doom3Fx.LightLog` debugging hook; line review of the trace files | 797, 1234 | keep (rec.) / remove |
+| U18 | Helltime replacement buff (decided none "for now") | 2288 | none (current decision) |
+| U19 | Facepunch reports: network props before values, aggregate memo churn, SceneCustomObject batch split, icon cache | 1778, 1841, 1929 | user sends them |
+| U21 | Remote plasma fire heard twice on the listen server in dhewm3 (body torso anim + world model fire1, both plasma_fire, ch 6, emitters 4 and 7); a client/late joiner hears the body's only. Options: (a) keep one everywhere (user's no-doubles rule, rec.), (b) double on the host only as the game | owed check 1b | (a) rec. |
+| U22 | Splash damage on players now carries no `Origin` (so Sandbox's own 300-900 u/s explosion knockback stays off): Sandbox's damage direction indicator and the corpse's blast spin are off for explosions too. Options: (a, rec.) accept; (b) give players a Doom 3 damage indicator later (Phase 4 HUD) | X4 | (a) |
+| U20 | Ambient on DDGI/AmbientLight maps (probe priority in `Attributes.z`, no ambient specular) | 872, 880-882 | keep (rec.) |
+
+## LATER
+
+| Item | PLAN line | Phase |
+|---|---|---|
+| Enter/ExitCinematic hooks; powers ending on teleport/cinematic; intro-cinematic fog (0001) and func_door_1 cover plate | 532, 610, 725, 2280, 2286, 1558, 1867 | 6 |
+| Flesh hits, wound smoke types, `model_burn`, wound smoke on joints; brass through ragdolls | 1087, 1106, 1719, 2118 | 5 |
+| Monster projectiles, monster fx keys, anim frame command `fx`, monster maskcolor materials | 1222, 1417, 1994 | 5 |
+| Soul cube targets/AddAIKill, beam/NPC damage zones, actor scope of x2 damage | 2237, 2241, 2245, 2287 | 5 |
+| Flashlight dimming from alphalabs2's scientist script | 558, 718 | 5 |
+| `HoldTypes`/`UsableByNpcs` keyed by script name; HandTurn for NPC holders | 782, 1000 | 5 |
+| PDA contents (other PDAs, audio logs, emails, videos, objectives, `inv_*`, notices, first-PDA open); world weapon spawn with touch pickup | 2210, 2211, 2281, 2506 | 4 |
+| Soul cube HUD events | 2237 | 4 |
+| idTeleporter teleport, EV_Fx_Action; func_explosion damage/targets; scripted map reload spawn path | 1086, 1300, 1416, 1685 | 3 |
+| Shockwave, fx_collide, joint binding of animated map entities, func_splat decals, decals in general | 1086, 1416-1419 | 6 |
+| `allowDrop` | 754 | 6 |
+| Hotload during play stops weapons | 771 | 6 |
+| Perf: weapon tick strings, P-perf leftovers, two-sided cost, brass ray cost, 64-casing cost, soul cube tick cost, screen-reading particle copy, 2d3 baseline | 851, 875, 1678, 1687, 1708, 1711, 1912-1930, 2102, 2117, 2240, 2262 | 6 |
+| T2 packaged/spawn-menu/asset-browser checks; doom3_pos untested paths; camera track recording; crosshair centre | 1777, 1780, 1915, 1938 | 6 |
+| Fidelity track (see U1): F2/F3 start-room darkness and 0018 dim light (re-measure after 875cdfe1), vibrancy, 0021 shadow shapes, 0002 fan corner, 0019 swinging lamp, 0014 strip, door slab, offset MapInstance lighting, ASE smoothing/tangent frames, F7/F8/F5/F4/F4b leftovers, S2 one-sided casters, V1/V2 leftovers, D1 MP, MP1 leftovers, GUI dirt layer/pinker panel, main menu, 0005 grid, 0011 blink, G1 inferred, per-player cursor MP, sky under fire corridor, tram far wall, casters outside light box, `start_open` portals, mirror stage 3 and mirror tool tests (8080, map change, keys, MP, alignment, small UI items, hotload hang, ConVars), mirror parts 4-9 and dhewm3 extras, fragchamber cost, moved lights' areas, model caches across restart | 1440-2097 | fidelity track / 6 |
+
+## DROP (settled)
+
+| Item | PLAN line | Settled by |
+|---|---|---|
+| 2b feel package and feel sign-off; brass view-kick tilt | 525, 532, 760, 2119, 2163-2184 | 525, 9ec8f869 (user: skipped) |
+| Grenade angular velocity / tumble | 1184, 1218, 2099, 2105 | 2107, 488b6d11 (read by me) |
+| Weapon GUIs, BFG GUI, setGuiParm | 531, 741, 749, 761, 961 | 372a0225, 3bd4b63f |
+| Soul cube, sys.spawn, BFG beams | 532, 759, 762, 1184, 1216 | df5e2658 |
+| RoE weapons; client reserve order; base weapons since the clip change | 532, 2263, 2264 | f31dd4ee, 0cc5559b, ab521494 |
+| Brass; brass MP on a Doom 3 map; cap read back | 532, 760, 2102, 2116 | 21a59709, 3f6ec9f1, 2107 |
+| 2e holds started; spine/axes/crouch/jump planning items | 529, 2134, 2152 | 222cd94a, 2de26bd5 |
+| World model joints/animation on proxies, MG/CG world models in MP, fists/grenade world models, roll, late turn, bind pose before first frame | 532, 722, 957, 960, 968, 991, 993, 999 | 4fc37a3e, d15ad2b5, 2276 user decision |
+| OwnerDied, WeaponStolen, NetCatchup, WEAPON_NET*, netReload | 609, 725, 752, 2280, 2510 | 4fc37a3e, 566 |
+| setShaderParm/setColor, setLightParm, setJointAngle, isInvisible, getPreviousWeapon, clip clamp | 741-755 | 1b5c1e8d, 4fc37a3e, 1ab9ebbf, 0cc5559b, code |
+| PDA as a weapon, objectives box, black view-model screen, list scrolling/tabs, email body scrolling | 763, 2211-2222, 2290, 2460 | 1ab9ebbf, 089855a7, 372a0225, 89dcc12a, 81644212 |
+| Powerups owed; invulnerability ring; artifact 999+ | 2265, 2274, 2284 | 0c1c6f79, 4ff88912, 4fc37a3e, cb1bbb05 |
+| Own first-person body shadow; face-normal offset darkening; view weapons in body sun shadow | 832, 871, 885, 2355 | 4ff88912, 678ac99a |
+| See-through squares, floating world model, muzzle quads hidden | 805, 887, 906-911 | 1b5c1e8d |
+| Tracers, invisible bolts, live material per bolt, trail offset, particle 0 behind wall, BFG spin phase, proxy pull-back | 1179-1213, 1105, 1160 | 38686847, c9d857df, a6674f93, d2c4ff99, 7b4c06e4, 2108 |
+| Added-particle brightness, smoke darkness, AL1 brighter, smoke on bright background, hh_fire1 | 528, 1028-1031, 1137, 1150, 1233, 1401-1412, 1715 | 8d064e8d, 875cdfe1 (user) |
+| Projectile collision size; rocket launch point; rocket explosion look | 1679, 1686, 1695, 1725 | 3f6ec9f1, c9d857df, 08de556a |
+| Ricochet surfaces; client ricochet/melee; slowed rockets x -857; chaingun smoke clock | 1033, 1739, 1741, 1754 | 7b4c06e4, 2fdfe16d, 1740 |
+| Muzzle flash lobes, plasma ring flat, muzzle light blink, light shadows | 2087, 2090, 2091, 1699 | e54c32fb, a6674f93, babb31b7, 67c74493 |
+| P2 owed sparks MP, regression diffs, teleporter stripes, package build, flashes on clients | 1232, 1427-1432 | 1685, 1705-1708, 1750 |
+| Specular triangles; noselfshadow; LWO normals; exp_barrel crease | 1663, 1713, 1591, 1589, 886 | 962af899, 5574b512, dd0dd36b |
+| Sky seams; light texture matrices; parallel lights; light_origin; backface light; F3 extra shadow | 1558, 1579, 1646 | 30aeec0e, dec5fa87, d34efe18 |
+| Other process/scratch-only notes (rule breaks, old scratch scripts, hooks made internal) | 1091, 1092, 1148, 1235 | notes only |
