@@ -2423,7 +2423,7 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
 
     dhewm3 config hashes (SHA-256 prefixes) unchanged: 413c4eab / d5b3403a / 95fa8c30. All dhewm3 runs went through hidrun.ps1
     on the hidden desktop, and the runners use their own temporary home.
-  - **PDA email body scrolling (2026-12-13; committed).** Reopened by the user. Reviewed by the main session: built (0 errors), read the `Doom3Pda.cs` diff; the rest is the agent's, from Doom3.exe's disassembly (no dhewm3 tool sends wheel, Ctrl+keys or mouse2). Not yet played in the editor. The agent's notes:
+  - **PDA email body scrolling (2026-12-13; committed).** Reopened by the user. **User decision (2026-12-13):** the wheel does not scroll the email body, as in the game. Reviewed by the main session: built (0 errors), read the `Doom3Pda.cs` diff; the rest is the agent's, from Doom3.exe's disassembly (no dhewm3 tool sends wheel, Ctrl+keys or mouse2). Not yet played in the editor. The agent's notes:
 
     The user remembers scrolling an email's text in Doom 3. The body is `editDef DDUBMail2` (wrap 1, readonly 1, 445x170).
     Doom3.exe's disassembly shows the ways it can scroll; the mount now has all of them.
