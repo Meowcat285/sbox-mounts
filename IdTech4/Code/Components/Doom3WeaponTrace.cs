@@ -99,8 +99,12 @@ public sealed class Doom3WeaponTrace
 		{
 			// A client asks the host to start its inventory as a host trace starts its own, and to do its gives at their tic,
 			// so a client's timeline lines up with a host's on the same trace. Switches go through the host as usual. Its
-			// weapon clock goes on as it was (the weapons are new, so no script waits on it).
+			// weapon clock starts at 0 too, as the host's and dhewm3's do: script times are floats (sys.getTime() + a fire
+			// rate), so they round by the clock's size. A client's clock left running (15 s and more since it joined) made
+			// the machinegun's next_attack land a tic early every other shot (every 6 tics where dhewm3 alternates 6 and 7).
+			// The weapons it holds now are taken away by the host's start, so a script waiting on the old clock doesn't matter.
 			HostClientAction( mountIdent, "start", "" );
+			Doom3ScriptSystem.Get( inventory.Scene )?.ResetWeaponClock();
 			Active = run;
 			Log.Info( $"doom3_weapon_trace (client): {trace.DurationTics} tics, writing {label}" );
 			return;
