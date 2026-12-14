@@ -64,11 +64,10 @@ Inferred: clip mask 0x101 read as solid + body, so only the holder is filtered a
 
 ## USER
 
-| # | Item | PLAN line | Options (recommendation first) |
-|---|---|---|---|
-
 **USER items decided (user, 2026-12-14): every row below takes its recommended option.** Brightness-only parts of FIX items are closed (approximate brightness accepted 2026-12-07).
 
+| # | Item | PLAN line | Options (recommendation first) |
+|---|---|---|---|
 | U1 | Where the environment-fidelity track lives (F1-F8, V/S2/D1/G, mirror tooling: ~60 rows below marked "fidelity track") | 1436-2085 | **Decided (user, 2026-12-14): Phase 2 is weapons only; fidelity is its own track.** |
 | U2 | Burn decals (`ballburn01` rocket glow) - "later", no phase named | 1415, 1670, 1681, 1689, 1695, 1701, 1715 | (a, rec.) Phase 6 with all decals; (b) do burn decals now in Phase 2 |
 | U3 | Re-selecting the active weapon while it lowers doesn't cancel; `weaponN_toggle` toggle-select | 767, 780, 2265, 2272 | (a, rec.) accept as known difference (no Sandbox edit); (b) mount reads hotbar input itself |
