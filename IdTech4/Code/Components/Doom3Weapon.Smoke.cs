@@ -46,11 +46,21 @@ public sealed partial class Doom3Weapon
 			smokePreviousMs = Doom3ParticleSystem.SmokeNow;
 			return;
 		}
-		// The game's diversity is a new random number each frame (0x100a6667); it seeds the particles let go in that frame.
-		float diversity = System.Random.Shared.Float( 0, 1 );
-		// Done: cleared, or continuous smoke started again at the current time (whose particle 0 isn't let go, as in the game)
-		if ( !system.EmitSmoke( game, smoke, smokeStartMs, ref smokePreviousMs, diversity, origin, axis ) )
-			smokeStartMs = weapon.ContinuousSmoke ? Doom3ParticleSystem.SmokeNow : 0;
+		// A tic at a time, as the game's weapon update runs once a tic on its steady 16 ms clock: each call lets go what came
+		// due in the 16 ms before it (see Doom3ParticleSystem.MaxSmokeCatchUpMs). The game's diversity is a new random number each frame (0x100a6667); it
+		// seeds the particles let go in that frame. Done: cleared, or continuous smoke started again at that tic (whose
+		// particle 0 isn't let go, as in the game).
+		int now = Doom3ParticleSystem.SmokeNow;
+		// Away longer than a long frame (put away and taken out again): one call for now, as before the tics
+		if ( now - smokePreviousMs > Doom3ParticleSystem.MaxSmokeCatchUpMs )
+			smokePreviousMs = now - Formats.ParticleSmoke.TicMs;
+		while ( smokeStartMs != 0 && smokePreviousMs + Formats.ParticleSmoke.TicMs <= now )
+		{
+			int at = smokePreviousMs + Formats.ParticleSmoke.TicMs;
+			if ( !system.EmitSmoke( game, smoke, smokeStartMs, ref smokePreviousMs, System.Random.Shared.Float( 0, 1 ), origin, axis, at ) )
+				smokeStartMs = weapon.ContinuousSmoke ? at : 0;
+			smokePreviousMs = at;
+		}
 	}
 
 	/// <summary>When the strike smoke started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 for none.</summary>
@@ -87,21 +97,45 @@ public sealed partial class Doom3Weapon
 			return;
 		using ( ScopeStrike.Start() )
 		{
-			if ( !system.EmitSmoke( game, smoke, strikeStartMs, ref strikePreviousMs, System.Random.Shared.Float( 0, 1 ), strikeOrigin, Vector3.Backward, Vector3.Right, Vector3.Down ) )
-				strikeStartMs = 0;
+			// A tic at a time, as the muzzle smoke
+			int now = Doom3ParticleSystem.SmokeNow;
+			if ( now - strikePreviousMs > Doom3ParticleSystem.MaxSmokeCatchUpMs )
+				strikePreviousMs = now - Formats.ParticleSmoke.TicMs;
+			while ( strikeStartMs != 0 && strikePreviousMs + Formats.ParticleSmoke.TicMs <= now )
+			{
+				int at = strikePreviousMs + Formats.ParticleSmoke.TicMs;
+				if ( !system.EmitSmoke( game, smoke, strikeStartMs, ref strikePreviousMs, System.Random.Shared.Float( 0, 1 ), strikeOrigin, Vector3.Backward, Vector3.Right, Vector3.Down, at ) )
+					strikeStartMs = 0;
+				strikePreviousMs = at;
+			}
 		}
 	}
 
 	/// <summary>
-	/// Where the smoke comes from: the <c>barrel</c> joint (else <c>flash</c>) of the view model in first person, else of the
-	/// world model, else the eye.
+	/// Where the smoke comes from: the <c>barrel</c> joint (else <c>flash</c>) of the view model for the player holding it,
+	/// else of the world model, else the eye. In first person the view model's joint where it's drawn, so the smoke starts at
+	/// the barrel on screen; in the holder's own third person where the game has the view model (at the eye plus the model's
+	/// offset, unsquashed, as <see cref="GameBarrel"/>): dhewm3 lets the chainsaw's smoke go at the same place in third person
+	/// as in first, (10.1, -7.0, 54.5) from the feet (doom3-particle-trace <c>smoke_emit</c>, round 7), not at the world model,
+	/// whose model has no <c>barrel</c> or <c>flash</c> joint (here it came from the eye, over the head).
 	/// </summary>
 	bool Muzzle( out Vector3 origin, out Rotation axis )
 	{
-		bool firstPerson = !IsProxy && Holder is PlayerController { ThirdPerson: false };
-		var model = firstPerson && ViewModel.IsValid() ? ViewModel : WorldModel;
+		bool own = !IsProxy && Holder is PlayerController;
+		bool firstPerson = own && Holder is PlayerController { ThirdPerson: false };
 		// Resurrection of Evil's def key smoke_joint (d3xp 0x100BD800) puts it at that joint when the model has it (0x100B9EA6)
 		var smokeJoint = Weapon?.SmokeJoint;
+		if ( own && !firstPerson && ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } view } placed
+			&& ((smokeJoint is not null && view.TryGetBoneTransform( smokeJoint, out var viewBone ))
+				|| view.TryGetBoneTransform( "barrel", out viewBone ) || view.TryGetBoneTransform( "flash", out viewBone )) )
+		{
+			var eyeAt = EyeTransform;
+			var local = view.WorldTransform;
+			origin = eyeAt.Position + eyeAt.Rotation * (placed.Offset + local.PointToLocal( viewBone.Position ));
+			axis = eyeAt.Rotation * (local.Rotation.Inverse * viewBone.Rotation);
+			return true;
+		}
+		var model = firstPerson && ViewModel.IsValid() ? ViewModel : WorldModel;
 		if ( model.IsValid() && model.GetComponent<SkinnedModelRenderer>( true ) is { } renderer
 			&& ((smokeJoint is not null && renderer.TryGetBoneTransform( smokeJoint, out var bone ))
 				|| renderer.TryGetBoneTransform( "barrel", out bone ) || renderer.TryGetBoneTransform( "flash", out bone )) )

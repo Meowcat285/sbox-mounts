@@ -365,10 +365,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	#region Models
 
+	/// <summary>Making the view model: the first raise of each weapon in a session stalls in here (model, materials, screens).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeCreateView = new( "Doom3Weapon.CreateViewModel" );
+
+	/// <summary>Making the model in hands.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeCreateWorld = new( "Doom3Weapon.CreateWorldModel" );
+
 	protected override void CreateViewModel()
 	{
 		if ( ViewModel.IsValid() || IsProxy || Holder is not PlayerController || Weapon is not { } weapon )
 			return;
+		using var scope = ScopeCreateView.Start();
 		if ( Game.Decls.Models.GetValueOrDefault( weapon.ViewModel ?? "" ) is not { } decl || Game.Decls.Resolve( decl ).Mesh is not { } mesh )
 			return;
 		var model = Model.Load( $"mount://{Mount}/{mesh}.vmdl" );
@@ -398,6 +405,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	protected override void CreateWorldModel()
 	{
+		using var scope = ScopeCreateWorld.Start();
 		DestroyWorldModel();
 		var holder = HolderRenderer;
 		if ( !holder.IsValid() || Weapon is not { } weapon )

@@ -2514,6 +2514,162 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 7 (2026-12-13; committed, stopped early for the night)
+
+Reviewed by the main session: full build 0 errors (89 warnings, as committed), checked no sbox/dhewm3 process left; the rest is the agent's. **Next session:** X25, X17, X19, X31, X33, X34, X37, X39, X41; the open parts of X20 and X23; then the USER items (22) and P1's brightness decision with the user. The agent's notes:
+
+
+Scratch `p2close7\`. Changes uncommitted: `Doom3Weapon.Smoke.cs`, `Doom3Particles.cs`, `Doom3Projectile.cs`, `Doom3Weapon.cs`. Build 0 errors, 89 warnings. Sources are marked: dhewm3 (a dhewm3 tool run), disassembly (gamex86.dll), inferred.
+
+#### Chainsaw smoke over the head (review note on round 6's holds sheet)
+- **The smoke left over in the sheet is capture timing.** The real defect was where the smoke starts.
+- dhewm3, third person (`d3\smk1`, `record smoke`):
+  - chainsaw_smoke is let go until the weapon is put away. The last particle is at 10066 ms, between Lower at 9884 and the flashlight's Raise at 10117.
+  - Life is 1.4 s (decl: count 20, time 1.4), so nothing is left by 11.5 s.
+  - The pistol (`d3\smk2`) follows the same rule: 10 of 20 let go, the last at 1966, put away by 2000.
+- Mount (`smk_m.cs`, Mars City 1, third person):
+  - Emission also stops at the switch, and the last particle dies 1.4 s later.
+  - Round 6's `tp.cs` measured from before the trace's tic 0 (about 360 ms early), so its "11.5 s" frame was about 11.2 s in trace time, with about 16 particles still alive.
+- **Placement, fixed.**
+  - In the holder's own third person the mount let the smoke go from the eye, (0, 0, 64) from the feet, because the chainsaw's world model has no `barrel` or `flash` joint.
+  - dhewm3 lets it go at the view model's joint in third person as in first: (10.1, -7.0, 54.5) from the feet (`d3\smk1`, `d3\saw`).
+  - `Doom3Weapon.Muzzle` now uses the view model's joint, placed where the game has it (eye + model offset + joint, unsquashed, as `GameBarrel`) when the holder is the local player in third person.
+  - Measured after the change: (10.2..11.7, -6.2..-7.3, 48..55) from the feet. The height follows the idle animation; the eye is 64 here against the game's 68.25.
+  - Proxies (other players) still use the world model, else the eye. What dhewm3 does for another player's weapon smoke in multiplayer wasn't checked.
+
+#### X10: smoke let go a tic at a time
+- The game:
+  - EmitSmoke (0x10095720) lets go what fell due in the one tic before the call (looks back exactly 16 ms, 0x10095835).
+  - It's called once a tic on the steady 16 ms clock (0x1004333B).
+- The mount let go per frame. Now these step from the last call to now in 16 ms tics, each tic with its own time (and, for trails, its own place and diversity):
+  - weapon muzzle smoke (`UpdateSmoke`)
+  - chainsaw strike smoke (`UpdateStrike`)
+  - wound smoke (`Doom3ParticleSystem.UpdateWounds`)
+  - the trail of projectiles that don't fly straight (`Doom3Projectile.UpdateTrail`). Each tic is placed on the line from last frame's position to this frame's.
+- After a gap over 250 ms (`MaxSmokeCatchUpMs`, e.g. a weapon put away and taken out again) there's one call for now, as before.
+- Measured:
+  - Grenade trail cycles 20/19/19/4 (was 20/19/18). dhewm3: 20/19/19/1; the last cycle is cut by the detonation, whose time differs.
+  - Continuous chainsaw smoke 20, then a steady 19-20 alive.
+  - Pistol 10 of 20 at a switch, as dhewm3.
+  - BFG `bfg_barrel` stage counts 1/1/20/5, at the shot, as dhewm3 (`d3\bfg`).
+- Not exercised:
+  - Wound smoke: converted, but never run.
+  - The client side of the bouncing trail: a multiplayer session was started and then closed when the wrap-up came, before any test.
+
+#### X12: chainsaw strike smoke
+- dhewm3 (`d3\saw2`, wall at 30 units): 20 on the first start, 13 per restart every 100 ms, 19 on the last.
+- `strikesim.py` replays the game's rule (16 ms look-back, decl counts 5/9/8 = 22):
+  - On dhewm3's own 16/17/17 ms clock it gives 19/12/17, within 1 of dhewm3.
+  - On Doom3.exe's steady 16 ms clock it gives 15 per restart at 96 ms and 17 at 112 ms. The first and last systems run whole: 22.
+- So most of dhewm3's lower count per system is its clock losing the particles that fall in its 1 ms gaps, as with the chaingun in P1 (inferred from the replay).
+- Not checked: whether the number of systems in a hold matches. The mount had 8 in the 1 s hold, with 390 ms before its first restart. Count dhewm3's in `d3\saw2` before calling the totals settled.
+- Mount after X10 (Mars City 1, a wall 30 units off): 22 on the first, 17 per restart (restarts every 100 ms), 22 on the last. This is the steady-clock replay's range (15-17; 22 for whole systems).
+- The 261-vs-195 total in the inventory mostly came from the per-frame rule and dhewm3's clock.
+
+#### X11: chaingun first smoke
+- dhewm3 (`d3\smk2`):
+  - Fire state at 6000; first projectile at 6417; first cgmuzzlesmoke at 6433, the next tic.
+  - The systems restart every shot (116.7 ms) with 2,1,2,2,1 particles.
+- Mount (same script, `smkcount.cs`, Mars City 1):
+  - First projectile at 6416; first cgmuzzlesmoke 30-40 ms after it, within a frame or two (the trace and smoke clocks differ by a few ms here).
+  - Restarts per shot with 2 particles each.
+  - Round 3's "mount none" no longer happens.
+- The 1s in dhewm3's pattern look like its clock again (inferred; not replayed).
+
+#### X20: brass
+- **Disassembly** (gamex86 0x100A3140..0x100A333F, idWeapon's brass ejection):
+  - Origin and axis come from the view model's `ejectJointView` joint (0x100A0F60 with "view model" = 1).
+  - Create and Launch the `def_ejectBrass` debris.
+  - Then linear velocity = (viewAxis forward + left + up) × 40, through physics vfunc 0x88.
+  - Angular velocity = one crandom × a constant on all three world components, (s, s, s), through vfunc 0x8C.
+  - Constants read from the dll: 3.0517578e-05 (1/32768), 0.5, 10.0, and 40.0 for the speed. So s ∈ [-10, 10).
+  - The mount does the same: v0 = (40, 40, 40) in view axes, and ω = (s, s, s) with s ∈ [-10, 10).
+- dhewm3 (`d3\brass`, doom3-physics-trace `record physics type:idDebris`):
+  - Spawn, from the eye in view axes (forward, left, up): pistol 11.56, -5.36, -2.77; shotgun 3.40, -2.37, -3.39; machinegun 10.2..10.8, -3.4..-4.0, -6.9..-8.3. v0 = (40, 40, 40).
+  - The first ω recorded spins mostly about the casing's long axis, |ω| 0.98..8.14 (shotgun 4.7). It isn't (s, s, s).
+  - Slide after landing: pistol and machinegun 5.3..30.7, shotgun 89.1. Life 179 tics.
+- Mount (`brass_m.cs`, the same script, Mars City 1):
+  - Spawn: pistol 9.78, -3.80, -2.88; shotgun 5.82, -1.70, -2.65; machinegun 8.8, -1.45, -6.39.
+  - |ω| 4.1..15.8. Slide 1.5..9.2, shotgun 10.2.
+- Spawn: unresolved.
+  - The mount's pistol value equals the md5 `eject` joint of the *idle* pose (frame 13: 9.78, -3.80, -2.87, by `md5joint.py`).
+  - But dhewm3 shows `fire` frame 1 playing at the eject tic, where the joint is 7.4-9.0 forward.
+  - The mount's shotgun value isn't fire1's frames 15-17 joint (8.9 forward) either.
+  - Leads:
+    - The mount may sample a stale or blended pose.
+    - The game's offset varies per weapon. The BFG's game-placed barrel (`barrel.cs`) is 27.1, -7.2, -8.7 from the eye at idle, against dhewm3's smoke at 24.2, -7.3, -4.4 at the shot. That was a different pose, so this is not settled.
+- Spin and slide:
+  - The launch is the same as the mount's: s ∈ ±10, measured from the dll constants.
+  - So dhewm3's smaller spin (|ω| ≤ 8.1, mostly about the long axis) and its longer slides come from the game's rigid-body integration after launch: friction and inertia. s&box's physics doesn't reproduce that. Not changed.
+- Pending eject across a switch: moot for the base weapons.
+  - dhewm3: a switch asked during the shotgun's fire took effect only after Fire ended (Lower at 6134), and the eject came at 5650.
+  - Every base weapon's fire state outlasts its eject delay: pistol 267 ms vs 10, shotgun 1134 vs 650 (dhewm3 trace plus the weapon scripts).
+- Joiner's casing: not tested (no multiplayer session this round).
+
+#### X24: plasma haze placement
+- The trail particles' places match dhewm3 (`d3\plasma` vs the mount on flatgrass): forward offsets 36.2, 90.8/95.0, 145.4/141.2, 200.0... The every-other-particle differences are dhewm3's 16/17 ms tics. This is the straight path, which already stepped per tic before this round.
+- The plasma muzzle smoke starts at 23.0 forward, 3.3 right, 6 below the eye, against dhewm3's 22.9, 4.2 right, 8.2 below the eye. The eye is 64 here against 68.25.
+- How the haze looks wasn't compared: that is the drawing and brightness, which wait on P1's brightness decision.
+
+#### X23: BFG (non-brightness parts), reference recorded, mount not compared
+- dhewm3 (`d3\bfg`, particle dumps at 1.70 and 2.00 s, game 1716 / 2016) shows the muzzle is the `bfg_barrel` smoke system at (24.2, -7.3, -4.4) from the eye:
+  - Stage 0 `caco_shot2`, size 16 at 0.1 s, colour (0.07, 1, 0.39); 49 at 0.4 s.
+  - Stage 1 `caco_shot2`, size 12.8, colour (0.30, 1, 0.75).
+  - Stage 2 `spark_colorme`: 20 aimed particles, size 0.4 at 0.1 s, trails 0.
+  - Stage 3 `dustcloud`: 5 view particles.
+- That's the reference for the hot spot (stages 0 and 1) and for the streaks (stage 2).
+- Mount (`smkcount.cs`, same script, flatgrass):
+  - Same stage counts (1/1/20/5) and timing.
+  - Origin 27.0, -5.8, -7.3 from the eye: 2.8 forward, 1.5 left and 2.9 below dhewm3's. In first person the mount uses the drawn barrel joint.
+- The streaks' drawn geometry (length, aim) and the hot spot's shape weren't compared.
+
+#### X35: first-use stall, profiled
+- New profiler scopes: `Doom3Weapon.CreateViewModel` and `Doom3Weapon.CreateWorldModel`.
+- Fresh, never-hotloaded editor, Mars City 1 (`first.cs`, engine profiler capture). The stall is the first raise of each weapon in a session, not the shot:
+  - Rocket launcher raise: frame 397 ms. CreateViewModel 244 (self 243: the model load), CreateWorldModel 141, of which `Doom3Holds.Build` is 111.
+  - Plasma gun raise: frame 291 ms. CreateWorldModel 210 (self 110), CreateViewModel 55.
+  - A give through MCP: CreateViewModel 155.
+- The first rocket detonation frame was about 50 ms (round 7's earlier capture: `Doom3Projectile.FixedUpdate` 31).
+- A fix needs a design choice:
+  - loading on give, or at map load for the weapons a map has, or asynchronously;
+  - caching `Doom3Holds` per game across sessions.
+- Left for the user (LATER, perf).
+
+#### Not reached this round (stopped at the coordinator's wrap-up)
+- Not reached: X25 (needs a real roof edge), X17, X19, X31, X33, X34, X37, X39, X41.
+- Started but not finished:
+  - X23: drawn streaks and hot spot shape.
+  - X20: spawn placement, and the joiner's casing.
+  - X12: dhewm3's number of systems in a hold.
+  - Other players' chainsaw smoke in multiplayer. Proxies still use the world model, else the eye, so the over-the-head look likely remains for other players. Get dhewm3's answer with `doom3-mp-run` first.
+- A packaged host and client were started on flatgrass for X17, X19, the joiner's casing and the client trail path. They were closed at the wrap-up before any test.
+
+#### Regression
+- Mars City 1, four weapons, two poses (`shots4\r7_*` vs `p2close5\shots4\r6_*`): mean difference 0.00-0.46 of 255.
+- Flatgrass, at (295, -2013, 0): 0.23-1.07.
+  - The scene now spawns at random spawn points on the roof, so the position has to be given. Round 6's wasn't written down; this one matches its view.
+  - Earlier rounds' range was 0.01-1.25.
+- PDA: the 29 scroll cases are identical to round 6's (`2d3\pdah` harness, `pda_scroll7` vs `p2close5\pda_scroll6`).
+
+#### Housekeeping
+- Steam's `mounts\IdTech4` was repackaged this round (pkg.sh, 21:46, log `pkg7.log`). It holds this round's code, including the profiler scopes.
+- All sbox processes I started are closed.
+- dhewm3 config hashes unchanged: 413C4EAB / D5B3403A / 95FA8C30.
+
+#### Tool notes
+- `record smoke` in third person gives the smoke's origins. The test room's +X is a corridor: face -X (teleport -470 0 0, yaw 180) for a wall.
+- doom3-physics-trace `record physics type:idDebris` gives brass ω and slides directly.
+- The mount's weapon trace starts its tic 0 about 300-360 ms after `Doom3WeaponTrace.Begin` returns. Scene-time captures are early in trace time.
+- `profiler_call_tree` truncates at its limit; go into child span indexes.
+- A weapon's first raise in a session stalls about 300 ms, which skews the mount trace's clock against `SmokeNow`. Run a trace twice and use the second run.
+- `rdf.py <dll> <va...>` reads floats at virtual addresses.
+- Flatgrass: the editor's `scenes/sandbox.scene` spawns on a roof at random points. Give a position (295 -2013 0) to `baseline4.sh`.
+- The scratch scripts:
+  - `smkcount.cs` lists every smoke particle of a weapon trace script, with trace events.
+  - `towall.cs` puts the player 30 units from the wall it faces.
+  - `brass_m.cs` follows casings.
+  - `md5joint.py` gives a joint's model-space position per md5anim frame.
+
 ### Phase 2 close-out, round 6 (2026-12-13; committed)
 
 Reviewed by the main session: full build 0 errors (89 warnings, as committed), skimmed the held-object flags diff, looked at `p2close5\holds_sheet.png` (plasma, BFG, chainsaw and flashlight poses match dhewm3's; the mount's chainsaw smoke still hangs over the head in the flashlight frames where dhewm3 shows none: possibly leftover smoke from the earlier chainsaw shot, not checked), checked no sbox/dhewm3 process left; the rest is the agent's. The agent's notes:

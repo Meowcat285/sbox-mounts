@@ -292,15 +292,24 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// The same with axes that needn't be a rotation: the chainsaw's strike smoke goes along the negated identity (see
 	/// <see cref="Doom3Weapon"/>'s strike smoke), which turns no way a rotation can.
 	/// </summary>
-	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, ref int previousMs, float diversity, Vector3 origin, Vector3 axisX, Vector3 axisY, Vector3 axisZ )
+	internal bool EmitSmoke( IdTech4Mount mount, string particle, int startMs, ref int previousMs, float diversity, Vector3 origin, Vector3 axisX, Vector3 axisY, Vector3 axisZ, int nowMs = int.MinValue )
 	{
 		if ( mount is null || string.IsNullOrEmpty( particle ) || Application.IsDedicatedServer || FindSmoke( mount, particle ) is not { } entry )
 			return false;
-		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axisX, axisY, axisZ, SmokeNow );
+		return entry.Smoke.Emit( startMs, ref previousMs, diversity, origin, axisX, axisY, axisZ, nowMs == int.MinValue ? SmokeNow : nowMs );
 	}
 
 	/// <summary>The <c>previousMs</c> of a smoke system started at <paramref name="startMs"/>: as if called a tic before.</summary>
 	internal static int StartSmoke( int startMs ) => startMs - ParticleSmoke.TicMs;
+
+	/// <summary>
+	/// The longest gap a smoke system that lets go a tic at a time catches up on, tic by tic. Callers step from their last
+	/// call to now in <see cref="ParticleSmoke.TicMs"/> steps, as the game's code that lets smoke go runs once a tic on its
+	/// steady 16 ms clock (gamex86.dll 0x1004333b; EmitSmoke looks back exactly one tic, 0x10095835): a frame here isn't a
+	/// tic, and a system that restarts or ends between two tics lets go only what the game's tics would. After a longer gap
+	/// (the weapon put away and taken out again) there's one call for now, as there was before the tics.
+	/// </summary>
+	internal const int MaxSmokeCatchUpMs = 250;
 
 	/// <summary>
 	/// A wound's smoke (gamex86.dll idEntity::AddDamageEffect 0x10023523 keeps the damage's <c>smoke_wound_*</c> system,
@@ -338,8 +347,19 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 			if ( wound.Target.IsValid() )
 				wound.World = wound.Target.WorldTransform.WithScale( 1 ).ToWorld( wound.Local );
 			var at = wound.World;
-			// The diversity is crandom here (0x100201c8..0x100201e6: (rand / 32768 - 0.5) * 2), not 0..1 as for trails
-			if ( !EmitSmoke( wound.Mount, wound.Particle, wound.StartMs, ref wound.PreviousMs, System.Random.Shared.Float( -1, 1 ), at.Position, at.Rotation ) )
+			// A tic at a time (see MaxSmokeCatchUpMs). The diversity is crandom here (0x100201c8..0x100201e6:
+			// (rand / 32768 - 0.5) * 2), not 0..1 as for trails
+			int now = SmokeNow;
+			if ( now - wound.PreviousMs > MaxSmokeCatchUpMs )
+				wound.PreviousMs = now - ParticleSmoke.TicMs;
+			bool done = false;
+			while ( !done && wound.PreviousMs + ParticleSmoke.TicMs <= now )
+			{
+				int tic = wound.PreviousMs + ParticleSmoke.TicMs;
+				done = !EmitSmoke( wound.Mount, wound.Particle, wound.StartMs, ref wound.PreviousMs, System.Random.Shared.Float( -1, 1 ), at.Position, at.Rotation, tic );
+				wound.PreviousMs = tic;
+			}
+			if ( done )
 				wounds.RemoveAt( i );
 		}
 	}

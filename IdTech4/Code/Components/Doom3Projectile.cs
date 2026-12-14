@@ -115,6 +115,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	int trailPreviousMs;
 	/// <summary>Whether its trail hasn't let go of anything yet.</summary>
 	bool firstTrail;
+	/// <summary>Where a trail that doesn't fly straight was last frame, and when (its tics in between are placed on the line).</summary>
+	Vector3 trailLastPosition;
+	int trailLastMs;
 	/// <summary>When it arrived on this machine, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds.</summary>
 	int launchMs;
 
@@ -165,13 +168,30 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		}
 		// Here the first frame's move is however long that frame was (1.1 units in one logged run), so particle 0 is put a
 		// tic out from the launch point the host synced.
-		var from = WorldPosition;
+		var here = WorldPosition;
 		if ( firstTrail && LaunchVelocity.Length > 0.01f )
-			from = LaunchOrigin + LaunchVelocity * tic;
+			here = LaunchOrigin + LaunchVelocity * tic;
+		int now = Doom3ParticleSystem.SmokeNow;
+		if ( now - trailPreviousMs > Doom3ParticleSystem.MaxSmokeCatchUpMs )
+			trailPreviousMs = now - Formats.ParticleSmoke.TicMs;
+		if ( firstTrail )
+			trailLastMs = int.MinValue;
 		firstTrail = false;
-		// A new random diversity each frame (random 0..1, 0x1008a69a)
-		if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), from, Rotation.LookAt( back ) ) )
-			trailStartMs = Doom3ParticleSystem.SmokeNow;
+		// A tic at a time, as the straight ones (a bouncing grenade's trail let go a frame at a time: 20/19/18 particles in
+		// its three cycles against dhewm3's 20/19/19/1), each tic's particles where the projectile was then, on the line
+		// from last frame's place to this one's. A new random diversity each tic (random 0..1, 0x1008a69a).
+		var along = Rotation.LookAt( back );
+		while ( trailPreviousMs + Formats.ParticleSmoke.TicMs <= now )
+		{
+			int at = trailPreviousMs + Formats.ParticleSmoke.TicMs;
+			var origin = trailLastMs == int.MinValue || now <= trailLastMs ? here
+				: Vector3.Lerp( trailLastPosition, here, Math.Clamp( (at - trailLastMs) / (float)(now - trailLastMs), 0, 1 ) );
+			if ( !system.EmitSmoke( Game, smoke, trailStartMs, ref trailPreviousMs, System.Random.Shared.Float( 0, 1 ), origin, along, at ) )
+				trailStartMs = at;
+			trailPreviousMs = at;
+		}
+		trailLastPosition = here;
+		trailLastMs = now;
 	}
 
 	/// <summary>
