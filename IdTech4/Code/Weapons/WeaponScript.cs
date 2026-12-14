@@ -590,8 +590,20 @@ public sealed class WeaponScript : IScriptEventHandler
 			World.StartSound( HumSound, SoundChannel.Body );
 	}
 
-	/// <summary>The weapon's <c>snd_hum</c>, which plays while it's ready and not firing (0x100a4c66).</summary>
-	string HumSound => World.Key( "snd_hum" ) is { Length: > 0 } hum ? hum : null;
+	/// <summary>
+	/// The weapon's <c>snd_hum</c>, which plays while it's ready and not firing (0x100a4c66). Looked up once: it's read every
+	/// frame the weapon isn't ready, and the lookup made a new string each time.
+	/// </summary>
+	string HumSound => humLooked ? hum : LookUpHum();
+
+	string hum;
+	bool humLooked;
+
+	string LookUpHum()
+	{
+		humLooked = true;
+		return hum = World.Key( "snd_hum" ) is { Length: > 0 } key ? key : null;
+	}
 
 	/// <summary>
 	/// UpdateScript (0x100a2470): the state asked for is gone to, the thread run, and as long as it ends or asks for another

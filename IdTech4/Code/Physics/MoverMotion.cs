@@ -301,7 +301,19 @@ public sealed class MoverMotion
 		return motion.ValueAt( end ) + motion.SpeedAt( end ) * ((time - end) * 0.001f);
 	}
 
-	public bool IsMoving => LinearMotion.IsMoving || Spline is not null;
+	/// <summary>
+	/// Whether its position changes: on a curve, or on a spline that hasn't reached its end. A spline that ended stays where
+	/// it ended (dhewm3, `review1\probe1`: origin and angles unchanged from the end tic on), so it isn't moving any more and
+	/// isn't placed again each physics step.
+	/// </summary>
+	public bool IsMoving => LinearMotion.IsMoving || Spline is not null && !Spline.IsDoneAt( Time );
+
+	/// <summary>
+	/// The script's <c>isMoving</c> (0x1005b0c0): whether its position is on a curve. A spline isn't (its curve drives the
+	/// position, not a linear extrapolation): dhewm3 gives 0 all through a spline and after it (`review1\probe1`, "SP" lines),
+	/// and 1 for a move whose time rounds to 0, which never ends ("ZS", `review1\probe2`).
+	/// </summary>
+	public bool IsMovingForScript => LinearMotion.IsMoving;
 	public bool IsRotating => AngularMotion.IsMoving;
 
 	/// <summary>Times are rounded up to whole 16 ms frames (0x100f39b0).</summary>

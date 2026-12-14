@@ -735,6 +735,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( string.IsNullOrWhiteSpace( shader ) )
 			return;
 		TraceSoundStart( shader, channel );
+		if ( destroying )
+			return;
 		// One the others' copies of the world model play from its own animation (the plasma gun's fire, reload and dry fire,
 		// which the game starts on both models, `2d4\d3\plasma_snd`) is kept here, so nobody hears it twice.
 		if ( WorldModelPlays( shader ) )
@@ -779,10 +781,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		return name is not null && Game?.FindSoundShader( name ) is { IsLooping: true };
 	}
 
+	/// <summary>
+	/// The script's <c>stopSound</c>: traced always, sent to every machine only if something plays on that channel here.
+	/// The plasma gun stops its hum every frame it isn't ready (WeaponScript, PresentWeapon 0x100a685d), which sent
+	/// 60 stops a second to everyone. A sound on a channel is started on every machine by the owner (or, for those its
+	/// world model plays, also here), so nothing playing here means there's nothing for the others to stop either.
+	/// </summary>
 	void StopSound( int channel )
 	{
 		TraceSoundStop( channel );
-		BroadcastStop( channel );
+		if ( channels.TryGetValue( Weapons.SoundChannel.Name( channel ), out var handle ) && handle.IsValid() )
+			BroadcastStop( channel );
 	}
 
 	[Rpc.Broadcast]

@@ -296,8 +296,13 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 		{
 			case "time":
 				// 0x1005af70: the time replaces the speed.
+				// A script error in the game (dhewm3, `review1\probe1`: script_error, the map stops), so the thread ends here
+				// as other script errors end it. A time of 0 would make a move that never ends.
 				if ( call.Float( 0 ) <= 0 )
-					call.Runtime.Warn( call.Thread, "Cannot set time less than or equal to 0." );
+				{
+					call.Runtime.Fail( call.Thread, "Cannot set time less than or equal to 0." );
+					return true;
+				}
 				m.Speed = 0;
 				m.MoveTime = MoverMotion.Milliseconds( call.Float( 0 ) );
 				return true;
@@ -362,8 +367,8 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 				m.StopRotating();
 				return true;
 			case "isMoving":
-				// 0x1005b0c0 / 0x1005b0f0: whether its position or angles are on a curve at all.
-				call.Return( m.IsMoving );
+				// 0x1005b0c0 / 0x1005b0f0: whether its position or angles are on a curve at all (not a spline, see IsMovingForScript).
+				call.Return( m.IsMovingForScript );
 				return true;
 			case "isRotating":
 				call.Return( m.IsRotating );

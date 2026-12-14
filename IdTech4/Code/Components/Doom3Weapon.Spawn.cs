@@ -1,3 +1,4 @@
+using IdTech4.Formats;
 using IdTech4.Scripting;
 using IdTech4.Weapons;
 
@@ -129,6 +130,13 @@ public sealed partial class Doom3Weapon
 		return (parm + weaponNow - now).ToString( System.Globalization.CultureInfo.InvariantCulture );
 	}
 
+	/// <summary>
+	/// On the host: a client's weapon script spawned something. A static RPC takes any caller, so from a client it's taken
+	/// only for an entityDef that a weapon of theirs names by a <c>def_</c> key (the scripts spawn <c>getKey( "def_overcharge" )</c>
+	/// and <c>getKey( "def_explode_inhand" )</c>, weapon_bfg.script and weapon_handgrenade.script), held now or when they
+	/// died moments ago (the grenade in the hand kills its holder before this arrives), placed near that holder's eye, and
+	/// with no keys but its class, origin and shader parms (what <see cref="SendSpawns"/> sends).
+	/// </summary>
 	[Rpc.Host]
 	static void HostSpawn( string mount, int id, string keyText, float weaponNow )
 	{
@@ -142,6 +150,12 @@ public sealed partial class Doom3Weapon
 			if ( tab > 0 )
 				keys[line[..tab]] = line[(tab + 1)..];
 		}
+		var caller = Rpc.Caller;
+		if ( caller is not null && !caller.IsHost && !MaySpawn( scene, game, caller, keys ) )
+		{
+			Log.Warning( $"Doom 3: refused a spawn of {keys.GetValueOrDefault( "classname" )} from {caller.DisplayName}: no weapon of theirs spawns it there" );
+			return;
+		}
 		if ( keys.TryGetValue( "shaderParm4", out var offset ) )
 			keys["shaderParm4"] = ToGameClock( scene, offset, weaponNow );
 		using ( scene.Push() )
@@ -151,6 +165,44 @@ public sealed partial class Doom3Weapon
 		}
 	}
 
+	/// <summary>Whether a client's spawn request is one its weapon's script could make (see <see cref="HostSpawn"/>).</summary>
+	static bool MaySpawn( Scene scene, IdTech4Mount game, Connection caller, Dictionary<string, string> keys )
+	{
+		var className = keys.GetValueOrDefault( "classname" );
+		if ( string.IsNullOrWhiteSpace( className ) || !keys.TryGetValue( "origin", out var originText ) )
+			return false;
+		foreach ( var key in keys.Keys )
+			if ( !key.Equals( "classname", StringComparison.OrdinalIgnoreCase ) && !key.Equals( "origin", StringComparison.OrdinalIgnoreCase )
+				&& !key.StartsWith( "shaderParm", StringComparison.OrdinalIgnoreCase ) )
+				return false;
+		var origin = Doom3EntityEvents.Vector( originText );
+		if ( origin.IsNaN || origin.IsInfinity )
+			return false;
+		foreach ( var weapon in scene.GetAllComponents<Doom3Weapon>() )
+		{
+			if ( weapon.Network.Owner?.Id == caller.Id && weapon.Holder is PlayerController holder
+				&& string.Equals( weapon.Mount, game.Ident, StringComparison.OrdinalIgnoreCase )
+				&& SpawnsDef( game, weapon.Definition, className ) && origin.Distance( holder.EyeTransform.Position ) <= RequestReach )
+				return true;
+		}
+		return GrantFor( caller, game.Ident ) is { } grant && SpawnsDef( game, grant.Weapon, className ) && origin.Distance( grant.Eye ) <= RequestReach;
+	}
+
+	/// <summary>Whether a weapon's entityDef names a class by one of its <c>def_</c> keys (its own or inherited).</summary>
+	static bool SpawnsDef( IdTech4Mount game, string weaponDef, string className )
+	{
+		if ( weaponDef is null || game.Decls.Entities.GetValueOrDefault( weaponDef.ToLowerInvariant() ) is not { } entity )
+			return false;
+		foreach ( var value in WeaponDecls.WithPrefix( game.Decls, entity, "def_" ).Values )
+			if ( string.Equals( value?.Trim(), className.Trim(), StringComparison.OrdinalIgnoreCase ) )
+				return true;
+		return false;
+	}
+
+	/// <summary>
+	/// A later change to what a client's weapon spawned (its origin, a parm, its removal). Only ever reaches entities spawned for
+	/// the same caller (<see cref="spawnedFor"/> is keyed by the caller's connection), which <see cref="HostSpawn"/> checked.
+	/// </summary>
 	[Rpc.Host]
 	static void HostSpawnedEvent( int id, string what, string value, float weaponNow )
 	{

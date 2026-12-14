@@ -376,34 +376,102 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			int now = GameTime;
 			inFrame = true;
 			using var frameScope = ScopeFrame.Start();
-			FrameTrace?.Invoke( frame, now );
-			using ( ScopeFx.Start() )
-				RunFx( now );
-			if ( runs )
-				using ( ScopePosted.Start() )
-					ServicePosted( now );
-			using ( ScopePhysics.Start() )
+			// Each step on its own: one that throws mustn't skip the others, later frames or the rest of the update, nor
+			// leave the frame marked as running (EventTime reads inFrame).
+			try
 			{
-				// Copied first (a mover may come or go as one runs), into lists kept for it: a new array every game frame
-				// before (Doom3Scripts.MoverPhysics was ~0.3 MiB per 2 s idle on Alpha Labs 1).
-				physicsNow.Clear();
-				physicsNow.AddRange( physics );
-				foreach ( var mover in physicsNow )
-					if ( mover is Component { IsValid: true } && (runs || mover.RunsEverywhere) )
-						mover.RunPhysics( now );
-				physicsNow.Clear();
-				rotatersNow.Clear();
-				rotatersNow.AddRange( rotaters );
-				foreach ( var rotater in rotatersNow )
-					if ( rotater.IsValid() )
-						rotater.RunFrame( frame );
-				rotatersNow.Clear();
+				try
+				{
+					FrameTrace?.Invoke( frame, now );
+				}
+				catch ( Exception ex )
+				{
+					Failed( "the frame trace", ex );
+				}
+				using ( ScopeFx.Start() )
+				{
+					try
+					{
+						RunFx( now );
+					}
+					catch ( Exception ex )
+					{
+						Failed( "running fx", ex );
+					}
+				}
+				if ( runs )
+				{
+					using ( ScopePosted.Start() )
+					{
+						try
+						{
+							ServicePosted( now );
+						}
+						catch ( Exception ex )
+						{
+							Failed( "posted events", ex );
+						}
+					}
+				}
+				using ( ScopePhysics.Start() )
+				{
+					// Copied first (a mover may come or go as one runs), into lists kept for it: a new array every game frame
+					// before (Doom3Scripts.MoverPhysics was ~0.3 MiB per 2 s idle on Alpha Labs 1).
+					physicsNow.Clear();
+					physicsNow.AddRange( physics );
+					foreach ( var mover in physicsNow )
+					{
+						if ( mover is not Component { IsValid: true } || !(runs || mover.RunsEverywhere) )
+							continue;
+						try
+						{
+							mover.RunPhysics( now );
+						}
+						catch ( Exception ex )
+						{
+							Failed( $"{mover.GetType().Name}'s physics", ex );
+						}
+					}
+					physicsNow.Clear();
+					rotatersNow.Clear();
+					rotatersNow.AddRange( rotaters );
+					foreach ( var rotater in rotatersNow )
+					{
+						if ( !rotater.IsValid() )
+							continue;
+						try
+						{
+							rotater.RunFrame( frame );
+						}
+						catch ( Exception ex )
+						{
+							Failed( "a rotater's frame", ex );
+						}
+					}
+					rotatersNow.Clear();
+				}
+				if ( runs )
+				{
+					using ( ScopeThreads.Start() )
+					{
+						foreach ( var runtime in runtimes.Values )
+						{
+							try
+							{
+								runtime.RunFrame( time );
+							}
+							catch ( Exception ex )
+							{
+								Failed( "a script runtime's frame", ex );
+							}
+						}
+					}
+				}
 			}
-			if ( runs )
-				using ( ScopeThreads.Start() )
-					foreach ( var runtime in runtimes.Values )
-						runtime.RunFrame( time );
-			inFrame = false;
+			finally
+			{
+				inFrame = false;
+			}
 		}
 		frameAt = GameClock( Time.NowDouble ) - accumulated;
 
@@ -411,13 +479,30 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( DrawTime() is var drawTime and >= 0 )
 			using ( ScopePlaceMovers.Start() )
 				foreach ( var item in physics )
-					if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
+				{
+					if ( item is not Doom3Mover { IsValid: true } mover || !(runs || mover.RunsEverywhere) )
+						continue;
+					try
+					{
 						mover.PlaceForDrawing( (float)drawTime );
+					}
+					catch ( Exception ex )
+					{
+						Failed( "placing a mover for drawing", ex );
+					}
+				}
 
 		if ( globalsDirty )
 		{
 			globalsDirty = false;
-			NotifyGlobals();
+			try
+			{
+				NotifyGlobals();
+			}
+			catch ( Exception ex )
+			{
+				Failed( "sending globals", ex );
+			}
 		}
 
 		// On every machine, by the game time of the last frame, as the game draws by it.
@@ -438,6 +523,16 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			if ( !keep )
 				animated.RemoveAt( i );
 		}
+	}
+
+	/// <summary>What has failed in <see cref="Update"/>, each warned of once (it would fail again every frame).</summary>
+	readonly HashSet<string> failures = [];
+
+	/// <summary>A step of the update threw: warned once per step, and the update goes on with the next.</summary>
+	void Failed( string what, Exception ex )
+	{
+		if ( failures.Add( what ) )
+			Log.Warning( $"Doom 3: {what} failed (reported once): {ex}" );
 	}
 
 	// ---- Weapons
@@ -1019,6 +1114,20 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			return;
 		entities.Remove( entity.EntityName );
 		spawned.Remove( entity.EntityName );
+	}
+
+	/// <summary>
+	/// Every entity of a name that's there (enabled), in every map of the scene, added to a list: the same set a scan of the
+	/// scene's enabled entities gave, from the name index (entities register when enabled or refreshed from the host, and
+	/// leave when disabled or forgotten), so activating a target doesn't look at every entity.
+	/// </summary>
+	internal void AllNamed( string name, List<Doom3Entity> into )
+	{
+		if ( string.IsNullOrEmpty( name ) || !entities.TryGetValue( name, out var list ) )
+			return;
+		foreach ( var entity in list )
+			if ( entity.IsValid() && entity.Active )
+				into.Add( entity );
 	}
 
 	/// <summary>

@@ -14,8 +14,22 @@ namespace IdTech4;
 /// Everything a click or a look does goes through <see cref="Doom3Gui.Send"/>, so it reaches the host and every client.
 /// It also keeps every GUI in the scene by its <see cref="Doom3Gui.Key"/>, for the events that come over the network.
 /// </summary>
-public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>
+public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.INetworkListener
 {
+	/// <summary>
+	/// On the host: someone left. The GUIs they had focused lose their focus as if their view had left them, so one they
+	/// alone looked at deactivates (and that reaches every client and later joiners' history); before, it stayed active for
+	/// everyone for good. The engine tells the scene's systems as well as its components (it indexes both).
+	/// </summary>
+	void Component.INetworkListener.OnDisconnected( Connection channel )
+	{
+		if ( channel is null )
+			return;
+		foreach ( var gui in guis.ToArray() )
+			if ( gui.IsValid() )
+				gui.ConnectionLeft( channel.Id );
+	}
+
 	/// <summary>How far the view reaches GUIs, in units (inches), as the game's.</summary>
 	public const float Range = 80;
 

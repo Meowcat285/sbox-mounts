@@ -77,7 +77,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>The game multiplies every light by this (<c>r_lightScale</c>, 2 by default in <c>Doom3.exe</c>).</summary>
 	const float LightScale = 2;
 
-	static Texture noFalloff, black;
 	int lightCount;
 
 	Decls Decls => mount.Decls;
@@ -353,7 +352,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var go = new GameObject( world, true, $"area {area}" );
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
-			bool casts = rest.Any( x => Decls.FindMaterial( x.Material ).CastsShadows );
+			bool casts = rest.Any( x => CastsShadows( x.Material ) );
 			// From one face or both, once the lights are known (Build).
 			renderer.RenderType = ShadowsOf( casts, false );
 			if ( !casts )
@@ -362,7 +361,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			foreach ( var surface in rest )
 			{
 				var decl = Decls.FindMaterial( surface.Material );
-				shadowFaces.Add( caster, decl.CastsShadows, surface.Positions, MeshBuilder.FacingIndices( surface, decl ) );
+				shadowFaces.Add( caster, decl is { CastsShadows: true }, surface.Positions, MeshBuilder.FacingIndices( surface, decl ) );
 			}
 			areaCasters.Add( (renderer, caster) );
 		}
@@ -580,6 +579,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		kept.Add( model );
 		return model;
 	}
+
+	/// <summary>
+	/// Whether a surface's material casts shadows. One with neither a declaration nor an image is drawn invisible
+	/// (MeshBuilder takes the mount's invisible material for it), so it casts none; before, it threw and the whole map failed.
+	/// </summary>
+	bool CastsShadows( string material ) => Decls.FindMaterial( material ) is { CastsShadows: true };
 
 	/// <summary>Whether players are stopped by what's made of a material.</summary>
 	/// <remarks>
@@ -1189,7 +1194,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			// face, a light inside it lights both sides: fx/teleporter's lights/squareblast at func_door_161's origin (Alpha
 			// Labs 1; that door is a model, see AddModelEntity) lit the whole room in front of the shut door, which dhewm3
 			// leaves dark there (package P2 close-out).
-			if ( !isStatic && surfaces.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
+			if ( !isStatic && surfaces.Any( x => CastsShadows( x.Material ) ) )
 				renderer.RenderType = ShadowsOf( true, true );
 		}
 		// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
@@ -1357,7 +1362,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			child.WorldTransform = transform;
 		var renderer = child.AddComponent<ModelRenderer>();
 		renderer.Model = model;
-		if ( !surfaces.Any( x => Decls.FindMaterial( x.Material ).CastsShadows ) )
+		if ( !surfaces.Any( x => CastsShadows( x.Material ) ) )
 			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 		return child;
 	}
@@ -1779,17 +1784,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	static Texture BuiltInLightImage( IdTech4Mount mount, string name )
 	{
 		if ( name.Equals( "_noFalloff", StringComparison.OrdinalIgnoreCase ) )
-		{
-			if ( noFalloff.IsValid() )
-				return noFalloff;
-			var pixels = new byte[64 * 16 * 4];
-			for ( int y = 1; y < 15; y++ )
-				for ( int x = 1; x < 63; x++ )
-					pixels.AsSpan( (y * 64 + x) * 4, 4 ).Fill( 255 );
-			return noFalloff = Texture.Create( 64, 16 ).WithName( $"{mount.Ident}/_noFalloff" ).WithData( pixels ).Finish();
-		}
+			return mount.NoFalloffImage;
 		if ( name.Equals( "_black", StringComparison.OrdinalIgnoreCase ) )
-			return black.IsValid() ? black : black = Texture.Create( 1, 1 ).WithName( $"{mount.Ident}/_black" ).WithData( new byte[] { 0, 0, 0, 255 } ).Finish();
+			return mount.BlackImage;
 		return null;
 	}
 

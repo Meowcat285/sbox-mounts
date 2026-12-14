@@ -983,6 +983,29 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	internal Texture FlatNormal => flatNormal.IsValid() ? flatNormal : flatNormal = Texture.Create( 1, 1 ).WithName( $"{Ident}/flat" ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish();
 
+	/// <summary>
+	/// The game's <c>_noFalloff</c> light image: 64 by 16 and white but for its edges (from <c>Doom3.exe</c>). Per mount (it
+	/// was one static for both mounts, named after whichever made it first, and kept after both were gone).
+	/// </summary>
+	internal Texture NoFalloffImage
+	{
+		get
+		{
+			if ( noFalloff.IsValid() )
+				return noFalloff;
+			var pixels = new byte[64 * 16 * 4];
+			for ( int y = 1; y < 15; y++ )
+				for ( int x = 1; x < 63; x++ )
+					pixels.AsSpan( (y * 64 + x) * 4, 4 ).Fill( 255 );
+			return noFalloff = Texture.Create( 64, 16 ).WithName( $"{Ident}/_noFalloff" ).WithData( pixels ).Finish();
+		}
+	}
+
+	/// <summary>The game's <c>_black</c> image.</summary>
+	internal Texture BlackImage => black.IsValid() ? black : black = Texture.Create( 1, 1 ).WithName( $"{Ident}/_black" ).WithData( new byte[] { 0, 0, 0, 255 } ).Finish();
+
+	Texture noFalloff, black;
+
 	protected override void Shutdown()
 	{
 		Files?.Dispose();
@@ -1002,5 +1025,28 @@ public abstract class IdTech4Mount : BaseGameMount
 		strings = null;
 		flatNormal = null;
 		invisible = null;
+		// The engine keeps the mount object for a remount (BaseGameMount: Shutdown "when the mount is disabled, refreshed,
+		// removed"), so everything read from the old files goes too: the scripts (or the failure to compile them, which was
+		// never tried again), what maps and sounds cached, and the images and models made from them. Nothing is disposed:
+		// a scene still open may draw them, and they go with their last reference.
+		lock ( scriptsLock )
+		{
+			scripts = null;
+			scriptsFailed = false;
+		}
+		lock ( mapBrushModels )
+			mapBrushModels.Clear();
+		implicitSounds.Clear();
+		soundHeaders.Clear();
+		soundRanges.Clear();
+		particleTextures.Clear();
+		globalMaterials.Clear();
+		globals = null;
+		spriteJoints.Clear();
+		guiScreens.Clear();
+		weaponWorldMeshes = null;
+		Props = null;
+		noFalloff = null;
+		black = null;
 	}
 }

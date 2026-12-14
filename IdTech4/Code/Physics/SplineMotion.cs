@@ -32,7 +32,16 @@ public sealed class SplineMotion
 	readonly Vector3[] points;
 	readonly double[] times;
 
+	/// <summary>
+	/// The curve's length between each pair of knots, as <see cref="Start"/> works it out; <see cref="TimeForLength"/> walked
+	/// the pairs with a Romberg integral each, every time it was asked (several hundred times a second for a mover).
+	/// </summary>
+	readonly double[] segmentLengths;
+
 	double startTime, accel, linear, decel, speed, length;
+
+	/// <summary>Where it ends and how it's turned there, worked out once it's asked at or after <see cref="EndTime"/>.</summary>
+	Vector3? endPosition, endAngles;
 
 	SplineMotion( Vector3[] points )
 	{
@@ -40,7 +49,11 @@ public sealed class SplineMotion
 		times = new double[points.Length];
 		for ( int i = 0; i < times.Length; i++ )
 			times[i] = i * 100;
+		segmentLengths = new double[Math.Max( points.Length - 1, 0 )];
 	}
+
+	/// <summary>Whether it has reached its end by a game time (ms): it stays there, as dhewm3 shows (`review1\probe1`, "SP f12" on).</summary>
+	public bool IsDoneAt( double time ) => time >= EndTime;
 
 	/// <summary>The curve that an entity's keys describe, or null if it has none the mount knows.</summary>
 	public static SplineMotion FromKeys( IReadOnlyDictionary<string, string> keys )
@@ -82,7 +95,12 @@ public sealed class SplineMotion
 
 		length = 0;
 		for ( int i = 0; i < last; i++ )
-			length += Romberg( times[i], times[i + 1] );
+		{
+			segmentLengths[i] = Romberg( times[i], times[i + 1] );
+			length += segmentLengths[i];
+		}
+		endPosition = null;
+		endAngles = null;
 
 		// idInterpolateAccelDecelLinear::Init, inlined at 0x10118050.
 		startTime = times[0];
@@ -127,9 +145,21 @@ public sealed class SplineMotion
 		};
 	}
 
-	public Vector3 PositionAt( int time ) => Value( TimeForLength( DistanceAt( time ) ) );
+	/// <summary>Where it is at a game time; past its end, where it ended (kept, not worked out again).</summary>
+	public Vector3 PositionAt( int time )
+	{
+		if ( !IsDoneAt( time ) )
+			return Value( TimeForLength( DistanceAt( time ) ) );
+		return endPosition ??= Value( TimeForLength( DistanceAt( time ) ) );
+	}
 
-	public Vector3 AnglesAt( int time ) => Scripting.ScriptRuntime.VectorToAngles( Derivative( TimeForLength( DistanceAt( time ) ) ) );
+	/// <summary>How it faces at a game time; past its end, as it ended.</summary>
+	public Vector3 AnglesAt( int time )
+	{
+		if ( !IsDoneAt( time ) )
+			return Scripting.ScriptRuntime.VectorToAngles( Derivative( TimeForLength( DistanceAt( time ) ) ) );
+		return endAngles ??= Scripting.ScriptRuntime.VectorToAngles( Derivative( TimeForLength( DistanceAt( time ) ) ) );
+	}
 
 	/// <summary>The curve's time at a distance along it (idCurve::GetTimeForLength, inlined at 0x1011ceb1).</summary>
 	public double TimeForLength( double distance )
@@ -142,7 +172,7 @@ public sealed class SplineMotion
 		for ( ; segment < last; segment++ )
 		{
 			before = total;
-			total += Romberg( times[segment], times[segment + 1] );
+			total += segmentLengths[segment];
 			if ( distance < total )
 				break;
 		}

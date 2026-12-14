@@ -508,6 +508,17 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	}
 
 	/// <summary>
+	/// On the host: a connection left (see <see cref="Doom3GuiFocus"/>). If it had this focused, its focus goes as when its
+	/// view leaves (<see cref="OnHost"/> with focus off): the last one out deactivates it. What the game does with a leaving
+	/// player's focused GUI wasn't checked; this is the mount's shared-GUI rule (active while anyone looks at it).
+	/// </summary>
+	internal void ConnectionLeft( Guid connection )
+	{
+		if ( focusedBy.Contains( connection ) )
+			OnHost( Doom3GuiEvent.Focus, 0, 0, false, "", "", connection );
+	}
+
+	/// <summary>
 	/// On the host: focus counts are kept here (it's active while anyone looks at it), the event runs on the host's GUI,
 	/// the commands its scripts give are carried out, and it goes on to the clients.
 	/// </summary>

@@ -6,7 +6,8 @@ namespace IdTech4;
 /// The twelve shader parms of one model that isn't a map entity (a weapon's view or world model, a projectile's), and the
 /// <see cref="LiveMaterial"/>s that draw them: each of its materials that reads parms gets one of its own, put in place by
 /// index and given the parms again when they change (see <see cref="LiveMaterial"/>). Their time is the scene's (time
-/// offset 0).
+/// offset 0) unless the owner sets <see cref="SetTimeOffset"/>: parm 4 has to be on the same clock as the time its
+/// materials read (<c>time + parm4</c>), and an fx stamps its models' parm 4 with the game's clock.
 /// </summary>
 sealed class Doom3ModelParms
 {
@@ -17,6 +18,27 @@ sealed class Doom3ModelParms
 	Material[] bases = [];
 	LiveMaterial[] live = [];
 	bool dirty = true;
+
+	/// <summary>Seconds added to the scene's time for what its materials read as the time.</summary>
+	float timeOffset;
+
+	/// <summary>
+	/// How far the offset may drift before the materials are given it again: a fiftieth of a second, as
+	/// <see cref="Doom3ShaderParms"/> does for map entities (the game's clock and the scene's part by a little each frame).
+	/// </summary>
+	const float TimeOffsetSlack = 0.02f;
+
+	/// <summary>Whether a material it drew reads the time, so an owner with an offset has to keep it current.</summary>
+	public bool ReadsTime { get; private set; }
+
+	/// <summary>The time its materials read becomes the scene's time plus this (seconds), from the next <see cref="Apply"/>.</summary>
+	public void SetTimeOffset( float seconds )
+	{
+		if ( MathF.Abs( seconds - timeOffset ) < TimeOffsetSlack )
+			return;
+		timeOffset = seconds;
+		dirty = true;
+	}
 
 	public Doom3ModelParms() => Reset();
 
@@ -65,12 +87,13 @@ sealed class Doom3ModelParms
 		{
 			if ( Doom3ShaderParms.DeclOf( mount, bases[i] ) is not { HasParms: true } declared )
 				continue;
+			ReadsTime |= declared.ReadsTime;
 			if ( live[i] is null )
 			{
-				live[i] = LiveMaterial.Build( mount, declared, Values, 0 );
+				live[i] = LiveMaterial.Build( mount, declared, Values, timeOffset );
 				renderer.Materials.SetOverride( i, live[i].Material );
 			}
-			else if ( live[i].Update( mount, declared, Values, 0 ) )
+			else if ( live[i].Update( mount, declared, Values, timeOffset ) )
 			{
 				renderer.Materials.SetOverride( i, live[i].Material );
 			}

@@ -421,15 +421,37 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	{
 		if ( scene is null || string.IsNullOrEmpty( name ) || !Doom3EntitySync.IsAuthority )
 			return;
-		foreach ( var entity in scene.GetAllComponents<Doom3Entity>().Where( x => string.Equals( x.EntityName, name, StringComparison.OrdinalIgnoreCase ) ).ToArray() )
+		using var profile = ScopeActivateByName.Start();
+		// From the script system's name index; a list of its own per call, as activating one can activate others by name.
+		var found = activateLists.Count > 0 ? activateLists.Pop() : [];
+		try
 		{
-			if ( signal )
-				Doom3Signal.Raise( entity, Doom3Signal.Trigger );
-			entity.Activate( activator );
-			if ( triggerGuis )
-				entity.TriggerGuis();
+			if ( Doom3ScriptSystem.Get( scene ) is { } system )
+				system.AllNamed( name, found );
+			else
+				found.AddRange( scene.GetAllComponents<Doom3Entity>().Where( x => string.Equals( x.EntityName, name, StringComparison.OrdinalIgnoreCase ) ) );
+			foreach ( var entity in found )
+			{
+				if ( !entity.IsValid() )
+					continue;
+				if ( signal )
+					Doom3Signal.Raise( entity, Doom3Signal.Trigger );
+				entity.Activate( activator );
+				if ( triggerGuis )
+					entity.TriggerGuis();
+			}
+		}
+		finally
+		{
+			found.Clear();
+			activateLists.Push( found );
 		}
 	}
+
+	/// <summary>Lists for <see cref="Activate(Scene, string, GameObject, bool, bool)"/>, kept for the next call.</summary>
+	static readonly Stack<List<Doom3Entity>> activateLists = new();
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeActivateByName = new( "Doom3Entity.ActivateByName" );
 
 	/// <summary>The player that a collider belongs to, if any.</summary>
 	public static PlayerController PlayerOf( Collider other ) =>

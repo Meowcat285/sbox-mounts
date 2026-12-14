@@ -44,13 +44,18 @@ public sealed partial class ScriptRuntime
 		SetEntityNative( "hasFunction", static ( ref ScriptCall c ) => c.Return( c.Target.ObjectType?.FindMethod( c.String( 0 ) ) is not null ) );
 		// callFunction (0x1001cea0): the method of its script object, run in the calling thread; one it hasn't got is a fatal
 		// error in the game ("Unknown function '%s' in '%s'"), which here ends the thread. Only methods: the game looks the
-		// name up in the object alone.
+		// name up in the object alone. dhewm3 (`review1\probe1`): a method with parameters is a fatal error too ("Function
+		// 'witharg' has the wrong number of parameters for 'callFunction'"), so it's entered with none; what it returns is
+		// dropped (no change to the caller's variables after 2000 calls of one that returns a float); one that waits makes the
+		// caller wait and carry on after it, in the same thread ("waiter after 0.116", then "CF after waiter 0.116").
 		SetEntityNative( "callFunction", static ( ref ScriptCall c ) =>
 		{
-			if ( c.Target.ObjectType?.FindMethod( c.String( 0 ) ) is { } method )
-				c.CallInThread( method, c.Target );
-			else
+			if ( c.Target.ObjectType?.FindMethod( c.String( 0 ) ) is not { } method )
 				c.Runtime.Fail( c.Thread, $"Unknown function '{c.String( 0 )}' in '{c.Target.ObjectType?.Name ?? ""}'" );
+			else if ( method.Parameters.Length != 0 )
+				c.Runtime.Fail( c.Thread, $"Function '{c.String( 0 )}' has the wrong number of parameters for 'callFunction'" );
+			else
+				c.CallInThread( method, c.Target );
 		} );
 
 		// Printing.

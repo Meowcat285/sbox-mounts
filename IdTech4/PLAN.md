@@ -2516,6 +2516,219 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Code review fixes, round 1 (2026-12-14; committed)
+
+Scratch `review1\`. Fourteen review findings: twelve fixed, one partly not a bug (M1: only `time(0)` changed), and one where the reviewer's premise was right but the game turned out different from the assumed fix (M2: the game's `isMoving` is never true for a spline). Every game fact says where it came from: a dhewm3 tool run, the disassembly, the game's data files, or inferred. Build 0 errors, 89 warnings, as before.
+
+#### H1: an exception from a native (fixed)
+- **Cause:** `Execute` caught only `ScriptRuntimeError`. Anything else a native threw went through `RunFrame` and `Doom3ScriptSystem.Update`. The thread was left half-run, the frame's later threads were skipped, `inFrame` stayed true, and the rest of Update was skipped.
+- **Fix:**
+  - `CallEvent` wraps a native's exception in `NativeFailure`, which names the event.
+  - `Execute` catches it, and any other exception. It warns once per event name with the full exception (`ReportFailure`), counts `FailedThreads`, and kills only that thread.
+  - `Doom3ScriptSystem.Update`: each step runs in its own try/catch, warned once per step (`Failed`). The steps are frame trace, fx, posted events, each mover's physics, each rotater, each runtime, placing movers, and globals. `inFrame` is reset in a `finally`.
+- **Verified** (offline VM harness `review1\harness`, `probe_h1.script`; the probe host throws `InvalidOperationException` from `sys.spawn("boom")`):
+  - New code: thread A dies with one warning naming `spawn`; thread B goes on at tics 0, 1 and 2; `FailedThreads` is 2 at the end (A, and C at 0.05 s, with no second warning).
+  - HEAD's VM (`harness_old`, the same probe): unhandled exception out of `RunFrame`.
+  - Editor, Mars City 1: no step failures and 0 failed threads after about 1000 frames. That only shows nothing failed, not that map scripts ran (see Regression for the probe diff).
+- **Not verified:** a forced throw inside `Doom3ScriptSystem.Update` in the editor (checked by reading only).
+
+#### H2: static host RPCs took any caller (fixed)
+**Engine rule** (sbox-public `Rpc.StaticRpc.cs` `HasStaticPermission`): for a static RPC, HostOnly/OwnerOnly mean host-only. A plain `[Rpc.Host]` static accepts every caller.
+
+**Fix:**
+- `HostTraceAction`: refused from a client unless `Application.CheatsEnabled` (sv_cheats) on the host, with a warning.
+  - `sv_cheats` is the convar on `Game.CheatsEnabled` (Game.cs:272). The editor turns it on by itself (GameInstanceDll.cs:897), so an editor host always allows client traces; a packaged or dedicated host starts with it off.
+- `HostSpawn` (`MaySpawn`), from a client: only classname, origin and shaderParm keys, with an origin that's finite.
+  - Either a `Doom3Weapon` the caller owns, held, of that mount, whose `def_` keys name the class (`SpawnsDef`), with the origin within 160 units (`RequestReach`) of the holder's eye;
+  - or a death grant (below) for such a weapon, near the eye the host saw.
+- `HostSpawnedEvent`: only touches the caller's own spawns (keyed by connection).
+- `HostLaunchDetached`, from a client: only with a death grant.
+  - **Grant:** the host's proxy of a client's weapon saw its holder die. It records weapon, eye and player for 3 s, and allows one launch.
+  - Only the weapon's own projectile, within 160 units of the eye.
+  - The attacker is the caller's player as the host had it, not what the client sent.
+  - Powers clamped to 0..1, spread ≥ 0, velocity ≤ 2000, count 1.
+  - Game data: only base `weapon_handgrenade.script`'s `OwnerDied` launches (`HANDGRENADE_NUMPROJECTILES` 1, launch power 0, damage power 1). RoE's weapon scripts have none.
+
+**Verified, packaged MP** (host editor on mounttestingmap flatgrass, one client):
+- Client trace with cheats off: start and gives refused (logged), plasma gun not given. With cheats on: given.
+- Client BFG held past its fuse: `env_bfg_overcharge` accepted, 16 units ahead of the eye.
+- Client grenade held past its fuse: `env_grenade_explodeinhand` accepted.
+- Client cooked a grenade and ran Sandbox's `kill`: the dropped `projectile_grenade` was accepted through the grant.
+- Spoofed by reflection from the client, all three refused (logged), nothing spawned:
+  - an imp next to the player;
+  - `env_bfg_overcharge` 2000 units away;
+  - a rocket "after death" with another player as attacker.
+
+**Seen, not changed (open defect, visible in MP):** a client's grenade that goes off in its hand also drops a second, live grenade (`projectile_grenade` on the host 10 ms after `env_grenade_explodeinhand`).
+- Mechanism, inferred from weapon_handgrenade.script, not traced: the script goes back to Idle and, with attack still held, `Fire` creates a new held grenade. The death reaches the client only after a host round trip, so `OwnerDied` drops that grenade. In the game the in-hand `radiusDamage` should kill the player straight away.
+- That it predates this round is inferred too: HEAD took any launch, and the grant only lets this legitimate-looking launch through. It wasn't run on HEAD.
+
+#### H3: client sounds restarted on any channel change (fixed)
+- **Cause:** `Read` cleared the slots and made new ones. `UpdatePlayback` keys what plays by slot reference, so every sound on that emitter started again.
+- **Fix:** `Read` takes the previous slot with the same channel, shader, file and start (`TakePrevious`, one-to-one). It reuses it and keeps its sample and lengths; only new slots look them up.
+- **Verified, packaged MP** (host on Mars City 1, client next to `speaker_77`, a looping speaker):
+  - The loop's engine handle stayed the same object (`36924fa`) while the host added a one-shot on channel 3, then stopped channels 2 and 3.
+  - The slot object kept its identity too.
+- **Seen:** a one-shot started on that speaker loops, although `player_chainsaw_putaway` isn't declared looping (`sound/weapons.sndshd`).
+  - The mount, confirmed in code: `SoundEmitterState.Start` merges the entity's spawn parms into every started sound (`shader.Parms.Override( entity )`) and takes `Looping` from the merged flags. So the speaker's looping applies to all its channels. The client takes it from the host's state, as HEAD did.
+  - Whether the game merges an entity's parms this way: inferred, not checked.
+
+#### H4: fx model time on a different clock from parm 4 (fixed)
+- **Cause:** parm 4 is −start on the game clock, but the model's live materials read the scene's time (offset 0).
+- **Fix:** `Doom3ModelParms.SetTimeOffset` (redraws only when the offset drifts by 0.02 s or more, as `Doom3ShaderParms` does). It's set when the model is made and every `Doom3Fx.Animate`. Animate keeps running while a material reads the time (`ReadsTime`).
+- **Verified** (a test fx decl with a model action on `marine.md5mesh`, whose materials read parms and time; `h4.cs`, `h4reg.cs`, `h4m.cs`):
+  - Editor, Mars City 1, clocks 6.88 s apart: the material reads ages 0.540, 2.040 and 5.040 s, the same as the game clock. HEAD's scene clock gave 7.421 s for the first.
+  - Packaged MP: the client reads 12.623 against 12.625 s on its game clock (the scene clock would give 15.339). The host is 17 ms off, inside the slack.
+- **No shipped case:** no shipped fx draws a model that exists. `plasmaexplosion.fx`'s `plasma_impact.lwo` and `hunter_invul.fx`'s lightning models aren't in the paks; the rest are particles. So nothing was compared against dhewm3.
+- **Not verified:** an in-session map change. Each play session starts its clocks again, and the offset is worked out every Animate.
+
+#### H5: a GUI stayed active after a focused client left (fixed)
+- **Fix:** `Doom3GuiFocus` is a `Component.INetworkListener`. On `OnDisconnected` each GUI's `ConnectionLeft` runs the focus-off path, so the last one out deactivates it, as when a view leaves.
+- **Game behaviour not checked:** what the game does with a leaving player's focused GUI. This is the mount's shared-GUI rule.
+- **Verified, packaged MP** (Mars City 1):
+  - The client focused GUI `1039/gui 1`: active on host and client, host focusedBy 1.
+  - Client process closed: on the host it is inactive, focusedBy 0.
+  - A late joiner sees it inactive.
+
+#### M1: a move whose time rounds to 0 (not a bug; time(0) fixed)
+- **Game** (dhewm3 `review1\probe1`, `probe2`):
+  - `time(0)` is a script error: "Cannot set time less than or equal to 0."
+  - A move whose time rounds to 0 through a huge speed never ends: isMoving stays 1, the origin doesn't change, and `waitFor` never returns, even after later moves.
+  - Disassembly: BeginMove (0x1005CB80) has no zero-time guard.
+- **Mount:** the same (Extrapolate with duration 0 stays at its base; it never finishes; no NaN). Only `time` ≤ 0 is changed, to fail the thread with the game's message (`Doom3Mover`).
+- **Seen, left:** in the game a waiting thread never woke after a new move. The mount wakes it.
+
+#### M2: finished splines (fixed)
+- **Game** (dhewm3 `probe1`):
+  - `isMoving` is 0 during a spline and after it.
+  - `waitFor` returns at the end tic (13: start 0.033 + 0.2 s).
+  - Origin and angles hold at the end (328 64 64, yaw 45).
+- **Fix:**
+  - `MoverMotion.IsMoving` is false once the spline is done. It gates `LocalAt`, so sync falls back to the placement, which holds at the end.
+  - The script's `isMoving` reads linear motion only (`IsMovingForScript`).
+  - `SplineMotion` caches segment lengths and the end position and angles.
+- **Verified offline** (`spl.cs`, the same 4-point spline on HEAD's and the new code):
+  - Positions and angles identical at every sampled tic; `MoveDone` at 2016 in both.
+  - IsMoving now false from the end; 1000 frames after the end cost 0.20 ms against 159.31 ms.
+- **Not reached:** a map with splines in the editor (Mars City 1 has none).
+- **Seen, left:** after the spline, `rotateOnce('0 90 0')` from yaw 45 ended at 180 in the game.
+
+#### M3: activation by name scanned every entity (fixed)
+- **Fix:** `Doom3ScriptSystem.AllNamed` reads its name index (entities register on enable and refresh, and leave on disable). Spawned entities are disabled and enabled again after naming (Doom3Spawner). `Doom3Entity.Activate` takes a pooled list per call, since activation re-enters. It falls back to the scan with no script system. Scope `Doom3Entity.ActivateByName`.
+- **Verified:**
+  - Index against scan for all 1929 names: equal in the editor, on the packaged host, and on a late joiner.
+  - 10000 lookups take 1.2 ms (through reflection) against 591 ms for the scan.
+  - `tim_func_door_168` opened by name (moved 53 units); the late joiner had it at the host's position.
+
+#### M4: callFunction (fixed)
+**Game** (dhewm3 `probe1`):
+- It runs in the calling thread.
+- 2000 calls of a method that returns a float leave the caller's locals as they were.
+- A method with parameters is a fatal error: "Function 'witharg' has the wrong number of parameters for 'callFunction'".
+- A waiting method makes the caller wait: "waiter after 0.116", then "CF after waiter 0.116".
+- An unknown name is fatal: "Unknown function 'nosuch' in 'probe_obj'".
+
+**Fix:**
+- A method with parameters fails the thread with the game's message.
+- A frame entered for a pending call drops its return value (`Frame.DiscardResult`).
+- `callFunction` is the only user of `CallInThread`.
+
+**Verified** (VM harness, `probe_cf.script`): every line equals dhewm3's, same tics and values. HEAD's VM ran `witharg` with junk (a=0 b=5), and after 60000 calls its stack held 60006 values. Now it holds 6.
+- The flag can't leak into a later call: `Enter` writes a whole new `Frame` (the only other write is the flag itself).
+- `probe_cf2.script`: after 100 `callFunction` calls, ordinary calls at the same depth return 42 and 86 as they should, stack 4.
+
+**Not reached:** map_erebus2's turret or map_phobos2's hunter in the editor.
+
+#### M5: plasma gun stop every tick (fixed)
+- `StopSound` broadcasts only when something plays on that channel here. `HumSound` is looked up once, not per tick.
+- **Verified, packaged MP:** the engine's RPC stats (`net_diag_record`, set by reflection; `netrec.cs`) over the client's 72 s weapon cycle, 6 s of it the plasma gun: 9 `BroadcastStop` in all. HEAD sent one per tick while the gun wasn't Ready (not measured on HEAD).
+- **No needed stop dropped, by reading:**
+  - The owner starts every channel sound on every machine (`BroadcastSound`). Those the world model plays are kept on the owner too (`WorldModelPlays`). So a sound playing elsewhere means the owner holds a handle for that channel.
+  - Loops stay valid on the owner, so their stops are always sent. Putting a weapon away stops everything on every machine (`StopAllSounds`).
+  - **Gap:** a one-shot that has ended on the owner may still play on a proxy that started it a little later. A stop in that window isn't sent, and the proxy plays at most its last network latency's worth.
+  - Not checked in MP: no live loop on the host's proxy after a client's plasma gun or chainsaw switch.
+
+#### M6: put-away order (fixed)
+- **Engine** (sbox-public `BaseInventoryComponent.OnActiveItemChanged`): the old item is disabled before it's holstered.
+- **Game** (dhewm3 `review1\d3\saw`, chainsaw to pistol): the putaway animation's sound starts on channel 6. 13 tics later it is stopped, destroy's `snd_putaway` starts on channel 7, and it is freed in the same tic. So it's never heard.
+- **Fix:**
+  - `PutAway` runs once per time out from whichever comes first, OnDisabled or OnHolstered: OwnerDied check, sounds stopped, PDA closed, grab ended, script destroyed, hold released.
+  - Sounds started during destroy are traced and not played (`destroying`).
+- **Verified, packaged MP** (client's chainsaw-to-fists switch): putaway on channel 6 at tic 3301; at tic 3314, channel 6 stopped and putaway started on channel 7. Same 13 tics as dhewm3.
+
+#### M7: unmount and remount (fixed)
+- **Engine:** BaseGameMount keeps the instance; Shutdown runs "when the mount is disabled, refreshed, removed".
+- **Fix:**
+  - Shutdown clears the compiled scripts and the failed flag (under the lock), map brush models, implicit sounds, sound headers and ranges, particle textures, global materials, globals, sprite joints, GUI screens, weapon world meshes, Props, and the light images.
+  - `_noFalloff` and `_black` are per mount now (`NoFalloffImage`, `BlackImage`). They were one static pair for both mounts. Nothing is disposed.
+- **Verified, editor:**
+  - Engine `Unmount` then `Mount`: same instance; every cache empty after unmount.
+  - Mars City 1 played again: scripts compiled again (log), no failures, the door opened by name.
+
+#### M8 and M9 (fixed, build only)
+- **M8:** `MapLoader.CastsShadows(material)` is null-safe, and so is the shadow-face call. A material with neither a declaration nor an image is drawn invisible, so it casts none.
+- **M9:**
+  - `Decls.ReadFile` catches any exception per declaration (and per file read/split) into `Errors`.
+  - `FindMaterial` with `@` parms that aren't whole numbers gives the declared material.
+- **Not tested:** a bad decl or material. Mars City 1 and flatgrass load as before.
+
+#### Regression
+- **Engine changed mid-round:** s&box updated at 14:03, after round 9's shots (13:34), so round 9 is not a fair baseline. HEAD's shots were retaken in a git worktree of d7061949 opened in the editor on today's engine (`shots4\rh_*`; worktree removed after).
+- **This round against HEAD, same engine:**
+  - Mars City 1 (-3632, -3416, 192), four weapons × two poses: 0.01-0.32 of 255.
+  - Flatgrass (295, -2013, 0): 0.09-0.67.
+  - Run-to-run on the same code (flatgrass, `rv1` against `rv2`): 0.10-0.61.
+- **Against round 9:** Mars City 1 0.35-1.9; flatgrass 0.47-3.25. Side by side: same content, a sub-pixel camera shift (building edges) and idle frames.
+- **PDA:** 29 scroll cases identical to round 9's (`2d3\pdah` rebuilt; it compiles no file changed this round).
+- **Script VM:** the 162 earlier probe scripts (`506785081519\scratchpad\probes\c` and `d`) run through HEAD's VM and the new one (`review1\vmreg\old`, `new`, 3 s each): identical output. The only differences are the new harness's added `failed threads` line, and file paths in four identical lexer stack traces. No thread failed in any of them.
+- **Map scripts in the editor were not traced this round.** Mars City 1 ran with no step failures and 0 failed threads, and scripts compiled again after the remount (log).
+- **Weapon cycle, packaged MP:** fists, chainsaw, pistol, shotgun, machinegun, chaingun, hand grenade, plasma gun, rocket launcher, BFG, flashlight. Each raises, fires, lowers, and reloads from a lower clip to full where it has one.
+  - On the host: all of them.
+  - On the client: all of them. The chaingun needed a 2 s press for its spin-up, then fired 14 and reloaded.
+  - Soul cube and RoE weapons not run.
+- **MP coverage:** the late joiner ran only for H5 and M3. H2, H3, H4, M5, M6 and the weapon cycle were host plus one client.
+
+#### Modified files
+- `Script/ScriptRuntime.cs`, `Script/ScriptRuntime.Execute.cs`, `Script/ScriptThread.cs`, `Script/ScriptRuntime.Natives.cs`: H1, M4.
+- `Components/Doom3ScriptSystem.cs`: H1, M3.
+- `Components/Doom3Weapon.Script.cs`: H2 trace gate, M6.
+- `Components/Doom3Weapon.Spawn.cs`: H2.
+- `Components/Doom3Weapon.Death.cs`: H2.
+- `Components/Doom3Weapon.cs`: M5, M6.
+- `Weapons/WeaponScript.cs`: M5.
+- `Components/Doom3SoundEmitter.cs`: H3.
+- `Components/Doom3Fx.cs`, `Components/Doom3ModelParms.cs`: H4.
+- `Components/Doom3Gui.cs`, `Components/Doom3GuiFocus.cs`: H5.
+- `Physics/MoverMotion.cs`, `Physics/SplineMotion.cs`, `Components/Doom3Mover.cs`: M1, M2.
+- `Components/Doom3Entity.cs`: M3.
+- `IdTech4Mount.cs`, `Resource/MapLoader.cs`: M7, M8.
+- `Formats/Decls.cs`: M9.
+
+#### Housekeeping
+- **Build:** 0 errors, 89 warnings.
+- **Package:** pkg.sh at 14:57 (`review1\pkgv1.log`). Two later edits are not in it:
+  - the trace-gate comment;
+  - `count = 1` in the client branch of `HostLaunchDetached` (a legitimate client already sends 1).
+- **Processes:** none of the user's at the start or the end. Mine (two editors, MP host, client twice, late joiner) are closed by PID. No dhewm3 run this session after the summary point.
+- **dhewm3 configs:** 413C4EAB / D5B3403A / 95FA8C30, unchanged.
+- **Rule slips:**
+  - Scratch scripts edited with `sed -i` (scratch only).
+  - One `m7.cs` run meant only to print the state also unmounted and remounted `doom3` during play; nothing broke, scripts recompiled on next use.
+  - A git worktree was added under scratch for the HEAD baseline, then removed.
+
+#### Tool notes
+- **VM harness** (`review1\harness`, `harness_old` for HEAD's VM from `review1\old`):
+  - Now net11.0 with a `ProfileScope` stub (`Stubs.cs`).
+  - `sys.setSpawnArg` is per thread in the VM (`ScriptThread.SpawnArgs`), so the probe host reads `call.Thread.SpawnArgs`.
+  - It prints each line's stack depth.
+- **HEAD baseline on today's engine:** `git worktree add --detach <scratch>\headwt HEAD`. Copy the compiled `*.shader_c` and `.sbox` and make the empty untracked folders. Start the editor on that `.sbproj` (`edhead.sh`). The scene is the same.
+- **Engine updates** change shots by up to about 3/255. Retake HEAD's set before comparing across an update.
+- **RPC counts:** `netrec.cs` (set `NetworkDebugSystem.NetworkRecord` by reflection, Reset, then read `InboundStats` / `OutboundStats`). Static members of `GameObjectSystem<T>` need `FlattenHierarchy`.
+- **`sv_cheats`:** `ConsoleSystem.Run`/`SetValue` refuse it (protected). `Game.CheatsEnabled = false/true` from run_csharp works.
+- **Mount private fields from run_csharp:** walk base types (`Doom3Mount` derives from `IdTech4Mount`).
+- **MP client placement:** in Mars City 1 a client moved to an arbitrary spot can fall out of the world. Place it next to the player start (-3560, -3300, 192).
+- `actout.cs` writes the trace timeline to `out_<name>_<host|client>.jsonl`; `cyc.py` summarises states, projectiles and clips per weapon.
+
 ### Phase 2 close-out, round 9 (2026-12-14; committed)
 
 **Four fixes this round:**

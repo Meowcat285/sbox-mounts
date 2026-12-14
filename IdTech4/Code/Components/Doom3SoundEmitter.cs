@@ -640,17 +640,21 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 		fromHost = true;
 		spawnPending = false;
 		var mount = Game;
+		// The slots it had are kept for those the host still has: what plays here is keyed by the slot (UpdatePlayback), so
+		// new slot objects for unchanged sounds started every one of them again whenever the host changed any channel.
+		previousSlots.Clear();
+		previousSlots.AddRange( state.Slots );
 		state.Slots.Clear();
 		int count = stream.Read<byte>();
 		for ( int i = 0; i < count; i++ )
 		{
-			var slot = new SoundSlot
-			{
-				Channel = stream.Read<int>(),
-				Shader = stream.Read<string>(),
-				File = stream.Read<int>(),
-				Start = stream.Read<int>(),
-			};
+			int channel = stream.Read<int>();
+			string shaderName = stream.Read<string>();
+			int fileIndex = stream.Read<int>();
+			int start = stream.Read<int>();
+			var slot = TakePrevious( channel, shaderName, fileIndex, start );
+			bool kept = slot is not null;
+			slot ??= new SoundSlot { Channel = channel, Shader = shaderName, File = fileIndex, Start = start };
 			byte bits = stream.Read<byte>();
 			slot.Looping = (bits & 1) != 0;
 			slot.Spawned = (bits & 2) != 0;
@@ -659,7 +663,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			slot.FadeTo = stream.Read<float>();
 			slot.FadeStart = stream.Read<int>();
 			slot.FadeEnd = stream.Read<int>();
-			if ( mount?.FindSoundShader( slot.Shader ) is { } shader && slot.File >= 0 && slot.File < shader.Files.Count )
+			if ( !kept && mount?.FindSoundShader( slot.Shader ) is { } shader && slot.File >= 0 && slot.File < shader.Files.Count )
 			{
 				var file = shader.Files[slot.File];
 				slot.Sample = slot.File < shader.Leadins.Count && shader.Leadins[slot.File] is { } leadin ? leadin : file;
@@ -670,12 +674,34 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			}
 			state.Slots.Add( slot );
 		}
+		previousSlots.Clear();
 		Changed = true;
 		if ( started )
 		{
 			Watch();
 			Animate( Scripts?.GameTime ?? 0 );
 		}
+	}
+
+	/// <summary>The slots it had before a <see cref="Read"/>, while it reads; kept to reuse the list.</summary>
+	readonly List<SoundSlot> previousSlots = [];
+
+	/// <summary>
+	/// The slot it had for the same sound (channel, shader, file and start), taken out of <see cref="previousSlots"/> so that
+	/// two alike (two starts on channel 0 in the same frame) each keep one.
+	/// </summary>
+	SoundSlot TakePrevious( int channel, string shader, int file, int start )
+	{
+		for ( int i = 0; i < previousSlots.Count; i++ )
+		{
+			var slot = previousSlots[i];
+			if ( slot.Channel == channel && slot.File == file && slot.Start == start && string.Equals( slot.Shader ?? "", shader, StringComparison.Ordinal ) )
+			{
+				previousSlots.RemoveAt( i );
+				return slot;
+			}
+		}
+		return null;
 	}
 
 	// ---- Console

@@ -66,6 +66,16 @@ public sealed partial class ScriptRuntime
 	readonly ScriptNative[] systemNatives;
 	readonly ScriptNative[] entityNatives;
 	readonly HashSet<string> reportedUnknown = new( StringComparer.Ordinal );
+
+	/// <summary>
+	/// Events (natives) that threw something other than a script error, each reported with its exception once: a broken
+	/// native kills every thread that calls it, and at 60 frames a second a warning per call would bury the log.
+	/// </summary>
+	readonly HashSet<string> reportedFailures = new( StringComparer.Ordinal );
+
+	/// <summary>How many threads were ended because a native or the VM threw (see <see cref="Execute"/>), for tests.</summary>
+	public int FailedThreads { get; private set; }
+
 	int nextThread = 1;
 
 	/// <summary>How many times each event was called, and whether something answered it.</summary>

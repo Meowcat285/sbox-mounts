@@ -55,10 +55,23 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	[ConCmd( "doom3_weapon_trace_stop", Help = "Stop the running Doom 3 weapon trace" )]
 	static void StopTraceCommand() => Doom3WeaponTrace.Stop();
 
-	/// <summary>A client's weapon trace: its start and gives, done by the host on that client's inventory.</summary>
+	/// <summary>
+	/// A client's weapon trace: its start and gives, done by the host on that client's inventory. Only with cheats on on the
+	/// host (<c>sv_cheats 1</c>), as it gives any weapon and ammo or takes them all away: a static RPC takes any caller (the
+	/// engine's OwnerOnly means host-only for statics, Rpc.StaticRpc.cs HasStaticPermission), and the host can't see whether
+	/// the client really runs a trace. Traces are a test tool, so the gate is the test setting the engine already has.
+	/// </summary>
 	[Rpc.Host]
-	internal static void HostTraceAction( string mountIdent, string action, string argument ) =>
-		Doom3WeaponTrace.DoClientAction( Rpc.Caller, mountIdent, action, argument );
+	internal static void HostTraceAction( string mountIdent, string action, string argument )
+	{
+		var caller = Rpc.Caller;
+		if ( caller is not null && !caller.IsHost && !Application.CheatsEnabled )
+		{
+			Log.Warning( $"doom3_weapon_trace: {caller.DisplayName}'s trace {action} refused: cheats are off on the host (sv_cheats 1)" );
+			return;
+		}
+		Doom3WeaponTrace.DoClientAction( caller, mountIdent, action, argument );
+	}
 
 	/// <summary>
 	/// From the host: a global that map scripts write and weapon scripts read (<c>global_flashlight_intensity</c>), for the
@@ -83,6 +96,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	protected override void OnEquipped()
 	{
+		putAway = false;
 		playing = null;
 		ownerDiedRun = false;
 		switchedFrames = -1;
@@ -121,11 +135,26 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			SetAmmo( AmmoCount, fill );
 	}
 
-	protected override void OnHolstered()
+	/// <summary>
+	/// <see cref="PutAway"/> has run since it was last taken out or enabled: the engine's inventory disables the old item
+	/// (OnDisabled) before it tells it it's holstered (OnHolstered), both for the same switch.
+	/// </summary>
+	bool putAway;
+
+	/// <summary>
+	/// Its script's end when it's put away or disabled, once per time out, in the game's order: OwnerDied first if its
+	/// holder died (Doom3Weapon.Death.cs), then what its channels play stops, a grabbed object is let go, and its script's
+	/// <c>destroy</c> runs. dhewm3 (`review1\d3\saw`, chainsaw switched to the pistol): at the switch the putaway
+	/// animation's sound (channel 6) is stopped, then destroy's <c>snd_putaway</c> starts on channel 7 and is freed in the
+	/// same tic (<c>snd_freed</c>, immediate), so it's never heard; here what destroy starts is traced and not played
+	/// (see <see cref="destroying"/>).
+	/// </summary>
+	void PutAway()
 	{
-		// A death force-holsters it: the script's OwnerDied before anything else (Doom3Weapon.Death.cs).
+		if ( putAway )
+			return;
+		putAway = true;
 		CheckOwnerDied();
-		// Sounds first: its destroy may start one (the chainsaw's putaway).
 		StopAllSounds();
 		ClosePda();
 		if ( grabbing )
@@ -134,6 +163,11 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		StopScript();
 		ReleaseHold();
 		ReleaseWorldAnim();
+	}
+
+	protected override void OnHolstered()
+	{
+		PutAway();
 		flashlightOn = false;
 		ClearWeaponFx();
 		base.OnHolstered();
@@ -141,12 +175,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	protected override void OnDisabled()
 	{
-		CheckOwnerDied();
-		StopAllSounds();
-		ClosePda();
-		StopScript();
-		ReleaseHold();
-		ReleaseWorldAnim();
+		PutAway();
 		// Casings still to come are dropped: OnUpdate stops while it's put away, and they'd come out when it's taken out again
 		brassPending = 0;
 		if ( flashlight.IsValid() ) flashlight.Enabled = false;
@@ -160,6 +189,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// <summary>Enabled again while it's still the active item: its script starts over, raising it.</summary>
 	protected override void OnEnabled()
 	{
+		putAway = false;
 		base.OnEnabled();
 		if ( IsArtifact )
 			Doom3Powers.Get( Scene )?.AddArtifact( this );
@@ -204,8 +234,22 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		needsConstruct = false;
 		switchPending = false;
 		switchTarget = null;
-		script?.Destruct();
+		destroying = true;
+		try
+		{
+			script?.Destruct();
+		}
+		finally
+		{
+			destroying = false;
+		}
 	}
+
+	/// <summary>
+	/// Its script's <c>destroy</c> is running: the sounds it starts are traced but not played. The game frees the weapon's
+	/// sound emitter right after destroy, which stops them in the tic they start (see <see cref="PutAway"/>).
+	/// </summary>
+	bool destroying;
 
 	/// <summary>
 	/// One game frame on the weapon clock (see <see cref="Doom3ScriptSystem"/>): the input since the last one, then the

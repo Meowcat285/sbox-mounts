@@ -4,6 +4,22 @@ public sealed partial class ScriptRuntime
 {
 	sealed class ScriptRuntimeError( string message ) : Exception( message );
 
+	/// <summary>An exception other than a script error that an event's native (or its handler) threw, with the event's name.</summary>
+	sealed class NativeFailure : Exception
+	{
+		public string EventName { get; }
+
+		public NativeFailure( string eventName, Exception inner ) : base( $"{eventName} failed: {inner.Message}", inner ) => EventName = eventName;
+	}
+
+	/// <summary>A thread is ended by an exception that isn't a script error: warned once per event (or once for the VM itself).</summary>
+	void ReportFailure( ScriptThread thread, string eventName, Exception ex )
+	{
+		FailedThreads++;
+		if ( reportedFailures.Add( eventName ?? "" ) )
+			Warn( thread, eventName is null ? $"the script VM failed, thread ended: {ex}" : $"event {eventName} failed, thread ended (reported once per event): {ex}" );
+	}
+
 	Action<string> warnCurrent;
 
 	void Enter( ScriptThread thread, ScriptFunction function, ScriptEntity self, int below )
@@ -204,7 +220,10 @@ public sealed partial class ScriptRuntime
 						if ( e.ReturnType != ScriptType.Void )
 							thread.Push( value );
 						if ( pending.Function is not null )
+						{
 							Enter( thread, pending.Function, pending.Self, 0 );
+							thread.frames[thread.depth - 1].DiscardResult = true;
+						}
 						break;
 					}
 					case ScriptOp.Thread:
@@ -242,7 +261,7 @@ public sealed partial class ScriptRuntime
 					case ScriptOp.Return:
 					case ScriptOp.ReturnValue:
 					{
-						bool hasValue = instruction.Op == ScriptOp.ReturnValue;
+						bool hasValue = instruction.Op == ScriptOp.ReturnValue && !frame.DiscardResult;
 						var value = hasValue ? thread.stack[thread.sp - 1] : default;
 						thread.sp = frame.Base - frame.Below;
 						thread.depth--;
@@ -279,6 +298,18 @@ public sealed partial class ScriptRuntime
 		catch ( ScriptRuntimeError error )
 		{
 			Warn( thread, error.Message );
+			Kill( thread );
+		}
+		// Anything else is the mount's own failure, not the script's: the thread ends as a script error would end it, so its
+		// state isn't left half-run (its pc moved on, its stack not unwound) and the threads after it still run this frame.
+		catch ( NativeFailure failure )
+		{
+			ReportFailure( thread, failure.EventName, failure.InnerException );
+			Kill( thread );
+		}
+		catch ( Exception ex )
+		{
+			ReportFailure( thread, null, ex );
 			Kill( thread );
 		}
 		finally
@@ -318,31 +349,40 @@ public sealed partial class ScriptRuntime
 		using var profile = ScopeNative.Start();
 		var call = new ScriptCall { Runtime = this, Thread = thread, Event = e, Target = target, Arguments = arguments };
 		bool handled = false;
-		if ( system )
+		try
 		{
-			if ( systemNatives[e.Index] is { } native )
+			if ( system )
 			{
-				native( ref call );
-				handled = true;
+				if ( systemNatives[e.Index] is { } native )
+				{
+					native( ref call );
+					handled = true;
+				}
+				else
+				{
+					handled = Host.TryCallSystem( ref call );
+				}
+			}
+			else if ( target is not null && !target.IsRemoved )
+			{
+				handled = target.Handler?.TryCall( ref call ) ?? false;
+				if ( !handled && entityNatives[e.Index] is { } native )
+				{
+					native( ref call );
+					handled = true;
+				}
 			}
 			else
 			{
-				handled = Host.TryCallSystem( ref call );
-			}
-		}
-		else if ( target is not null && !target.IsRemoved )
-		{
-			handled = target.Handler?.TryCall( ref call ) ?? false;
-			if ( !handled && entityNatives[e.Index] is { } native )
-			{
-				native( ref call );
+				// Events on nothing give nothing, without an error (checked in the game).
 				handled = true;
 			}
 		}
-		else
+		// Named here, where the event is known; the thread is ended in Execute. A script error, or one already named by a
+		// nested call, goes through as it is.
+		catch ( Exception ex ) when ( ex is not ScriptRuntimeError and not NativeFailure )
 		{
-			// Events on nothing give nothing, without an error (checked in the game).
-			handled = true;
+			throw new NativeFailure( e.Name, ex );
 		}
 
 		var use = EventUse.GetValueOrDefault( e.Name );

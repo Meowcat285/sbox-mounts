@@ -442,12 +442,17 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 			slot.Renderer = renderer;
 			slot.Parms = new Doom3ModelParms();
 			slot.Parms.Bind( renderer );
+			// Parm 4 is on the game's clock, as the fx's own time is: its materials read the game's time too (see Animate).
 			slot.Parms.Set( 4, -timeMs * 0.001f );
+			slot.Parms.SetTimeOffset( GameClockOffset );
 			slot.Sorted = false;
 			Scripts?.Animate( this );
 		}
 		slot.ModelObject = go;
 	}
+
+	/// <summary>The game's time now less the scene's, in seconds: what makes a live material's time the game's (as <see cref="Doom3ShaderParms"/>'s TimeOffset).</summary>
+	float GameClockOffset => Scripts is { } system ? (float)(system.GameTimeAt( Time.NowDouble ) * 0.001 - Time.Now) : 0;
 
 	void Place( GameObject go, FxAction action )
 	{
@@ -594,6 +599,14 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 				slot.Sorted = Doom3TranslucentDraws.Reclassify( slot.Renderer ) || slot.Renderer.SceneObject is { } so && so.IsValid() && slot.Renderer.Model?.Materials.All( x => x?.GetFeature( "F_BLEND" ) == 0 ) == true;
 				keep |= !slot.Sorted;
 				slot.Parms?.Apply( Game );
+			}
+			// A model's materials that read the time follow the game's clock, which parts from the scene's (a client steering
+			// to the host's, a slow frame), as long as the model is there.
+			if ( slot.Renderer.IsValid() && slot.Parms is { } parms )
+			{
+				parms.SetTimeOffset( GameClockOffset );
+				parms.Apply( Game );
+				keep |= parms.ReadsTime;
 			}
 		}
 		if ( !keep )

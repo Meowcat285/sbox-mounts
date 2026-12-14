@@ -526,10 +526,26 @@ public sealed class Decls
 	}
 
 	/// <summary>Read the declarations of a file. Those that don't say what they are have the file's own type.</summary>
+	/// <remarks>
+	/// Whatever one declaration (or one file) throws is put in <see cref="Errors"/> and the rest are read: any exception, not
+	/// only the parse errors the readers throw on purpose, since one unexpected one (a number that doesn't parse, a key
+	/// missing) aborted the whole mount.
+	/// </remarks>
 	void ReadFile( string path, string defaultType, Action<string, string, Lexer> read )
 	{
-		var text = files.ReadText( path ).TrimEnd( '\0' );
-		foreach ( var (header, body) in SplitDecls( text ) )
+		string text;
+		List<(string[] Header, string Body)> decls;
+		try
+		{
+			text = files.ReadText( path ).TrimEnd( '\0' );
+			decls = SplitDecls( text ).ToList();
+		}
+		catch ( Exception ex )
+		{
+			errors.Add( $"{path}: {ex.Message}" );
+			return;
+		}
+		foreach ( var (header, body) in decls )
 		{
 			var type = header.Length > 1 ? header[0].ToLowerInvariant() : defaultType;
 			if ( header.Length == 0 )
@@ -539,9 +555,9 @@ public sealed class Decls
 			{
 				read( type, type is "material" or "table" or "skin" ? DeclName.Normalize( name ) : name.ToLowerInvariant(), new Lexer( body ) );
 			}
-			catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+			catch ( Exception ex )
 			{
-				errors.Add( $"{path}: {name}: {ex.Message}" );
+				errors.Add( ex is InvalidDataException or IndexOutOfRangeException ? $"{path}: {name}: {ex.Message}" : $"{path}: {name}: {ex.GetType().Name}: {ex.Message}" );
 			}
 		}
 	}
@@ -634,7 +650,16 @@ public sealed class Decls
 				return known;
 			if ( !unbound.TryGetValue( DeclName.Normalize( name[..mark] ), out var declared ) )
 				return FindMaterial( name[..mark] );
-			var parms = name[(mark + 1)..].Split( '_' ).Select( x => int.Parse( x, System.Globalization.CultureInfo.InvariantCulture ) / (float)ParmScale ).ToArray();
+			// The parms after the mark are the mount's own (BoundName), but a name from elsewhere with an '@' in it mustn't throw:
+			// one that isn't whole numbers is the declared material, unbound.
+			var words = name[(mark + 1)..].Split( '_' );
+			var parms = new float[words.Length];
+			for ( int i = 0; i < words.Length; i++ )
+			{
+				if ( !int.TryParse( words[i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int value ) )
+					return FindMaterial( name[..mark] );
+				parms[i] = value / (float)ParmScale;
+			}
 			return bound[name] = declared.Bind( name, parms );
 		}
 

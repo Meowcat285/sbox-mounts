@@ -31,6 +31,13 @@ public sealed class ScriptThread
 		/// <summary>How much below <see cref="Base"/> to take off the stack on return: the entity of a method call.</summary>
 		public int Below;
 		public ScriptEntity Self;
+		/// <summary>
+		/// What it returns is dropped, not pushed for its caller: a function an event runs in the calling thread
+		/// (<c>callFunction</c>), whose caller expects nothing (the event is void). The game gives returns in a variable of
+		/// its own, not on the stack, so 2000 calls of a method that returns a float leave the caller as it was (dhewm3,
+		/// `review1\probe1`, "CF after 2000 retval").
+		/// </summary>
+		public bool DiscardResult;
 	}
 
 	public int Number { get; internal set; }
