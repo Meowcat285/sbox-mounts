@@ -333,6 +333,7 @@ public sealed partial class Doom3Weapon
 	/// <summary>Everything off and gone (put away, removed, another weapon def).</summary>
 	void ClearWeaponFx()
 	{
+		RestoreHeldContents();
 		grabBeam?.Remove();
 		grabBeam = null;
 		if ( nozzleLight?.Light.IsValid() == true )

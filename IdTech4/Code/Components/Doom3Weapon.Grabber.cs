@@ -36,8 +36,14 @@ namespace IdTech4;
 /// spinning (10-19 rad/s). Monsters and projectiles (caught and turned back) wait for Phase 5: they aren't grabbed.
 /// <para>
 /// Here the same on s&amp;box physics, at its fixed step (50 Hz) rather than the game's 60: the halving and the shake's
-/// impulses are per step, the halving scaled to the step's length. The contents change isn't made: a held object still
-/// blocks the holder and shots.
+/// impulses are per step, the halving scaled to the step's length.
+/// </para>
+/// <para>
+/// The contents change, on every machine from the synced <see cref="GrabbedObject"/> (see <see cref="UpdateHeldContents"/>):
+/// traces don't see a held object (shots, projectiles, the holder's footing), and a physics filter keeps it and its holder
+/// from colliding. Inferred: clip mask 0x101 read as solid + body, so the game's held object still runs into the world,
+/// other objects and other players; physics here is two-way, so only the holder is filtered and other players are still
+/// pushed by it and block it.
 /// </para>
 /// <para>
 /// Multiplayer: the holder's machine runs the script and decides (grab, throw, drop, as the game's Update does on the
@@ -233,6 +239,54 @@ public sealed partial class Doom3Weapon
 		}
 		grabPull = Vector3.Zero;
 		GrabbedObject = null;
+	}
+
+	// This machine's side of the contents change: the object it's made on, the filter and the colliders' flags before.
+	GameObject heldContents, heldFilter;
+	readonly List<(Collider Collider, ColliderFlags Flags)> heldFlags = new();
+
+	/// <summary>
+	/// Each frame, on every machine: the held object's contents to none while <see cref="GrabbedObject"/> names it (the
+	/// game's StartDrag), back as they were once it doesn't (StopDrag, a throw or a drop, the weapon put away or gone).
+	/// </summary>
+	void UpdateHeldContents()
+	{
+		var held = GrabbedObject.IsValid() && IsActive ? GrabbedObject : null;
+		if ( held == heldContents )
+			return;
+		RestoreHeldContents();
+		if ( held is null )
+			return;
+		heldContents = held;
+		// A joiner gets a networked object's colliders as they are on the host when it joins, held ones with IgnoreTraces
+		// already set (seen in a late joiner): off a host, a networked object's flag isn't trusted and comes back clear.
+		bool trusted = Networking.IsHost || !held.Network.Active;
+		foreach ( var collider in held.Components.GetAll<Collider>( FindMode.EverythingInSelfAndDescendants ) )
+		{
+			var before = collider.ColliderFlags;
+			heldFlags.Add( (collider, trusted ? before : before & ~ColliderFlags.IgnoreTraces) );
+			collider.ColliderFlags |= ColliderFlags.IgnoreTraces;
+		}
+		if ( Holder?.GameObject is not { } holder )
+			return;
+		heldFilter = new GameObject( false, "doom3 grabber filter" ) { NetworkMode = NetworkMode.Never };
+		var filter = heldFilter.AddComponent<PhysicsFilter>();
+		filter.AnchorBody = held;
+		filter.Body = holder;
+		heldFilter.Enabled = true;
+	}
+
+	/// <summary>The held object's colliders as they were and the filter gone.</summary>
+	void RestoreHeldContents()
+	{
+		foreach ( var (collider, flags) in heldFlags )
+			if ( collider.IsValid() )
+				collider.ColliderFlags = flags;
+		heldFlags.Clear();
+		if ( heldFilter.IsValid() )
+			heldFilter.Destroy();
+		heldFilter = null;
+		heldContents = null;
 	}
 
 	/// <summary>

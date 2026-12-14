@@ -2514,6 +2514,55 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 6 (2026-12-13; committed)
+
+Reviewed by the main session: full build 0 errors (89 warnings, as committed), skimmed the held-object flags diff, looked at `p2close5\holds_sheet.png` (plasma, BFG, chainsaw and flashlight poses match dhewm3's; the mount's chainsaw smoke still hangs over the head in the flashlight frames where dhewm3 shows none: possibly leftover smoke from the earlier chainsaw shot, not checked), checked no sbox/dhewm3 process left; the rest is the agent's. The agent's notes:
+
+
+Scratch `p2close5\`. Uncommitted: `Doom3Weapon.Grabber.cs`, `Doom3Weapon.cs`, `Doom3Weapon.WeaponFx.cs`, `Docs/phase2-closeout-inventory.md`. Full build 0 errors, 89 warnings (as committed).
+
+- **X26 leftover: the grabber's contents change (done).**
+  - **The game:** StartDrag (d3xp 0x1004CB60..) sets the held object's contents to none and its clip mask to 0x101, and restores them on StopDrag.
+  - **Inferred:** 0x101 read as solid + body. Then nothing collides with the held object (the holder, shots, traces), but the object itself still runs into the world, other objects and bodies.
+  - **Mount:** `UpdateHeldContents` runs every frame on every machine, from the synced `GrabbedObject`:
+    - the held object's colliders get `ColliderFlags.IgnoreTraces`, so shots, projectile sweeps and the holder's footing pass through it;
+    - a non-networked `PhysicsFilter` (AnchorBody = the object, Body = the holder) keeps it and its holder from colliding;
+    - both are restored when it isn't held any more, the weapon is put away or removed (via `ClearWeaponFx`), or another weapon def is used.
+    - s&box physics is two-way, so other players are not filtered: they still push it and block it.
+  - **Trap:** a joiner receives a networked object's collider flags as they are on the host at that moment, so a late joiner arriving during a hold got IgnoreTraces as the object's "original" flags and kept it after the drop. Off the host, a networked object's IgnoreTraces bit is therefore not trusted and comes back clear.
+  - **Checked:**
+    - Editor (Mars City 1, carton): a trace sees the box before the grab, not while held (from the next frame), and again a frame after the drop.
+    - Host player on flatgrass: placed inside the held box, the player stays put (0.0 moved), while an unheld box pushed the player 21-30 units.
+    - Packaged host + client + late joiner (flatgrass, the client grabbing in a loop): all three see who holds it, with the flag and one filter on while held and restored after.
+    - The host and the late joiner hear the client's grabber sounds: `Doom3WeaponTrace` remote sound counts rise with each grab, drop and throw.
+- **X7 (done, settled from the binaries).**
+  - `smoke_bounce` isn't in base or d3xp gamex86.dll, nor in Doom3.exe; the other `smoke_*` keys are.
+  - So the game never reads it, though weapon_handgrenade sets `bulletricochet.prt`. The mount, which doesn't read it either, matches.
+- **X44 (partly).** No projectile def sets `clipmodel`; only moveable.def's editor help, ctf.def's flag fx and d3xp-gibs.def's debris do. RoE projectiles are still untested.
+- **X21 (done, no code change).** The mount's third person on flatgrass (`tp.cs`: side camera at range 70, angle 90, from the eye, as dhewm3's pm_thirdPerson) against 2d4's dhewm3 `mgr` capture:
+  - the machinegun reload now raises the gun to head height in front of the face, as dhewm3 does (the 2e holds play `machinegun_reload`);
+  - the hand grenade is in the hand at idle.
+  - The mount's shots land 0.3-1 s after the asked time, because each screenshot is a separate editor call.
+  - The blend's look is still not compared.
+- **X22 (compared in play).** dhewm3 doom3-weapon-capture, third person (`-TestMap -TestMapLight shadowless`, `p2close5\holds\d3`), against the mount on flatgrass (`holds\m_*`, sheet `p2close5\holds_sheet.png`): plasma, BFG and chainsaw idle, chainsaw attack and flashlight idle hold the same poses. Not compared: the flashlight's lens flare (daylight), torso raise timing, neck/head, female body, RoE holds.
+
+#### Looked at, not done (time boxes)
+- **X20, brass spin up to 2× dhewm3's:** the mount sets the launch spin itself, crandom × 10 on all three axes (`Doom3Brass`). The game's ~7.55 cap and its ×6 rigid-body inertia (round 5) may be related; not measured.
+- **X25, X23/X24 non-brightness parts, X10, X11, X12, X17, X19, X31, X33, X34, X35, X37, X39, X41:** not started. They need particle/fx traces or editor profiling each.
+
+#### Regression
+- Mars City 1 and flatgrass, four weapons, two poses (`shots4\r6_*` vs `shots4\r5_*`): mean difference 0.02-0.94 of 255.
+- PDA: the 29 scroll cases are identical.
+- Build: 0 errors, 89 warnings.
+- dhewm3 config hashes unchanged. No sbox or dhewm3 process is left.
+- Packaged twice with `p2close\pkg.sh`; Steam's `mounts\IdTech4` holds the round-6 dll.
+
+#### Tool notes
+- Mount weapon trace: a reload needs `give ammo`. Without reserve ammo the weapon script's Idle never enters Reload, and the torso never plays `Torso_Reload`.
+- Mount third-person shots: `tp.cs` (start, then a time per call). Freezing with `Scene.TimeScale = 0` left every shot at the same frame, so the shots are taken live instead.
+- A client that joins again after another client was killed came up with no player and stopped answering MCP calls; killing it and testing on the host player worked.
+- `cloop.cs` at pitch 40, 70 back didn't grab, but `cgrab.cs` (pitch 25, 90 back) did. A script must fetch the weapon again after `Doom3WeaponTrace.Begin`.
+
 ### Phase 2 close-out, round 5 (2026-12-13; committed)
 
 Reviewed by the main session: full build 0 errors (89 warnings, as committed), read the MapLoader diff (damping 0.6 and InertiaScale 6 now apply to every map moveable, not only grabbed ones: a change outside the grabber, inferred factor), checked no sbox/dhewm3 process left; the rest is the agent's. The checkout was fast-forwarded to 72cbbc77 (merge of Facepunch main) by the user during the run. The agent's notes:

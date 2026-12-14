@@ -1260,6 +1260,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		UpdateModelParms();
 		UpdateSmoke();
 		UpdateWeaponFx();
+		UpdateHeldContents();
 		UpdateStrike();
 		UpdateBrass();
 	}
