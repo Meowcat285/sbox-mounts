@@ -2516,6 +2516,207 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 9 (2026-12-14; committed)
+
+**Four fixes this round:**
+- Projectile flight lights follow the game's rule, and flight and explosion lights take colour and image from their material.
+- The flashlight is a projected light driven by its material.
+- Materials and skins declared in def files are read.
+- A new particle system draws on its first frame.
+
+X23 needed no change. X34, X37, X39 and X41 were settled or reclassified. The work is in scratch `p2close9\`.
+
+#### X34: BFG parallel to a wall
+**What it hits** (editor, flatgrass; `para9.cs` runs the ball's own clip sweep every frame):
+- The 160-175-unit stops at 12 and 9 units are hits on `gutter_wall_pipe_b`. That is a drainpipe at x ≈ 495, about 10.7 units off the south wall. It is a real obstacle, not a defect.
+- Whether the ball reaches the pipe depends on the hull's spin phase. At 12 units: 1547, 1554, 175.
+- Past the pipe (x 560), 6 of 6 shots at 12 units flew 1554-1561 units.
+- At 9 units, 2 of 3 shots started solid in `Block (2)`. That is the 8.3-unit case: the ±10 hull spins and reaches the wall. Any eye within about 10 units of a wall can hit it. LATER with X36 (player size, Phase 6).
+
+**Beam target order** (disassembly, gamex86):
+- BFG Launch calls EntitiesTouchingBounds (0x100EF510) from 0x10090EBD, with bounds of damageRadius and at most 0x1000 entries.
+- The order comes from the clip sector tree:
+  - The tree is built at 0x100EE8B0: depth 12, split at the middle of the longest axis, from the worldMap model's bounds (0x100F1510).
+  - The walk at 0x100EEB10 visits the positive half first.
+  - Link at 0x100EE5D0 unlinks first, then prepends, so the most recently linked model comes first in its leaf.
+  - Duplicates are removed per entity.
+- The mount takes NPCs first, then players.
+- The order only decides which single target takes the 333 ms beam damage; the explosion damages every target.
+- LATER, Phase 5: it needs real actors and clip sectors.
+
+#### X23: `bfg_barrel` spark streaks (done, no change)
+- The mount's ParticleSmoke/ParticleSim was fed dhewm3's emit from round 7's `d3\bfg`: origin (24.2432, -7.296, 63.8328), axis rows, start 1616 ms.
+- Seed: dhewm3's diversity 0.5118 is rounded in the dump, so the seed (33543) was found by a sweep over 33500-33580.
+- With that seed, all 80 stage-2 spark positions (ages 0.1-0.4 s) are within 0.0017 units of dhewm3's.
+- Streak length (position minus the position at age − 0.1): 27.0, 21.0, 15.0 and 9.0, the same as dhewm3 to within 0.002.
+- Size 0.4-0.1. Direction the same to 4 decimals (round 7's 0.5° was acos rounding). Count 20; start and bunching the same.
+- Aimed stages draw through `AimedVerts`.
+- Not checked: the mount's own emit axis. It doesn't matter for this stage's 360° cone.
+- Brightness is DROP (user decision 2026-12-14).
+
+#### X31: projectile, explosion and flashlight lights (fixed)
+**Game rule** (disassembly):
+- A flight light is made only if `mtr_light_shader` is non-empty (spawn 0x1008D12E..0x1008D1EC). Its radius and `light_color` (default 1 1 1) are set only then.
+- Think (0x1008A70B..0x1008A8E5) places it at the physics origin + `light_offset` in the physics axes, with those axes.
+- Parms 0-2 are lerped only after the explosion (idVec3::Lerp 0x1014A760). The explosion light's parm 4 is minus the explode time.
+
+**dhewm3 runs:**
+- `d3\rocket` (light dumps, tics 60-110): no flight light during the rocket's flight. The explosion light is `muzzleflash`, radius 320, with shadows; parm 4 −1.1; parms lerped 2, 1.6, 0.8 over 0.5 s; last lit at 233 ms.
+- `d3\gren`: no flight light. The explosion light is `muzzleflash`, radius 200, colour 1 0.8 0.4 lerped to 0; lit from 4016 to 4250 ms.
+- Round 7's BFG: `lights/baronflash`, radius 160, parms 1 1 1 1 0, with shadows, 16 units down the spin axis.
+
+**Mount** (`WeaponDecls`, `Doom3Projectile`):
+- Reads `mtr_light_shader` and `light_offset`.
+- A flight light only when the shader is set.
+- Flight and explosion lights are built the same way (`MakeMaterialLight`): a point light with the material's record images, shadows, and colour from the stage each frame (`DrawMaterialLight`).
+- The flight light sits at the drawn position + `light_offset` in the clip axes, with those axes (scope `Doom3Projectile.FlightLight`).
+- The old flat `LightScale` and the in-flight colour from the def are gone.
+
+**Verified in the editor (flatgrass):**
+- BFG:
+  - flight light on, image set, shadows, colour 4.59 (= Linear(1)), about 16 units off along the spin axis;
+  - explosion parms 0 → 1 → 0 through the green table; off at about 0.25 s.
+- Rocket:
+  - no flight light;
+  - explosion parms 1.611 at 0.097 s (dhewm3: 1.6 at 0.1 s);
+  - on at 0.231 s, off at 0.264 s.
+- `mflash.cs`: the `muzzleflash` stage at dhewm3's 15 game times equals dhewm3's stage colour (worst 0.0000).
+- Grenade:
+  - no flight light;
+  - explosion parms 0.889 at 0.028 s (dhewm3: 0.864 at 0.034 s);
+  - off at 0.25 s;
+  - engine radius 346 = 200·√3.
+
+**Flashlight, dhewm3** (`d3\flash`, light dumps f150/f200/f201):
+- A projected light with material `lights/flashlight5`.
+  - It is declared in def/weapon_flashlight.def: `rgb bathroomtable[ time * .05 ] * parm3`, with falloff `makeIntensity(lights/flashoff)`.
+  - Parms 1 1 1 1 −0.516; target 0 0 1280, right −640 0 0, up 0 640 0; with shadows.
+- Stage colour 0.6093, 0.7443 and 0.7489 at 1516, 2016 and 2033 ms.
+- Origin (−0.75, −4.13, 63.6) with the eye at (0, 0, 68.25). It points about 12° right of the view and 4° below it.
+
+**Cause:** the mount's `Decls` read materials only from materials/*.mtr and particles/*.prt. `lights/flashlight5` wasn't found, so its stage colour was 0 and the old flat spotlight stayed in use. The game parses decls of any type in def files: dhewm3's dump shows the def-only material in use.
+
+**Fix:**
+- `Decls`: materials and skins in def files are read, after those from their own folders.
+  - About 11 materials: the flashlight's light and its beam/bulb/flare materials, burnedImp, particleSurfaceTestMaterial, tbox1_invis, zombie_hazmat_head.
+  - About 80 skins: the flashlight's on/off, nade.skin, artifact_normal, maps' and monsters' skins.
+  - Skins in def files are inferred from the same parse (they sit in the same file as the proven material). Not proven by a dhewm3 run.
+- `Doom3Weapon.UpdateLights`:
+  - colour from the `lights/flashlight5` stage (parms flashColor, intensity, −on time);
+  - a `Doom3LightRecord` with `LightPlanes.Projected` and the material's images;
+  - aimed along the view model's `flash` joint (the light's z is the joint's third axis);
+  - cone from the frustum corners (35.3°);
+  - placed in front of the eye as before, for the shadow reason in the code;
+  - scope `Doom3Weapon.Flashlight`.
+
+**Verified in the editor:**
+- Stage colour at dhewm3's times: 0.6093, 0.7443, 0.7489. Exact.
+- Light on, record images set.
+- Aim (`flaim.cs`, Mars City 1, pitch 10, sampled every 0.25 s): the joint's third axis and the spot's forward agree within 0.05°. They sit 12.2-13.3° right and 2.6-7.6° below the view as the idle animation moves; dhewm3 shows 12.2° and 3.8°.
+- During the raise the joint points far off (100° at 1.2 s), and the light follows it.
+- The joint's quaternion is about 0.15% long. It is normalised now, so the record's Turn is exactly (0, 90, 90); before it was 89.8 (95 during the raise).
+- Picture (`flaim.png`): a round spot right of centre on the floor and lockers, the beam haze, and a lens glow, as in dhewm3's f150.
+- Through the `d3xp` mount the light works too. The stage held 0.6000 there because `bathroomtable` has three 0.6 entries in a row and `time * .05` moves one entry per 20 s.
+- `skins/models/weapons/flashlight_off` now resolves; set by hand, it hides the beam and the bulb.
+- The two other weapons whose skins became declared (model decls: the grenade world model's `nade.skin`, the artifact view model's `artifact_normal.skin`) render normally (`m_nade.png`, `m_artifact.png`).
+- Precedence: the def pass runs after the materials/, particles/ and skins/ passes and skips names already read, so the six duplicated particle materials and the two duplicated skins keep their earlier copies, as before. Which copy the game keeps wasn't checked; the dhewm3 logs carry no duplicate-decl warnings.
+
+**Flight lights in the game's data:** of the player weapons' projectiles, only `projectile_bfg` has an `mtr_light_shader`. The rocket and the soul blast had a def-coloured glow in the mount; they lose it, as dhewm3 shows for the rocket. Monster fireballs (`lights/impflyflash`, radius 160/240) come with Phase 5.
+
+**Not verified:**
+- The off skin through the script. The flashlight's ToggleOnOff runs only when `sys.isMultiplayer()`, and the mount answers 0 (PLAN: net fields not emulated), so the toggle is never reached. Correct for that rule.
+- Light placement at the joint (still eye-ahead).
+
+**Packaged MP** (host editor on mounttestingmap flatgrass, client, late joiner):
+- BFG fired by the host:
+  - flight light on with colour 4.59 on host, client and late joiner;
+  - green explosion light through its table on all three, off about 0.26 s after it lit.
+- Rocket fired by the client: no flight light on host or client; the `muzzleflash` explosion flicker on both.
+- Flashlight held by the host: a flashlight light on all three, with the same colour and cone (35.3°), on both packages.
+- **Not done:** other machines have no view model, so they aim another player's flashlight along that player's eye, about 13° off where the holder sees it. Before this round every machine used the eye. What the game uses for a remote player wasn't checked.
+- **Not checked:** the flight light's offset in MP. `lobs.cs` measured it from the projectile's `WorldPosition` (14-45 units), not from the drawn position, which the editor check used (16 units).
+- **Engine cone:** the engine cone (on s&box surfaces, outside the record) is now 35.3°, the frustum's corner angle; it was 26.6°, atan(640/1280).
+
+#### X33: detonation timing (fixed; firejets LATER)
+**Cause** (editor, `det.cs`; a detonation made in front of the camera, seen from the side, sampled per scene update):
+- A new `Doom3Particles` read its decl and bounds on its first frame and drew nothing that frame. The comment said so ("which draws nothing yet").
+- On the hidden-desktop editor that is about 50 ms; at 60 fps, one tic.
+- Before: update 1 (11 ms) drew nothing; update 2 (59 ms) drew 3/2/1.
+
+**Fix:** `HasBounds` now builds the decl and box when it is asked, so the system is tested and drawn on the frame it is made.
+- After: update 1 (11 ms) draws stages 0, 1 and 3 with one particle each. Same as dhewm3 at age 0 (`d3\rex`, rocket on the test room floor: stage 0 drawn 1, stage 1 drawn 1, stage 3 drawn 1 at tic 65).
+
+**Counts per age, mount vs dhewm3's particle trace:**
+
+| Age (mount) | Mount, stages 0/1/3 | dhewm3 |
+|---|---|---|
+| 59-75 ms | 3/2/1 | 3/2/1 at 50-66 ms |
+| 188-201 ms | 0/5/0 | 0/4-5/0 at 183-200 ms |
+| 248-334 ms | 0/6/0 | 0/6/0 from 233 ms |
+
+- A real rocket (`rkt.cs`, Mars City 1): the exploded flag and the drawn detonation (1/1/1) come on the same scene update.
+- Inferred, not measured: the rest of round 7's lateness from the side was the first-use load stall, X35 (LATER, perf). This round's first detonation of a session took 171 ms for its second update.
+- Not compared: stages 2 and 4 (aimed streaks and the ring, drawn as quads); a picture from dhewm3's side camera against the mount.
+- Firejets: map func_fx (delta2a), not a weapon effect. LATER, Phase 3 / map fx.
+
+#### X39: grabber and soul cube screens (checked); `DstColor, One` (DROP)
+- dhewm3 weapon capture, test room:
+  - `d3\grab` (`-Game d3xp`): the grabber's screen reads "SCANNING" above its chevrons. The mount (given through the `d3xp` mount, flatgrass) shows the same.
+  - `d3\scube`, with ammo: the soul cube has no GUI (no `gui` key in its def). Charged, its four orange glows sit where the mount's do.
+- Not compared: the grabber holding an object; the view-model placement (dhewm3's fov_x is 106.26 at 16:9).
+- `DstColor, One` = dest × (1 + src), by the blend equation: it brightens what is already drawn and draws nothing on black, so it is brightness-only.
+  - What it needs: the GUI panel would have to read what's under it, a copy of its render target before the stage.
+  - Not compared against a dhewm3 crop.
+  - DROP (user decision 2026-12-14).
+
+#### X37
+- **Second `snd_ricochet`** (disassembly):
+  - In idProjectile Collide, after damage, the path skips actors and AF attachments of actors.
+  - If `[+280h]` bit 0 (`detonate_on_world`, set at 0x10089D81) is clear, it plays `snd_ricochet` (channel 7, 0x1008D60A) and returns without detonating. Without that sound it plays `snd_bounce`.
+  - Bit 1 is `detonate_on_actor` (0x10089DC6).
+  - All 13 defs with `snd_ricochet` (bullets, base and d3xp) have `detonate_on_world 1`, so no shipped projectile takes the path. Closed.
+- **Laptop** (dll rule 0x1008FBC0 + P1's dhewm3 run): a material with no type is type 0, which gives `model_smokespark` and `snd_metal`. That is what dhewm3 showed, and the mount's unmarked props do the same. Closed.
+- **Moveables vs player clip, and clip inside brush entities:** LATER, the clip-kinds review the user asked for (2026-12-10).
+
+#### X41: LATER
+- Not reached. Each item needs Doom3.exe disassembly and dhewm3 PDA runs; all are PDA-only details. Left for a GUI pass.
+
+#### Regression
+- **Mars City 1** (editor, player start (-3632, -3416, 192)), four weapons × two poses against round 8's `r8_*`: mean difference 0.11-1.25 of 255.
+  - The highest are plasma gun b (1.25) and rocket launcher b (1.05). Side by side (`cmp_mc1_*.png`): same pose and room, the gun in a slightly different idle frame.
+- **Flatgrass** (295, -2013, 0): 0.05-1.43. Plasma gun b and rocket launcher b again, the same as round 8's sky and idle differences.
+- **PDA:** the 29 scroll cases are identical to round 8's (`2d3\pdah` rebuilt; `pdafix\shots_scroll.txt` → `p2close9\pda_scroll9` vs `p2close8\pda_scroll8`: 29 same).
+
+#### Modified files
+- `IdTech4/Code/Formats/WeaponDecls.cs`: `LightShader`, `LightOffset`.
+- `IdTech4/Code/Components/Doom3Projectile.cs`: flight and explosion lights.
+- `IdTech4/Code/Components/Doom3Weapon.cs`: flashlight.
+- `IdTech4/Code/Formats/Decls.cs`: materials and skins in def files.
+- `IdTech4/Code/Components/Doom3Particles.cs`: first-frame draw.
+- `IdTech4/Docs/phase2-closeout-inventory.md`: X23, X31, X33, X34, X37, X39 and X41.
+
+#### Housekeeping
+- **Build:** `dotnet build IdTech4/Code/idtech4.csproj`: 0 errors (89 warnings, as before).
+- **Package:** built with pkg.sh at 13:36 (`pkg9.log`), then again at 13:55 (`pkg9b.log`) for the flashlight's per-frame allocation and joint normalisation. The 13:55 package holds this round's code. Its MP check was the flashlight with host, client and late joiner.
+  - pkg.sh `cd`s into Steam's sbox folder, so the first, relative log name wrote `pkg9.log` there. It was moved to scratch; pass an absolute path.
+  - The BFG, rocket and late-joiner checks ran on the 13:36 package; the projectile code didn't change after it.
+- **Processes:** none of the user's at the start. Mine (editor, host, two clients, dhewm3 runs) are all closed.
+- **dhewm3 configs:** 413C4EAB / D5B3403A / 95FA8C30, unchanged.
+- **Rule slips:**
+  - A `cat`/`python -I -` heredoc read from stdin and hung; stopped, no process left.
+  - Scratch scripts were edited with `sed -i` (scratch only, no repo files).
+  - The pkg9.log location above.
+
+#### Tool notes
+- **Editor hotloads:**
+  - A hotload during play can leave weapons dead and `Game.Decls` null (NullReferenceException in `Doom3Particles.Build`). Restart the editor after a code change rather than restarting play.
+  - On the hidden desktop, the editor's game updates about every 50-60 ms while run_csharp resumes more often. Per-frame probes should key on `Time.NowDouble` changing (`det.cs`).
+- **RoE weapons in mount traces:** use mount ident `d3xp` (`Doom3WeaponTrace.Begin(..., "d3xp")`). With `doom3` the grabber's give fails ("isn't carried").
+- **Light probes:** `lightchk.cs` (projectile lights per frame), `flchk.cs` / `flmat.cs` (flashlight light and stage colour at dhewm3's times), `lobs.cs` + `run9.sh` (MP light observer, lines only on change).
+- **dhewm3 traces and grabber/soul cube captures:**
+  - Explosion lights: doom3-particle-trace with `record projectiles` plus light dumps. `lights.py <dir>` lists them per tic.
+  - Grabber and soul cube: doom3-weapon-capture with `record png` (`-Game d3xp` for the grabber). `give ammo` charges the soul cube.
+
 ### Phase 2 close-out, round 8 (2026-12-14; committed)
 
 Scratch `p2close8\`. Changed: `Doom3Brass.cs`, `Doom3Pda.cs`, `WeaponDecls.cs`, `Doom3Projectile.cs`, `Doom3Weapon.cs`, `Doom3Weapon.Smoke.cs`, `Doom3WeaponView.cs`, `IdTech4Mount.cs`, `ResurrectionOfEvilMount.cs`, `Docs/phase2-closeout-inventory.md`. Build 0 errors, 89 warnings. Each result says where it comes from: a dhewm3 tool run, the disassembly, or inferred.

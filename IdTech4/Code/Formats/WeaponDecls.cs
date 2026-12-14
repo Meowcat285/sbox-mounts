@@ -155,6 +155,17 @@ public sealed record ProjectileDescription
 	/// </summary>
 	public string ExplodeLightShader { get; init; }
 
+	/// <summary>
+	/// The light in flight's material (<c>mtr_light_shader</c>), or null. idProjectile's spawn (gamex86.dll
+	/// 0x1008d12e..0x1008d1ec) sets that light's material, radius and colour only when the name isn't empty, so with none
+	/// nothing is lit in flight whatever <c>light_radius</c> says: dhewm3's light dumps show no light on the rocket
+	/// (<c>light_radius</c> 160, empty shader) over its 5 tics of flight, and the BFG ball's (<c>lights/baronflash</c>).
+	/// </summary>
+	public string LightShader { get; init; }
+
+	/// <summary><c>light_offset</c>: where the light in flight sits from the origin, in the projectile's physics axes (0x1008a752..0x1008a7f2).</summary>
+	public Vector3 LightOffset { get; init; }
+
 	/// <summary>The decal that it leaves where it hits, and how big that is.</summary>
 	public string DecalMaterial { get; init; }
 	public float DecalSize { get; init; }
@@ -488,6 +499,8 @@ public static class WeaponDecls
 			ExplodeLightRadius = Number( Value( "explode_light_radius" ) ),
 			ExplodeLightFadeTime = Number( Value( "explode_light_fadetime" ) ),
 			ExplodeLightShader = Value( "mtr_explode_light_shader" ) is { Length: > 0 } explodeShader ? explodeShader.Trim() : null,
+			LightShader = NonEmpty( Value( "mtr_light_shader" ) )?.Trim() is { Length: > 0 } lightShader ? lightShader : null,
+			LightOffset = NonEmpty( Value( "light_offset" ) ) is { } lightOffset ? Vector( lightOffset ) : Vector3.Zero,
 			DecalMaterial = NonEmpty( Value( "mtr_detonate" ) ),
 			DecalSize = Number( Value( "decal_size" ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),

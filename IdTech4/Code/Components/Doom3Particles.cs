@@ -214,7 +214,12 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		}
 	}
 
-	internal bool HasBounds => decl is not null;
+	/// <summary>
+	/// Whether it has a box to test against the view: its decl and box read now if they weren't, so that a system is drawn
+	/// on the frame it's made. A detonation drew nothing on its first frame while its decl was read then (round 9, editor:
+	/// the rocket's first particles one update late, where dhewm3's particle trace draws stage 0's first boomboom at age 0).
+	/// </summary>
+	internal bool HasBounds => Build();
 }
 
 /// <summary>
@@ -456,7 +461,6 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 				systems.RemoveAt( i );
 				continue;
 			}
-			// Its decl and box are read on its first frame, which draws nothing yet
 			bool visible = system.HasBounds;
 			if ( visible && frustum is { } f )
 			{

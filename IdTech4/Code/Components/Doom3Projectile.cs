@@ -21,9 +21,6 @@ namespace IdTech4;
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
 public sealed partial class Doom3Projectile : Component, Component.ICollisionListener
 {
-	/// <summary>What the game multiplies every light by (<c>r_lightScale</c>).</summary>
-	const float LightScale = 2;
-
 	/// <summary>What a direct hit's push is multiplied by, as an impulse. Not taken from the game.</summary>
 	const float DirectPushScale = 0.1f;
 
@@ -85,7 +82,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// (0..1, its shared generator) above 0.5, the projectile takes model_tracer as its model and is marked a tracer, which
 		// then plays snd_tracer instead of snd_fly (0x1008a439..0x1008a456). A bullet that's a tracer is seen in flight.
 		bool tracer = description.Tracers && description.TracerModel is not null && System.Random.Shared.Float( 0, 1 ) > 0.5f;
-		bool seen = description.Model is not null || tracer || description.LightRadius > 0 || description.Sounds.ContainsKey( "snd_fly" );
+		bool seen = description.Model is not null || tracer || description.LightShader is not null && description.LightRadius > 0 || description.Sounds.ContainsKey( "snd_fly" );
 		var go = new GameObject( true, definition ) { NetworkMode = seen ? NetworkMode.Object : NetworkMode.Never };
 		go.Flags |= GameObjectFlags.NotSaved;
 		go.WorldTransform = new Transform( origin, rotation );
@@ -303,13 +300,86 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		BuildVisuals( description );
 		if ( Game.FindSound( description.Sounds.GetValueOrDefault( Tracer ? "snd_tracer" : "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
-		if ( description.LightRadius > 0 )
+		if ( description.LightShader is { } flightShader && description.LightRadius > 0 && Game is { } game )
 		{
-			light = AddComponent<PointLight>();
-			light.Radius = description.LightRadius;
-			light.LightColor = description.LightColor * LightScale;
-			light.Shadows = false;
+			var lightObject = new GameObject( GameObject, true, "flight light" ) { NetworkMode = NetworkMode.Never };
+			lightObject.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked | GameObjectFlags.Absolute;
+			(light, lightRecord, lightStage) = MakeMaterialLight( game, lightObject, flightShader, description.LightRadius );
+			var c = description.LightColor;
+			(lightParms[0], lightParms[1], lightParms[2], lightParms[3], lightParms[4]) = (c.r, c.g, c.b, 1, 0);
+			UpdateFlightLight( description, PathNow() );
 		}
+	}
+
+	/// <summary>The light's record (its material's images and texture matrix for the mount's shader) and its material's light stage.</summary>
+	Doom3LightRecord lightRecord;
+	MaterialStage lightStage;
+	/// <summary>The light's parms: in flight its colour, 1 and 0 (dhewm3's light dump of the BFG ball: parms 1 1 1 1 0).</summary>
+	readonly float[] lightParms = new float[Expression.ParmCount];
+	/// <summary>The light images its lights use, held while it's there.</summary>
+	readonly List<Resource> lightImages = [];
+
+	/// <summary>
+	/// A light with a Doom 3 light material on <paramref name="go"/>, lit as the mount lights fx and weapon lights: a point
+	/// light of <paramref name="radius"/> every way (the engine's radius reaching the box's corners), shadows on (the game
+	/// sets no noShadows for either of a projectile's lights; dhewm3's dumps: no_shadows false for the BFG ball's and the
+	/// rocket's explosion light), and a record with the material's projected and falloff images, coloured by
+	/// <see cref="DrawMaterialLight"/>.
+	/// </summary>
+	(PointLight, Doom3LightRecord, MaterialStage) MakeMaterialLight( IdTech4Mount mount, GameObject go, string shader, float radius )
+	{
+		var made = go.AddComponent<PointLight>();
+		made.Radius = new Vector3( radius ).Length;
+		made.Shadows = true;
+		var material = mount.Decls.FindDeclaredMaterial( shader );
+		var stage = Doom3Light.LightStage( material );
+		var record = go.AddComponent<Doom3LightRecord>( false );
+		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shader ), false, lightImages );
+		record.Image = image?.Index ?? -1;
+		record.FalloffImage = falloff?.Index ?? -1;
+		record.Repeat = Doom3LightRecord.RepeatOf( stage, material );
+		var planes = LightPlanes.Point( new Vector3( MathF.Max( radius, 0.001f ) ) );
+		(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
+		record.Enabled = true;
+		return (made, record, stage);
+	}
+
+	/// <summary>The light's colour from its stage and parms at the scene's time now, and its image's texture matrix when the stage turns it.</summary>
+	void DrawMaterialLight( float[] parms )
+	{
+		var globals = Doom3ScriptSystem.Get( Scene )?.GlobalParms;
+		var color = Doom3Light.StageColor( lightStage, Time.Now, parms, globals );
+		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+		light.Enabled = color.x > 0 || color.y > 0 || color.z > 0;
+		if ( lightRecord.IsValid() )
+		{
+			if ( lightStage is { Matrix.IsIdentity: false } )
+			{
+				var (s, t) = Doom3LightRecord.MatrixOf( lightStage, Time.Now, parms, globals );
+				lightRecord.SetMatrix( s, t );
+			}
+			lightRecord.Rewrite();
+		}
+	}
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlightLight = new( "Doom3Projectile.FlightLight" );
+
+	/// <summary>
+	/// The light in flight, every frame on every machine (idProjectile's think, gamex86.dll 0x1008a70b..0x1008a8e5): while its
+	/// radius isn't 0, at the physics origin plus <c>light_offset</c> in the physics axes, turned as those axes, with the
+	/// parms it was made with. Here at the drawn position (a proxy's lags the host's) in <see cref="ClipAxes"/>, which for the
+	/// BFG are its spin's: dhewm3's dump at game 1716 has the ball's light 13.97 above the ball (offset 0 0 -16 along an
+	/// axis whose z is (0.426, 0.238, -0.873)).
+	/// </summary>
+	void UpdateFlightLight( ProjectileDescription description, in StraightPath path )
+	{
+		if ( !light.IsValid() || fadeStart >= 0 )
+			return;
+		using var _ = ScopeFlightLight.Start();
+		var axes = ClipAxes( description, WorldRotation );
+		var position = path.Valid ? path.Position : WorldPosition;
+		light.WorldTransform = new Transform( position + axes * description.LightOffset, axes );
+		DrawMaterialLight( lightParms );
 	}
 
 	protected override void OnDestroy()
@@ -858,27 +928,22 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			// still catching up (a host rocket's light was drawn at y 862, 902, 945 and only then 951, the detonation, over
 			// its brightest 0.2 s). Its light in flight, if it has one, goes out.
 			if ( light.IsValid() )
-				light.Enabled = false;
+				light.GameObject.Enabled = false;
 			var lightObject = new GameObject( GameObject, true, "explosion light" ) { NetworkMode = NetworkMode.Never };
 			lightObject.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked | GameObjectFlags.Absolute;
 			lightObject.WorldPosition = position;
-			light = lightObject.AddComponent<PointLight>();
-			// As the muzzle light's: the game's box of that radius every way, reached at its corners
-			light.Radius = new Vector3( description.ExplodeLightRadius ).Length;
-			light.Shadows = true;
-			explodeStage = Doom3Light.LightStage( mount.Decls.FindDeclaredMaterial( lightShader ) );
+			(light, lightRecord, lightStage) = MakeMaterialLight( mount, lightObject, lightShader, description.ExplodeLightRadius );
 			fadeStart = Time.Now;
 			fadeTime = description.ExplodeLightFadeTime > 0 ? description.ExplodeLightFadeTime : 0.5f;
 			DrawExplodeLight( description );
 		}
 		else if ( light.IsValid() )
 		{
-			light.Enabled = false;
+			light.GameObject.Enabled = false;
 		}
 	}
 
 	float fadeStart = -1, fadeTime;
-	MaterialStage explodeStage;
 	readonly float[] explodeParms = new float[Expression.ParmCount];
 
 	/// <summary>Profiler scope for the explosion light's colour, per frame while it's lit.</summary>
@@ -897,9 +962,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		float left = Math.Clamp( 1 - age / fadeTime, 0, 1 );
 		var c = description.ExplodeLightColor;
 		(explodeParms[0], explodeParms[1], explodeParms[2], explodeParms[3], explodeParms[4]) = (c.r * left, c.g * left, c.b * left, 1, -fadeStart);
-		var color = Doom3Light.StageColor( explodeStage, Time.Now, explodeParms, Doom3ScriptSystem.Get( Scene )?.GlobalParms );
-		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
-		light.Enabled = age < fadeTime && (color.x > 0 || color.y > 0 || color.z > 0);
+		DrawMaterialLight( explodeParms );
+		light.Enabled = light.Enabled && age < fadeTime;
 	}
 
 	protected override void OnUpdate()
@@ -911,8 +975,14 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			UpdateBeams( path.Valid ? path.Position : WorldPosition );
 		else if ( beamDraw is not null && Time.NowDouble >= beamsEndAt )
 			beamDraw.Clear();
-		if ( fadeStart < 0 || !light.IsValid() || Description is not { } description )
+		if ( !light.IsValid() || Description is not { } description )
 			return;
+		if ( fadeStart < 0 )
+		{
+			if ( !exploded )
+				UpdateFlightLight( description, path );
+			return;
+		}
 		DrawExplodeLight( description );
 	}
 

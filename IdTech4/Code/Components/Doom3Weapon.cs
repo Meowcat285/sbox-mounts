@@ -10,9 +10,6 @@ namespace IdTech4;
 [Title( "Doom 3 Weapon" ), Category( "Doom 3" ), Icon( "sports_martial_arts" )]
 public sealed partial class Doom3Weapon : BaseCombatWeapon
 {
-	/// <summary>What the game multiplies every light by (<c>r_lightScale</c>), as the maps' lights are.</summary>
-	const float LightScale = 2;
-
 	/// <summary>How long the light of a shot lasts, when the weapon doesn't say (gamex86.dll).</summary>
 	const float DefaultFlashTime = 0.25f;
 
@@ -1259,9 +1256,25 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		flashlightIntensity = intensity;
 	}
 
+	/// <summary>The flashlight's record (its material's projected and falloff images over its frustum), light stage and parms.</summary>
+	Doom3LightRecord flashlightRecord;
+	MaterialStage flashlightStage;
+	readonly float[] flashlightParms = new float[Expression.ParmCount];
+	readonly List<Resource> flashlightImages = [];
+	string flashlightStageOf;
+	/// <summary>When it came on (parm 4 is minus this, in seconds); below 0 while it's off.</summary>
+	int flashlightOnMs = -1;
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlashlight = new( "Doom3Weapon.Flashlight" );
+
 	/// <summary>
-	/// A projected light from the eye: as far as <c>flashTarget</c>, as wide as <c>flashRight</c> and <c>flashUp</c>. Its
-	/// image (<c>mtr_flashShader</c>) isn't used.
+	/// The flashlight's light: the weapon's muzzle light held on, a projected light (dhewm3's light dumps of weapon_flashlight,
+	/// test room, game 1516/2016/2033: <c>muzzle_flash</c>, projected, target 0 0 1280, right -640 0 0, up 0 640 0, material
+	/// <c>lights/flashlight5</c> with falloff <c>lights/flashoff</c>, parms flashColor, 1, minus the time it came on, no_shadows
+	/// false, stage colour 0.609 / 0.744 / 0.749 from the material's <c>bathroomtable[ time * .05 ] * parm3</c>). Its axes are
+	/// the view model's <c>flash</c> joint's, the frustum along the joint's third axis: in the dump 12° right of and 4° below
+	/// the view. Its colour and image come from the material each frame, as map, fx and muzzle lights' do; parm 3 is the
+	/// intensity a map sets. Placed in front of the eye rather than at the joint (see below).
 	/// </summary>
 	void UpdateLights()
 	{
@@ -1285,9 +1298,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		{
 			if ( flashlight.IsValid() )
 				flashlight.Enabled = false;
+			if ( flashlightRecord.IsValid() )
+				flashlightRecord.Enabled = false;
+			flashlightOnMs = -1;
 			return;
 		}
+		using var _ = ScopeFlashlight.Start();
 		var weapon = Weapon;
+		var target = weapon.FlashTarget.IsNearlyZero() ? new Vector3( 0, 0, 1280 ) : weapon.FlashTarget;
 		if ( !flashlight.IsValid() )
 		{
 			var go = new GameObject( GameObject, true, "flashlight" );
@@ -1295,15 +1313,43 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			flashlight = go.AddComponent<SpotLight>();
 			flashlight.Shadows = true;
 		}
-		float reach = weapon.FlashTarget.Length;
-		float across = MathF.Max( weapon.FlashRight.Length, weapon.FlashUp.Length );
-		flashlight.Radius = reach > 0 ? reach : 1280;
-		flashlight.ConeOuter = reach > 0 ? MathF.Atan( across / reach ).RadianToDegree() : 30;
-		flashlight.ConeInner = flashlight.ConeOuter * 0.5f;
-		flashlight.LightColor = weapon.FlashColor * LightScale * Math.Clamp( flashlightIntensity, 0, 1 );
-		flashlight.Enabled = true;
+		if ( flashlightStageOf != weapon.FlashShader && Game is { } mount )
+		{
+			flashlightStageOf = weapon.FlashShader;
+			var material = flashlightStageOf is null ? null : mount.Decls.FindDeclaredMaterial( flashlightStageOf );
+			flashlightStage = Doom3Light.LightStage( material );
+			if ( !flashlightRecord.IsValid() )
+				flashlightRecord = flashlight.GameObject.AddComponent<Doom3LightRecord>( false );
+			flashlightImages.Clear();
+			var (image, falloff) = MapBuilder.RecordImages( mount, flashlightStageOf is null ? null : mount.Decls.FindMaterial( flashlightStageOf ), true, flashlightImages );
+			flashlightRecord.Image = image?.Index ?? -1;
+			flashlightRecord.FalloffImage = falloff?.Index ?? -1;
+			flashlightRecord.Repeat = Doom3LightRecord.RepeatOf( flashlightStage, material );
+			var planes = LightPlanes.Projected( target, weapon.FlashRight, weapon.FlashUp, Vector3.Zero, target );
+			(flashlightRecord.S, flashlightRecord.T, flashlightRecord.Q, flashlightRecord.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
+			// Wide enough for the engine to find all its frustum reaches: to the far corners, at their angle off the target
+			// (35.3° for the flashlight's 1280 / ±640)
+			float cone = 1, reach = target.Length;
+			for ( int i = 0; i < 4; i++ )
+			{
+				var corner = target + weapon.FlashRight * (i < 2 ? 1 : -1) + weapon.FlashUp * (i % 2 == 0 ? 1 : -1);
+				cone = MathF.Max( cone, Vector3.GetAngle( corner, target ) );
+				reach = MathF.Max( reach, corner.Length );
+			}
+			flashlight.Radius = reach;
+			flashlight.ConeOuter = Math.Clamp( cone, 1, 89 );
+			flashlight.ConeInner = flashlight.ConeOuter * 0.5f;
+		}
+		if ( flashlightOnMs < 0 )
+			flashlightOnMs = FlashNowMs;
+		var c = weapon.FlashColor;
+		(flashlightParms[0], flashlightParms[1], flashlightParms[2], flashlightParms[3], flashlightParms[4]) = (c.r, c.g, c.b, flashlightIntensity, -flashlightOnMs * 0.001f);
+		var color = Doom3Light.StageColor( flashlightStage, FlashNowMs * 0.001f, flashlightParms, Doom3ScriptSystem.Get( Scene )?.GlobalParms );
+		flashlight.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
+		flashlight.Enabled = color.x > 0 || color.y > 0 || color.z > 0;
 		// In front of the head, not at the eye: s&box lights can't leave one body out of their shadows, and from inside
 		// the head the holder's own body (drawn for its shadow) shadows much of what the light reaches. Short of walls.
+		// The game's is at the flash joint (the dump: 4 right of, 4.6 below and 0.75 behind the eye), turned as that joint.
 		var eye = Holder is PlayerController holder ? holder.EyeTransform : WorldTransform;
 		var origin = eye.Position;
 		if ( Holder is PlayerController player )
@@ -1312,8 +1358,31 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 				.IgnoreGameObjectHierarchy( player.GameObject ).Run();
 			origin += eye.Forward * MathF.Max( tr.Distance - 4, 0 );
 		}
-		flashlight.WorldTransform = new Transform( origin, eye.Rotation );
+		// The light's own axes (the game's: x to the left, y up, z along its target): the joint's, else the view's made so
+		var axes = FromViewAxes( eye.Rotation );
+		if ( Holder is PlayerController && ViewModel.IsValid() && ViewModel.GetComponent<SkinnedModelRenderer>() is { } viewRenderer
+			&& viewRenderer.TryGetBoneTransform( "flash", out var joint ) )
+			axes = joint.Rotation.Normal; // the blended joint's quaternion is ~0.15% long (editor, Mars City 1)
+		flashlight.WorldTransform = new Transform( origin, Rotation.LookAt( axes.Up, axes.Left ) );
+		if ( flashlightRecord.IsValid() )
+		{
+			flashlightRecord.Turn = flashlight.WorldRotation.Inverse * axes;
+			if ( flashlightStage is { Matrix.IsIdentity: false } )
+			{
+				var (s, t) = Doom3LightRecord.MatrixOf( flashlightStage, FlashNowMs * 0.001f, flashlightParms, Doom3ScriptSystem.Get( Scene )?.GlobalParms );
+				flashlightRecord.SetMatrix( s, t );
+			}
+			flashlightRecord.Enabled = flashlight.Enabled;
+			flashlightRecord.Rewrite();
+		}
 	}
+
+	/// <summary>
+	/// The game's light axes for a light along the view: x to the view's left, y up, z forward (so <c>flashRight</c>
+	/// -640 0 0 is to the right, <c>flashUp</c> 0 640 0 up and <c>flashTarget</c> 0 0 1280 ahead), as an s&amp;box rotation
+	/// whose Forward, Left and Up are those x, y and z.
+	/// </summary>
+	static Rotation FromViewAxes( Rotation view ) => Rotation.LookAt( view.Left, view.Forward );
 
 	#endregion
 

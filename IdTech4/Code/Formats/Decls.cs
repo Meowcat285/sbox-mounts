@@ -454,6 +454,19 @@ public sealed class Decls
 				// Particle systems in def files, after those of particles/: def/weapon_plasmagun.def's plasmaimpact (the plasma
 				// gun's model_detonate, which dhewm3 draws where a bolt hits) and def/johnc.def's
 				else if ( type == "particle" && !Has( particles, name ) ) { particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ); particleSources[name] = path; }
+				// Materials in def files, after those of materials/ and particles/: def/weapon_flashlight.def alone declares the
+				// flashlight's light (lights/flashlight5, `rgb bathroomtable[ time * .05 ] * parm3`, falloff lights/flashoff,
+				// which dhewm3's light dump shows on the flashlight) and its view model's beam, bulb and flares
+				else if ( type == "material" && !Has( materials, name ) )
+				{
+					var material = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
+					AddMaterial( material );
+					materialSources[material.Name] = path;
+				}
+				// Skins in def files, after those of materials/ and skins/: the flashlight's skin_on/skin_off (its script's
+				// setSkin, which hides the beam, bulb and flares while it's off), the hand grenade's nade.skin, RoE's
+				// artifact_normal.skin, and the maps' and monsters' (about 80 in all, two also declared elsewhere)
+				else if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
 				else Skip( lexer );
 			} );
 		foreach ( var path in files.In( "sound", ".sndshd" ) )
