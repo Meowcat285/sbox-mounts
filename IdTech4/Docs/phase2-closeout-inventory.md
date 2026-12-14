@@ -66,7 +66,7 @@ Inferred: clip mask 0x101 read as solid + body, so only the holder is filtered a
 
 | # | Item | PLAN line | Options (recommendation first) |
 |---|---|---|---|
-| U1 | Where the environment-fidelity track lives (F1-F8, V/S2/D1/G, mirror tooling: ~60 rows below marked "fidelity track") | 1436-2085 | (a, rec.) close Phase 2 on weapons and give fidelity its own track/phase; (b) keep it inside Phase 2 (Phase 2 then can't close soon) |
+| U1 | Where the environment-fidelity track lives (F1-F8, V/S2/D1/G, mirror tooling: ~60 rows below marked "fidelity track") | 1436-2085 | **Decided (user, 2026-12-14): Phase 2 is weapons only; fidelity is its own track.** |
 | U2 | Burn decals (`ballburn01` rocket glow) - "later", no phase named | 1415, 1670, 1681, 1689, 1695, 1701, 1715 | (a, rec.) Phase 6 with all decals; (b) do burn decals now in Phase 2 |
 | U3 | Re-selecting the active weapon while it lowers doesn't cancel; `weaponN_toggle` toggle-select | 767, 780, 2265, 2272 | (a, rec.) accept as known difference (no Sandbox edit); (b) mount reads hotbar input itself |
 | U4 | Switching to a non-Doom item still lowers first | 738 | (a, rec.) keep (the game always lowers); (b) instant |

@@ -518,6 +518,8 @@ The script compiler and interpreter are in `gamex86.dll`. Use string xrefs from 
 
 ### Status (2026-12-06)
 
+**Scope (user, 2026-12-14): Phase 2 is weapons only.** The environment-fidelity work written into this section between weapon packages (F1-F8, V/S2/D1/G, the camera mirror and its tooling: the rows marked "fidelity track" in Docs/phase2-closeout-inventory.md) is its own track and doesn't hold Phase 2 open.
+
 **How it's run:** as Phase 1's packages: the main session plans and reviews, an Opus subagent writes and tests each package, and review findings go back to the same agent to fix (user, 2026-12-06: cheaper than the main session fixing them).
 
 **Packages:**
