@@ -72,7 +72,7 @@ public sealed partial class Doom3Weapon
 	int grabEndMs, grabNearMs;
 	GameObject grabTarget, lastAimed;
 	// The host's side of a hold.
-	bool grabHadGravity = true, grabShakeUp;
+	bool grabHadGravity = true, grabHadMotion = true, grabShakeUp;
 	float grabHeldSince, grabStep;
 	// The last physics step's pull (an acceleration) and that step's length: the game adds it to the velocity after the move.
 	Vector3 grabPull;
@@ -173,14 +173,41 @@ public sealed partial class Doom3Weapon
 		var body = hit.Components.GetInAncestorsOrSelf<Rigidbody>();
 		if ( body is null )
 			return null;
+		return Grabbable( body ) ? body.GameObject : null;
+	}
+
+	/// <summary>Whether the grabber takes a body: small and slow enough, and loose.</summary>
+	static bool Grabbable( Rigidbody body )
+	{
 		var root = body.GameObject;
 		// Monsters, players and projectiles wait for Phase 5; carried items aren't loose.
 		if ( root.Components.GetInAncestorsOrSelf<PlayerController>() is not null || root.Components.GetInAncestorsOrSelf<Sandbox.Npcs.BaseNpc>() is not null
 			|| root.Components.Get<Doom3Projectile>() is not null || root.Components.Get<BaseInventoryItem>() is { Inventory: not null } )
-			return null;
-		if ( root.GetBounds().Size.Length * 0.5f >= GrabMaxRadius || body.Velocity.Length >= GrabMaxSpeed )
-			return null;
-		return root;
+			return false;
+		return root.GetBounds().Size.Length * 0.5f < GrabMaxRadius && body.Velocity.Length < GrabMaxSpeed;
+	}
+
+	/// <summary>
+	/// The farthest the host lets a holder grab from: the most the game's grabber script asks for (weapon_grabber.script
+	/// calls grabberGrabDistance with 384 and 512), with room for the holder's view having moved on since.
+	/// </summary>
+	const float GrabHostReach = 512 + 64;
+
+	/// <summary>
+	/// The host's check of a holder's grab: the object grabbable, within <see cref="GrabHostReach"/> of the holder's eye and
+	/// in sight of it. The holder decides what it grabs (see the type's remarks), but a client's word alone would let it pull
+	/// anything from anywhere.
+	/// </summary>
+	bool HostMayGrab( GameObject target, Rigidbody body )
+	{
+		if ( Holder is not PlayerController player || !Grabbable( body ) )
+			return false;
+		var eye = EyeTransform.Position;
+		var bounds = body.PhysicsBody.IsValid() ? body.PhysicsBody.GetBounds() : target.GetBounds();
+		if ( bounds.ClosestPoint( eye ).Distance( eye ) > GrabHostReach )
+			return false;
+		var tr = Scene.Trace.Ray( eye, bounds.Center ).WithoutTags( LightPassesTags ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
+		return !tr.Hit || tr.GameObject is { } hit && (hit == target || hit.IsDescendant( target ));
 	}
 
 	/// <summary>The centre of its bounds (the game's GetAbsBounds centre), what the pull and the hold point's distance use.</summary>
@@ -201,14 +228,15 @@ public sealed partial class Doom3Weapon
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostGrab( GameObject target )
 	{
-		if ( !target.IsValid() || target.Components.Get<Rigidbody>() is not { } body )
+		if ( !target.IsValid() || target.Components.Get<Rigidbody>() is not { } body || !HostMayGrab( target, body ) )
 			return;
 		if ( GrabbedObject.IsValid() && GrabbedObject != target )
 			LetGoOnHost( false, default );
-		body.MotionEnabled = true;
-		// StartDrag turns its gravity off for the hold (0x1004CDA3..0x1004CDDB); StopDrag puts it back.
+		// StartDrag turns its gravity off for the hold (0x1004CDA3..0x1004CDDB); StopDrag puts it back. Motion too, which a
+		// body asleep as the map placed it has off, so it's let go as it was.
 		if ( GrabbedObject != target )
-			grabHadGravity = body.Gravity;
+			(grabHadGravity, grabHadMotion) = (body.Gravity, body.MotionEnabled);
+		body.MotionEnabled = true;
 		body.Gravity = false;
 		grabHeldSince = Time.Now;
 		grabShakeUp = false;
@@ -236,6 +264,8 @@ public sealed partial class Doom3Weapon
 			}
 			else if ( !thrown )
 				body.Velocity = Vector3.Zero;
+			// A body whose motion was off (a pickup riding the entity it's bound to) goes back to that; a loose one had it on.
+			body.MotionEnabled = grabHadMotion;
 		}
 		grabPull = Vector3.Zero;
 		GrabbedObject = null;

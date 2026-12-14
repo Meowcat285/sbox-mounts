@@ -348,6 +348,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			runtime.Destruct( script, system.WorldOf( GameObject ) );
 			runtime.Signal( script, Doom3Signal.Removed );
 			script.IsRemoved = true;
+			// Threads running its methods carry on, as the game's do (dhewm3 `review2\probes\removed`: a removed entity's loop
+			// ran to its end, its fields reading 0), and events on it give nothing (ScriptRuntime.CallEvent). Its handler, this
+			// component, is let go so they don't keep the destroyed GameObject's components reachable until they end.
+			script.Handler = null;
 		}
 		Doom3EntitySync.Get( Scene )?.Removed( this );
 		GameObject.Destroy();

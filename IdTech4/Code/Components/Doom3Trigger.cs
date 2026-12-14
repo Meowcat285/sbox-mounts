@@ -143,13 +143,24 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		// in it each frame; all but the first are then before its next trigger time.
 		if ( !Touchable || !Doom3EntitySync.IsAuthority || touching.Count == 0 )
 			return;
-		foreach ( var player in touching.ToArray() )
+		// From a copy, as a touch can change the set (a player leaving through a teleport); one kept, not made each tick.
+		touchingNow.AddRange( touching );
+		try
 		{
-			// idEntity::TouchTriggers raises SIG_TOUCH on each trigger it's in (0x1001f323), before the touch is handled.
-			Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
-			Touch( player.GameObject, true );
+			foreach ( var player in touchingNow )
+			{
+				// idEntity::TouchTriggers raises SIG_TOUCH on each trigger it's in (0x1001f323), before the touch is handled.
+				Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
+				Touch( player.GameObject, true );
+			}
+		}
+		finally
+		{
+			touchingNow.Clear();
 		}
 	}
+
+	readonly List<PlayerController> touchingNow = [];
 
 	/// <summary>Something touched it: a player, or (<paramref name="isPlayer"/> false) anything else.</summary>
 	public void Touch( GameObject other, bool isPlayer )
@@ -357,7 +368,8 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 		if ( !On || !Doom3EntitySync.IsAuthority || Entity is not { } entity || entity.Key( "call" ) is not { Length: > 0 } function )
 			return;
 		var box = Box.Transform( WorldTransform );
-		var seen = new HashSet<GameObject>();
+		var seen = this.seen;
+		seen.Clear();
 		foreach ( var found in Scene.FindInPhysics( box ) )
 		{
 			GameObject other = found.Components.GetInAncestorsOrSelf<PlayerController>()?.GameObject;
@@ -374,7 +386,11 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 			entity.ActivateTargets( other );
 			Run( entity, function, otherEntity?.Script );
 		}
+		seen.Clear();
 	}
+
+	/// <summary>What touched it this tick, each set off once; kept, not made each tick.</summary>
+	readonly HashSet<GameObject> seen = [];
 
 	/// <summary>
 	/// Starts the call function for what touched it. The game's CallFunction( other, function ) puts the toucher where a

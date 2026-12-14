@@ -187,11 +187,73 @@ public sealed partial class ScriptRuntime
 			int count = Math.Clamp( (int)c.Float( 2 ), 0, s.Length - start );
 			c.Return( s.Substring( start, count ) );
 		} );
-		SetSystemNative( "strToFloat", static ( ref ScriptCall c ) =>
+		SetSystemNative( "strToFloat", static ( ref ScriptCall c ) => c.Return( LeadingFloat( c.String( 0 ) ) ) );
+	}
+
+	/// <summary>
+	/// <c>sys.strToFloat</c> reads the number a string starts with, as C's atof: dhewm3 (`review2\probes\strtof`) gave
+	/// "12abc" 12, " 12" 12, "-3.5x" -3.5, "1e" 1, "3.25.5" 3.25, "1,5" 1, "5-" 5, "0x10" 16, "inf" inf, "abc" 0,
+	/// "  -  4" 0 and "" 0. Leading white space, a sign, then a decimal number with an exponent if one follows in full, a
+	/// hexadecimal one after 0x, or inf/infinity/nan; nothing of that gives 0. Also atof of a key's value (SpawnFloat,
+	/// SpawnVector).
+	/// </summary>
+	internal static float LeadingFloat( string text )
+	{
+		if ( string.IsNullOrEmpty( text ) )
+			return 0;
+		int i = 0;
+		while ( i < text.Length && (text[i] == ' ' || text[i] is >= '\t' and <= '\r') )
+			i++;
+		bool negative = false;
+		if ( i < text.Length && text[i] is '+' or '-' )
+			negative = text[i++] == '-';
+		var rest = text.AsSpan( i );
+		double value;
+		if ( rest.StartsWith( "inf", StringComparison.OrdinalIgnoreCase ) )
+			value = double.PositiveInfinity;
+		else if ( rest.StartsWith( "nan", StringComparison.OrdinalIgnoreCase ) )
+			value = double.NaN;
+		else if ( rest.Length > 2 && rest[0] == '0' && rest[1] is 'x' or 'X' && char.IsAsciiHexDigit( rest[2] ) )
 		{
-			float.TryParse( c.String( 0 ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value );
-			c.Return( value );
-		} );
+			static int Hex( char ch ) => ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10;
+			value = 0;
+			int j = 2;
+			for ( ; j < rest.Length && char.IsAsciiHexDigit( rest[j] ); j++ )
+				value = value * 16 + Hex( rest[j] );
+			if ( j < rest.Length && rest[j] == '.' )
+			{
+				double scale = 1.0 / 16;
+				for ( int k = j + 1; k < rest.Length && char.IsAsciiHexDigit( rest[k] ); k++, scale /= 16 )
+					value += Hex( rest[k] ) * scale;
+			}
+		}
+		else
+		{
+			int j = 0, digits = 0;
+			while ( j < rest.Length && char.IsAsciiDigit( rest[j] ) ) { j++; digits++; }
+			if ( j < rest.Length && rest[j] == '.' )
+			{
+				j++;
+				while ( j < rest.Length && char.IsAsciiDigit( rest[j] ) ) { j++; digits++; }
+			}
+			if ( digits == 0 )
+				return 0;
+			// An exponent counts only with at least one digit after it ("1e" is 1).
+			if ( j < rest.Length && rest[j] is 'e' or 'E' )
+			{
+				int k = j + 1;
+				if ( k < rest.Length && rest[k] is '+' or '-' )
+					k++;
+				if ( k < rest.Length && char.IsAsciiDigit( rest[k] ) )
+				{
+					while ( k < rest.Length && char.IsAsciiDigit( rest[k] ) )
+						k++;
+					j = k;
+				}
+			}
+			value = double.Parse( rest[..j], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture );
+		}
+		return (float)(negative ? -value : value);
 	}
 
 	/// <summary>A script's print, to the host and to a tracer.</summary>
@@ -199,18 +261,6 @@ public sealed partial class ScriptRuntime
 	{
 		Host.Print( thread, text, newline );
 		Tracer?.Printed( thread, text, newline );
-	}
-
-	/// <summary>atof of a key's value: its leading number, 0 if there's none.</summary>
-	static float LeadingFloat( string text )
-	{
-		text = text?.Trim() ?? "";
-		int end = 0;
-		while ( end < text.Length && (char.IsAsciiDigit( text[end] ) || text[end] is '.' or '-' or '+' or 'e' or 'E') )
-			end++;
-		while ( end > 0 && !float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _ ) )
-			end--;
-		return end > 0 && float.TryParse( text[..end], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : 0;
 	}
 
 	/// <summary>The directions that angles face. Assumed to be the usual Quake convention; not checked in the game.</summary>

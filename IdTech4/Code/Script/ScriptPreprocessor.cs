@@ -281,12 +281,28 @@ public sealed class ScriptPreprocessor
 
 	static float Sum( List<ScriptToken> t, ref int p )
 	{
+		float value = Product( t, ref p );
+		while ( p < t.Count && t[p].Type == ScriptTokenType.Punctuation && t[p].Text is "+" or "-" )
+		{
+			var op = t[p++].Text;
+			float right = Product( t, ref p );
+			value = op == "+" ? value + right : value - right;
+		}
+		return value;
+	}
+
+	/// <summary>
+	/// <c>*</c> and <c>/</c> before <c>+</c> and <c>-</c>: dhewm3 (`review2\probes\preif`) took <c>#if 2 + 3 * 4 == 14</c>
+	/// and <c>#if 8 - 4 / 2 == 6</c> as true. They were left to right here (20 and 2).
+	/// </summary>
+	static float Product( List<ScriptToken> t, ref int p )
+	{
 		float value = Unary( t, ref p );
-		while ( p < t.Count && t[p].Type == ScriptTokenType.Punctuation && t[p].Text is "+" or "-" or "*" or "/" )
+		while ( p < t.Count && t[p].Type == ScriptTokenType.Punctuation && t[p].Text is "*" or "/" )
 		{
 			var op = t[p++].Text;
 			float right = Unary( t, ref p );
-			value = op switch { "+" => value + right, "-" => value - right, "*" => value * right, _ => right == 0 ? 0 : value / right };
+			value = op == "*" ? value * right : right == 0 ? 0 : value / right;
 		}
 		return value;
 	}

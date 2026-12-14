@@ -477,8 +477,15 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 		var identity = Transform.Zero;
 		var context = Context( identity, Color.White );
 		using var smokeScope = ScopeSmoke.Start();
-		foreach ( var entry in smokes.Values )
+		foreach ( var (key, entry) in smokes )
 		{
+			// A scene reset destroys the holders (they aren't saved): the entry's draws are freed and it's dropped here, not
+			// kept and worked out every frame until something asks for that smoke again.
+			if ( !entry.Holder.IsValid() )
+			{
+				deadSmokes.Add( key );
+				continue;
+			}
 			int stages = entry.Draws.Count;
 			while ( perStage.Count < stages )
 				perStage.Add( [] );
@@ -493,6 +500,26 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 					entry.Draws[s].Set( perStage[s], identity, context );
 			}
 		}
+		if ( deadSmokes.Count > 0 )
+			DropSmokes();
+	}
+
+	/// <summary>Keys of smoke entries whose holder is gone, found this frame.</summary>
+	readonly List<(string Mount, string Decl)> deadSmokes = [];
+
+	void DropSmokes()
+	{
+		foreach ( var key in deadSmokes )
+		{
+			if ( !smokes.Remove( key, out var entry ) )
+				continue;
+			foreach ( var draw in entry.Draws )
+				draw.Dispose();
+			foreach ( var (name, byName) in smokesByName.ToArray() )
+				if ( byName == entry )
+					smokesByName.Remove( name );
+		}
+		deadSmokes.Clear();
 	}
 
 	public override void Dispose()

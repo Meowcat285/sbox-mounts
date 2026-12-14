@@ -201,6 +201,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		/// Null if none was.
 		/// </summary>
 		public Dictionary<string, string> SetKeys;
+
+		/// <summary>On the host: the shader parms' and the light's state as last sent to clients (see <see cref="QueueState"/>).</summary>
+		public byte[] SentParms, SentLight;
 	}
 
 	/// <summary>A change on the host that isn't a move, waiting for the next message.</summary>
@@ -216,6 +219,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public IReadOnlyDictionary<string, string> Keys;
 		public Guid Instance;
 
+		/// <summary>For a state written when the message is (see <see cref="QueueState"/>): what it's the state of.</summary>
+		public Component Source;
+
 		public Change( byte tag, int number, bool flag, float value, long frame = 0, byte[] data = null )
 		{
 			Tag = tag;
@@ -228,6 +234,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Path = null;
 			Keys = null;
 			Instance = Guid.Empty;
+			Source = null;
 		}
 	}
 
@@ -442,6 +449,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		tracked.Clear();
 		changes.Clear();
+		queuedStates.Clear();
+		queuedKeys.Clear();
 		moving.Clear();
 		waiting.Clear();
 	}
@@ -706,7 +715,30 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( sent.TryGetValue( key, out var last ) && last == value )
 			return;
 		sent[key] = value;
-		sync.Queue( new Change( KeyTag, entity.Number, false, 0 ) { Text = key, Path = value } );
+		sync.QueueKey( entity.Number, key, value );
+	}
+
+	/// <summary>Where each key change queued for the next message is in the queue (see <see cref="QueueKey"/>).</summary>
+	readonly Dictionary<(int Number, string Key), int> queuedKeys = [];
+
+	/// <summary>
+	/// Queues a key change, once per entity and key a message: a script that sets a GUI parm to a new value every frame
+	/// (setGuiParm keeps <c>gui_</c> keys as the entity's) queued one change a frame, ~60 in each message at a 60 Hz script
+	/// frame against 50 messages a second. A later value overwrites the one queued.
+	/// </summary>
+	void QueueKey( int number, string key, string value )
+	{
+		if ( !Networking.IsActive || !Networking.IsHost || Scene.IsEditor )
+			return;
+		if ( queuedKeys.TryGetValue( (number, key), out int index ) && index < changes.Count && changes[index].Tag == KeyTag )
+		{
+			var queued = changes[index];
+			queued.Path = value;
+			changes[index] = queued;
+			return;
+		}
+		queuedKeys[(number, key)] = changes.Count;
+		changes.Add( new Change( KeyTag, number, false, 0 ) { Text = key, Path = value } );
 	}
 
 	/// <summary>The host is about to remove an entity: clients remove theirs.</summary>
@@ -758,7 +790,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( !IsAuthority || parms.Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
 			return;
-		Queue( new Change( ParmsTag, entity.Number, false, 0, data: StateOf( parms ) ) );
+		QueueState( ParmsTag, entity.Number, parms );
 	}
 
 	/// <summary>A light's state changed on the host.</summary>
@@ -766,10 +798,46 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( !IsAuthority || light.Components.GetInAncestorsOrSelf<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
 			return;
-		Queue( new Change( LightTag, entity.Number, false, 0, data: StateOf( light ) ) );
+		QueueState( LightTag, entity.Number, light );
 	}
 
-	/// <summary>What an entity's sound emitter plays changed on the host.</summary>
+	/// <summary>Entities whose parms or light state is queued for the next message, so it's queued once (see <see cref="QueueState"/>).</summary>
+	readonly HashSet<(byte Tag, int Number)> queuedStates = [];
+
+	/// <summary>
+	/// Queues an entity's shader parms or light state, written when the message is (<see cref="WriteState"/>): map scripts
+	/// set them every frame in loops (doom_util.script's fadeOutEnt, setColor each frame; map_hellhole.script, four
+	/// setShaderParm a frame on one entity), and each call queued a whole state, sent even when nothing had changed. Now an
+	/// entity's state goes once per message, as it is then, and not at all if it's what clients were last sent.
+	/// </summary>
+	void QueueState( byte tag, int number, Component source )
+	{
+		if ( !Networking.IsActive || !Networking.IsHost || Scene.IsEditor || !queuedStates.Add( (tag, number) ) )
+			return;
+		changes.Add( new Change( tag, number, false, 0 ) { Source = source } );
+	}
+
+	/// <summary>Writes a queued state (see <see cref="QueueState"/>) unless clients have it already.</summary>
+	void WriteState( ref ByteStream stream, Change change )
+	{
+		byte[] data = change.Source switch
+		{
+			Doom3ShaderParms parms when parms.IsValid() => StateOf( parms ),
+			Doom3Light light when light.IsValid() => StateOf( light ),
+			_ => null,
+		};
+		if ( data is null )
+			return;
+		var t = Track( change.Number );
+		ref var sent = ref change.Tag == LightTag ? ref t.SentLight : ref t.SentParms;
+		if ( sent is not null && data.AsSpan().SequenceEqual( sent ) )
+			return;
+		sent = data;
+		change.Data = data;
+		WriteChange( ref stream, change );
+	}
+
+	/// <summary>An entity's spawn time was set on the host (record 11).</summary>
 	internal void SpawnTimeSet( Doom3Entity world )
 	{
 		if ( !IsAuthority || world.Number < 0 || world.SpawnTime is not { } time )
@@ -777,6 +845,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		Queue( new Change( SpawnTimeTag, world.Number, false, 0, time ) );
 	}
 
+	/// <summary>What an entity's sound emitter plays changed on the host.</summary>
 	internal void SoundChanged( Doom3SoundEmitter emitter )
 	{
 		if ( !IsAuthority || emitter.Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || !Networking.IsActive )
@@ -854,18 +923,23 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			changes.Add( change );
 	}
 
+	/// <summary>Profiler scope for the host's pass over every tracked entity, under the engine's System.Doom3EntitySync.Doom3EntitySync.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeTransforms = new( "Doom3EntitySync.WriteTransforms" );
+
+	/// <summary>Profiler scope for writing the queued changes (states written then, see <see cref="QueueState"/>) into the host's message.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeChanges = new( "Doom3EntitySync.WriteChanges" );
+
 	/// <summary>
 	/// Each fixed update on the host: what moved or was rebound since the last message, the other changes, and now and
 	/// then the game clock, in one message of this fixed update's time.
 	/// </summary>
-	/// <summary>Profiler scope for the host's pass over every tracked entity, under the engine's System.Doom3EntitySync.Doom3EntitySync.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeTransforms = new( "Doom3EntitySync.WriteTransforms" );
-
 	void SendChanges()
 	{
 		if ( Scene.IsEditor || !Networking.IsActive || !Networking.IsHost )
 		{
 			changes.Clear();
+			queuedStates.Clear();
+			queuedKeys.Clear();
 			return;
 		}
 		double now = Time.NowDouble;
@@ -895,9 +969,19 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				(t.SentMaster, t.SentPosition, t.SentRotation) = (master, position, rotation);
 				WriteTransform( ref stream, t.Number, master, position, rotation );
 			}
-			foreach ( var change in changes )
-				WriteChange( ref stream, change );
+			using ( ScopeChanges.Start() )
+			{
+				foreach ( var change in changes )
+				{
+					if ( change.Source is not null )
+						WriteState( ref stream, change );
+					else
+						WriteChange( ref stream, change );
+				}
+			}
 			changes.Clear();
+			queuedStates.Clear();
+			queuedKeys.Clear();
 			if ( Doom3ScriptSystem.Get( Scene ) is { GlobalsChanged: true } withGlobals )
 			{
 				withGlobals.GlobalsChanged = false;

@@ -171,12 +171,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	}
 
 	/// <summary>
-	/// The owner's own reserve spends, per inventory and ammo type, until the host's pool says the same (or a second
-	/// passes), as <see cref="ClipSeen"/> does for the clip: the inventory's ammo is synced from the host, so a client's
-	/// script saw its reload take from what's carried a tic or two after the clip filled. Shared by every Doom 3 weapon of
-	/// the inventory, as the pool is.
+	/// The owner's own reserve spends, per inventory and ammo type, until the host's pool moves from what it was at the
+	/// spend (or a second passes), as <see cref="ClipSeen"/> does for the clip: the inventory's ammo is synced from the host,
+	/// so a client's script saw its reload take from what's carried a tic or two after the clip filled. Shared by every Doom
+	/// 3 weapon of the inventory, as the pool is. A move of the host's pool up (a pickup), or to or past the prediction, ends
+	/// it; a pickup on the host meanwhile was hidden for up to the second before, as only reaching the predicted value
+	/// ended it. A move down that stops short is an earlier of several spends in flight, and the prediction stays.
 	/// </summary>
-	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseInventoryComponent, Dictionary<BaseAmmoResource, (int Value, RealTimeSince Since)>> ownerReserve = new();
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseInventoryComponent, Dictionary<BaseAmmoResource, (int Value, int HostAtSpend, RealTimeSince Since)>> ownerReserve = new();
 
 	/// <summary>
 	/// The reserve as others see it (<see cref="BaseCombatWeapon.Ammo1"/>, which Sandbox's HUD and pickup notices show): the
@@ -200,7 +202,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( Networking.IsHost || ammoType is null || Inventory is not { } inventory || !ownerReserve.TryGetValue( inventory, out var seen )
 			|| !seen.TryGetValue( ammoType, out var mine ) )
 			return host;
-		if ( host == mine.Value || mine.Since > 1f )
+		// The host's pool going down but not yet to the prediction is an earlier spend of several in flight: keep predicting
+		// from there. Anything else that moves it (up, a pickup; to or past the prediction) ends it.
+		if ( host < mine.HostAtSpend && host > mine.Value && mine.Since <= 1f )
+		{
+			seen[ammoType] = mine with { HostAtSpend = host };
+			return mine.Value;
+		}
+		if ( host != mine.HostAtSpend || mine.Since > 1f )
 		{
 			seen.Remove( ammoType );
 			return host;
@@ -216,9 +225,13 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		int taken = Math.Min( before, amount );
 		if ( taken <= 0 )
 			return 0;
+		// What the host's pool is now: a second spend before the host answers the first keeps the first's, as the pool
+		// hasn't moved since.
+		var seen = ownerReserve.GetOrCreateValue( inventory );
+		int hostAtSpend = seen.TryGetValue( ammoType, out var pending ) ? pending.HostAtSpend : base.GetReserveAmmo( ammoType );
 		// The inventory spends from what it has seen and tells the host; what's seen here goes down by what was asked.
 		base.TakeReserveAmmo( ammoType, taken );
-		ownerReserve.GetOrCreateValue( inventory )[ammoType] = (before - taken, 0);
+		seen[ammoType] = (before - taken, hostAtSpend, 0);
 		return taken;
 	}
 
@@ -1097,11 +1110,27 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostRadiusDamage( string damage )
 	{
+		// Who asked, read before the damage: what the damage sets off (its RPCs to everyone) leaves Rpc.Caller naming the host
+		// afterwards, and a surviving client's script then waited for an answer that never came (seen: 2 s, then the timeout).
+		bool fromClient = Rpc.Caller is { IsHost: false };
 		if ( Game is not { } game || WeaponDecls.ReadDamage( game.Decls, damage ) is not { } description )
+		{
+			if ( fromClient && IsValid )
+				RadiusDamageAnswered();
 			return;
+		}
 		var origin = Holder is PlayerController player ? player.EyeTransform.Position : WorldPosition;
 		Doom3Projectile.RadiusDamage( Scene, origin, description, 1, Holder?.GameObject ?? GameObject, GameObject );
+		// The client's script waits for this (see WeaponScript.AddSystemNatives). If the damage killed the holder, it isn't
+		// answered: the owner hears of the death instead (OwnerDiedRpc, then the weapon's destruction), which ends the wait.
+		// Answering then could let the script run on before the death arrived, if Sandbox's death came later than this call.
+		if ( fromClient && IsValid && !HolderDead )
+			RadiusDamageAnswered();
 	}
+
+	/// <summary>The host has applied the radius damage this client's weapon asked for (<see cref="HostRadiusDamage"/>) and the holder lived.</summary>
+	[Rpc.Owner( NetFlags.HostOnly )]
+	void RadiusDamageAnswered() => script?.DamageAnswered();
 
 	/// <summary>Shots are projectiles, whose impacts are their own.</summary>
 	protected override void OnShootImpact( in ShotEffect shot ) { }

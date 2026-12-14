@@ -53,9 +53,30 @@ public sealed partial class ScriptRuntime
 		warnCurrent ??= message => Warn( Current, message );
 		ScriptValue result = default;
 		int budget = InstructionLimit;
+		// Changes if an event this run calls gives the thread a new function (see SetFunction); the run then stops.
+		int restarts = thread.restarts;
 
+		executeNesting++;
+		executingThreads.Add( thread );
 		try
 		{
+			// Runs nest when a thread starts another (the thread statement runs it at once) or an event runs a script (a signal,
+			// a trigger's call, a weapon's OwnerDied): `void f() { thread f(); }` nests without end. The game has no guard
+			// there: dhewm3 (`review2\probes\m4thread`) died with no error after 33,900 nested threads. A stack overflow kills
+			// s&box and can't be caught, so the run that goes too deep fails as a script error and the ones it nests in carry
+			// on, with a fixed limit so every machine fails at the same place, and the engine's stack check behind it.
+			if ( executeNesting > NestingLimit )
+				throw new ScriptRuntimeError( $"threads nested too deep (more than {NestingLimit} runs inside one another)" );
+			try
+			{
+				System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+			}
+			// The one exception it throws (InsufficientExecutionStackException), which s&box's API list doesn't let code name.
+			catch ( Exception )
+			{
+				throw new ScriptRuntimeError( "threads nested too deep (out of stack)" );
+			}
+
 			while ( thread.depth > 0 && !thread.IsDone )
 			{
 				ref var frame = ref thread.frames[thread.depth - 1];
@@ -65,8 +86,6 @@ public sealed partial class ScriptRuntime
 
 				switch ( instruction.Op )
 				{
-					case ScriptOp.Nop:
-						break;
 					case ScriptOp.Constant:
 						thread.Push( Program.Constants[instruction.A] );
 						break;
@@ -131,9 +150,8 @@ public sealed partial class ScriptRuntime
 						thread.Push( thread.stack[thread.sp - 1] );
 						break;
 
+					// A boolean is held as 0 or 1, so it turns into text as a float does.
 					case ScriptOp.FloatToString:
-						thread.stack[thread.sp - 1] = ScriptValue.FromString( ScriptValue.FormatFloat( thread.stack[thread.sp - 1].X ) );
-						break;
 					case ScriptOp.BoolToString:
 						thread.stack[thread.sp - 1] = ScriptValue.FromString( ScriptValue.FormatFloat( thread.stack[thread.sp - 1].X ) );
 						break;
@@ -145,8 +163,6 @@ public sealed partial class ScriptRuntime
 					}
 					case ScriptOp.FloatToBool:
 						thread.stack[thread.sp - 1] = ScriptValue.FromBool( thread.stack[thread.sp - 1].X != 0 );
-						break;
-					case ScriptOp.BoolToFloat:
 						break;
 					case ScriptOp.EntityToObject:
 					{
@@ -216,6 +232,8 @@ public sealed partial class ScriptRuntime
 						var target = system ? null : thread.stack[start - 1].Entity;
 						var pending = new PendingCall();
 						var value = CallEvent( thread, target, e, new ReadOnlySpan<ScriptValue>( thread.stack, start, count ), system, ref pending );
+						if ( thread.restarts != restarts )
+							return default;
 						thread.sp = system ? start : start - 1;
 						if ( e.ReturnType != ScriptType.Void )
 							thread.Push( value );
@@ -254,6 +272,8 @@ public sealed partial class ScriptRuntime
 						Execute( started );
 						if ( !started.IsDone )
 							threads.Add( started );
+						if ( thread.restarts != restarts )
+							return default;
 						thread.Push( ScriptValue.FromFloat( started.Number ) );
 						break;
 					}
@@ -288,6 +308,7 @@ public sealed partial class ScriptRuntime
 					thread.redirectFunction = null;
 					thread.redirectSelf = null;
 					Restart( thread, redirect, self );
+					restarts = thread.restarts;
 					continue;
 				}
 
@@ -314,6 +335,8 @@ public sealed partial class ScriptRuntime
 		}
 		finally
 		{
+			executeNesting--;
+			executingThreads.RemoveAt( executingThreads.Count - 1 );
 			Current = previous;
 			thread.executing = wasExecuting;
 		}

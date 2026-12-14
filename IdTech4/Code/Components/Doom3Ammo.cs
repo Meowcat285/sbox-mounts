@@ -38,7 +38,7 @@ public sealed class Doom3Ammo : Component
 			var inventory = player.GameObject.Components.GetInDescendantsOrSelf<BaseInventoryComponent>();
 			if ( !inventory.IsValid() || bounds.ClosestPoint( inventory.WorldPosition ).Distance( inventory.WorldPosition ) > inventory.PickupRadius )
 				continue;
-			if ( inventory.GetAmmo( AmmoType ) >= AmmoType.MaxReserve || inventory.GiveAmmo( AmmoType, Amount ) <= 0 )
+			if ( inventory.GetAmmo( AmmoType ) >= AmmoType.MaxReserve || GiveAmmo( inventory, AmmoType, Amount ) <= 0 )
 				continue;
 			PlayTaken( Mount, Sound ?? "", bounds.Center, player.Network.OwnerId );
 			// One bound to another entity is a map entity on every machine: clients remove theirs, and late joiners never see it.
@@ -48,6 +48,33 @@ public sealed class Doom3Ammo : Component
 			return;
 		}
 	}
+
+	/// <summary>
+	/// Gives ammo through the game's own inventory type when it declares a <c>GiveAmmo( BaseAmmoResource, int )</c> of its
+	/// own: Sandbox's PlayerInventory hides the base one with <c>new</c> to show its pickup notice (sbox-public
+	/// game/addons/sandbox/Code/Player/PlayerInventory.Pickups.cs), and a call through BaseInventoryComponent skipped it.
+	/// The mount can't name the game's type, so it's found through the type library, once per type.
+	/// </summary>
+	internal static int GiveAmmo( BaseInventoryComponent inventory, BaseAmmoResource type, int amount )
+	{
+		var kind = inventory.GetType();
+		if ( !gameGiveAmmo.TryGetValue( kind, out var method ) )
+		{
+			method = null;
+			for ( var t = kind; t is not null && t != typeof( BaseInventoryComponent ); t = t.BaseType )
+			{
+				method = TypeLibrary.GetType( t )?.Methods.FirstOrDefault( x => x.Name == "GiveAmmo" && !x.IsStatic
+					&& x.DeclaringType?.TargetType == t && x.ReturnType == typeof( int ) && x.Parameters.Length == 2
+					&& x.Parameters[0].ParameterType == typeof( BaseAmmoResource ) && x.Parameters[1].ParameterType == typeof( int ) );
+				if ( method is not null )
+					break;
+			}
+			gameGiveAmmo[kind] = method;
+		}
+		return method is not null ? method.InvokeWithReturn<int>( inventory, [type, amount] ) : inventory.GiveAmmo( type, amount );
+	}
+
+	static readonly Dictionary<Type, MethodDescription> gameGiveAmmo = [];
 
 	/// <summary>
 	/// The scene's players, looked up once per fixed update for every ammo item (each item asking the scene every fixed update

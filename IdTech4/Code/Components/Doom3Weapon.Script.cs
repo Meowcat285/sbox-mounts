@@ -602,7 +602,12 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			RequestSwitch( weapon );
 	}
 
-	void IWeaponWorld.RadiusDamage( string damage ) => HostRadiusDamage( damage );
+	/// <summary>On the host it's applied in this call (an RPC to oneself runs at once); a client waits for <see cref="RadiusDamageAnswered"/>.</summary>
+	bool IWeaponWorld.RadiusDamage( string damage )
+	{
+		HostRadiusDamage( damage );
+		return !Networking.IsHost;
+	}
 	void IWeaponWorld.StateChanged( string state ) => Doom3WeaponTrace.Active?.WeaponState( this, state );
 
 	void IWeaponWorld.Warn( string message )

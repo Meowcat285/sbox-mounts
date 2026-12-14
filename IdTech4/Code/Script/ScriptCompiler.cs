@@ -394,7 +394,7 @@ public sealed partial class ScriptCompiler
 		program.Functions.Add( method );
 		program.functionsByName[method.Name] = method;
 		type.Methods[name] = method;
-		program.MethodId( name );
+		program.MethodId( ScriptProgram.MethodKey( method ) );
 		return method;
 	}
 

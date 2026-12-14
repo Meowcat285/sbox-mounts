@@ -58,7 +58,7 @@ public sealed partial class Doom3Projectile
 	/// every machine: the projectile is networked and its return is broadcast.
 	/// </summary>
 	internal static bool SoulCubeOut( Scene scene, GameObject owner ) =>
-		owner.IsValid() && scene.GetAllComponents<Doom3Projectile>().Any( x => x.Attacker == owner && !x.exploded && IsSoulCube( x.Description ) );
+		owner.IsValid() && scene.GetAllComponents<Doom3Projectile>().Any( x => x.Attacker == owner && !x.exploded && !x.Gone && IsSoulCube( x.Description ) );
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeSoul = new( "Doom3Projectile.SoulCube" );
 
@@ -277,6 +277,8 @@ public sealed partial class Doom3Projectile
 	void BroadcastSoulReturn( string sound, Vector3 position )
 	{
 		exploded = true;
+		if ( !IsProxy )
+			Gone = true;
 		if ( fly.IsValid() )
 			fly.Stop();
 		if ( model.IsValid() )

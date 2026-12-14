@@ -261,13 +261,13 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	void CatchUp( int from, int to, int now )
 	{
 		long frame = (long)Math.Floor( from * 60 / 1000.0 );
-		while ( Math.Ceiling( frame * 1000.0 / 60 ) <= from )
+		while ( Doom3ScriptSystem.FrameMs( frame ) <= from )
 			frame++;
 		for ( int guard = 0; guard < 60 * 60 * 10; guard++, frame++ )
 		{
 			// Up to the frame that ran last (a message is read between frames): three machines' snapshots had a client's
 			// models made a frame later than the host's when this stopped short of it.
-			int t = (int)Math.Ceiling( frame * 1000.0 / 60 );
+			int t = Doom3ScriptSystem.FrameMs( frame );
 			if ( t > to )
 				break;
 			logic.Think( t, World, ref random, isClient: true, now, StaleMs );

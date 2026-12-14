@@ -153,9 +153,16 @@ public sealed class Doom3LightRecord : Component
 
 	protected override void OnEnabled()
 	{
-		record ??= Texture.Create( Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
-			.WithData( WorldData ).Finish();
-		written = WorldTransform;
+		// Enabled again (it's disabled while the light is off): the light may have moved meanwhile, and OnPreRender doesn't
+		// run while it's disabled, so the record is written again rather than taken as up to date.
+		if ( record is not null )
+			Rewrite();
+		else
+		{
+			record = Texture.Create( Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
+				.WithData( WorldData ).Finish();
+			written = WorldTransform;
+		}
 		// The light may be off now (start_off), and be turned on later.
 		if ( Components.Get<Light>( FindMode.EverythingInSelf ) is { } light && StrengthFor( record ) is { } strength )
 			light.FogStrength = strength;

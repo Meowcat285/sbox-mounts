@@ -412,13 +412,21 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	bool IDoom3ScriptEvents.StartScriptWait() => Motion.StartWaiting();
 
 	/// <summary>
-	/// Being activated (0x10061430) shows it and starts it along its own curve, if it has one. An idElevator's activation is
-	/// its own (see <see cref="Doom3Elevator"/>).
+	/// Being activated (0x10061430) shows it (vfunc 0x4C) and starts it along its own curve, if it has one (0x100612C0).
+	/// dhewm3 (`review2\probes\moveract`): a hidden func_mover triggered by sys.trigger was shown, a hidden func_bobbing
+	/// stayed hidden. An idElevator's activation is its own (see <see cref="Doom3Elevator"/>). It wasn't shown here before,
+	/// though this said so.
 	/// </summary>
 	public void Activate( GameObject activator )
 	{
-		if ( Components.Get<Doom3Elevator>() is null )
-			StartSpline( Components.Get<Doom3Entity>() );
+		if ( Components.Get<Doom3Elevator>() is not null )
+			return;
+		var entity = Components.Get<Doom3Entity>();
+		// Through the sync system, as the script's show is, so clients and late joiners see it too. Only idMover's: bobbers
+		// and pendulums share this component, and a bobber stayed hidden in the probe above (pendulums not checked).
+		if ( entity.IsValid() && entity.IsHidden && entity.SpawnClass == "idMover" && Doom3EntitySync.IsAuthority )
+			Doom3EntitySync.Hide( entity, false );
+		StartSpline( entity );
 	}
 
 	void StartSpline( Doom3Entity path )

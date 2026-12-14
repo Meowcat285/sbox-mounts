@@ -113,6 +113,9 @@ public struct ScriptValue
 	/// </summary>
 	public static string FormatFloat( float value )
 	{
+		// dhewm3 printed sys.strToFloat( "inf" ) as "inf" (`review2\probes\strtof`); "-inf" is inferred from it.
+		if ( float.IsInfinity( value ) )
+			return value > 0 ? "inf" : "-inf";
 		int whole = ToInt( value );
 		return whole == value ? whole.ToString( CultureInfo.InvariantCulture ) : ((double)value).ToString( "F6", CultureInfo.InvariantCulture );
 	}

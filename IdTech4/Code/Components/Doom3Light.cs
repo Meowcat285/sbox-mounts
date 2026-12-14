@@ -337,31 +337,38 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	/// <see cref="ParmsAt"/> into a buffer kept on the light, for drawing (worked out every frame for a light whose material
 	/// reads the time): the caller mustn't keep it.
 	/// </summary>
-	float[] DrawParmsAt( int time )
+	float[] DrawParmsAt( int time ) => ParmsInto( time, ref drawParms );
+
+	/// <summary>
+	/// <see cref="ParmsAt"/> into a second kept buffer, for callers that read a value or two at once (Color, Parm, a fade's
+	/// model colour, every frame of a fade before), so they don't make a copy each time nor write over a draw's.
+	/// </summary>
+	float[] ReadParmsAt( int time ) => ParmsInto( time, ref readParms );
+
+	float[] ParmsInto( int time, ref float[] buffer )
 	{
 		Initialize();
 		Settle( time );
-		drawParms ??= new float[parms.Length];
-		if ( drawParms.Length != parms.Length )
-			drawParms = new float[parms.Length];
-		parms.CopyTo( drawParms, 0 );
+		if ( buffer is null || buffer.Length != parms.Length )
+			buffer = new float[parms.Length];
+		parms.CopyTo( buffer, 0 );
 		if ( fading && time >= fadeStart )
 		{
 			var color = Doom3ShaderParms.Mix( fadeFrom, fadeTo, fadeStart, fadeEnd, time );
 			float level = Intensity;
-			(drawParms[0], drawParms[1], drawParms[2], drawParms[3]) = (color.x * level, color.y * level, color.z * level, color.w);
+			(buffer[0], buffer[1], buffer[2], buffer[3]) = (color.x * level, color.y * level, color.z * level, color.w);
 		}
-		return drawParms;
+		return buffer;
 	}
 
-	float[] drawParms;
+	float[] drawParms, readParms;
 
 	/// <summary>Its model's colour and alpha while it fades, which follow the light's; null when it isn't fading then.</summary>
 	internal Vector4? ModelColorAt( int time )
 	{
 		if ( !fading || time < fadeStart )
 			return null;
-		var p = ParmsAt( time );
+		var p = ReadParmsAt( time );
 		return new Vector4( p[0], p[1], p[2], p[3] );
 	}
 
@@ -473,7 +480,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	{
 		Initialize();
 		int now = Now;
-		var p = ParmsAt( Seen );
+		var p = ReadParmsAt( Seen );
 		Fade( new Vector4( p[0], p[1], p[2], p[3] ), to, now, now + (int)MathF.Round( seconds * 1000 ) );
 	}
 
@@ -524,7 +531,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	{
 		get
 		{
-			var p = ParmsAt( Seen );
+			var p = ReadParmsAt( Seen );
 			return new Vector4( p[0], p[1], p[2], p[3] );
 		}
 	}
@@ -554,7 +561,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	}
 
 	/// <summary>getLightParm (0x1004d210).</summary>
-	public float Parm( int index ) => index is >= 0 and < Count ? ParmsAt( Seen )[index] : 0;
+	public float Parm( int index ) => index is >= 0 and < Count ? ReadParmsAt( Seen )[index] : 0;
 
 	/// <summary>setRadius / setRadiusXYZ (0x1004e270 / 0x1004e210): its box's half sizes.</summary>
 	public void SetRadius( Vector3 radius )
@@ -739,8 +746,21 @@ public sealed class Doom3Light : Component, IDoom3Animated
 			currentLevel = 0;
 			SetLightLevel( publish: false );
 		}
+		if ( brokenBeforeStart )
+			ShowBroken();
+		if ( recordBeforeStart )
+		{
+			LoadMaterial();
+			ApplyRecord();
+		}
 		Show();
+		if ( readBeforeStart )
+			ModelParms( fading )?.Apply();
+		(brokenBeforeStart, recordBeforeStart, readBeforeStart) = (false, false, false);
 	}
+
+	/// <summary>The host's state reached it before it started (see <see cref="Read"/>): what's left to do when it starts.</summary>
+	bool brokenBeforeStart, recordBeforeStart, readBeforeStart;
 
 	protected override void OnDestroy()
 	{
@@ -1089,11 +1109,21 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		var shader = stream.Read<string>();
 		var newShader = string.IsNullOrEmpty( shader ) ? null : shader;
 		Vector3? radius = stream.Read<byte>() != 0 ? new Vector3( stream.Read<float>(), stream.Read<float>(), stream.Read<float>() ) : null;
-		if ( broken && !wasBroken )
-			ShowBroken();
 		bool recordChanged = newShader != shaderOverride || radius != radiusOverride;
 		shaderOverride = newShader;
 		radiusOverride = radius;
+		if ( !started )
+		{
+			// A late joiner's snapshot can reach a light in the frame it's made, before it starts: the state is kept, and what
+			// it does to the engine light, its material and its model is left to OnStart, as for everything else here (see
+			// started), the way Doom3ShaderParms holds its Apply.
+			brokenBeforeStart |= broken && !wasBroken;
+			recordBeforeStart |= recordChanged;
+			readBeforeStart = true;
+			return;
+		}
+		if ( broken && !wasBroken )
+			ShowBroken();
 		if ( recordChanged )
 		{
 			LoadMaterial();

@@ -38,13 +38,10 @@ public sealed partial class ScriptCompiler
 		/// <summary>For events: called through <c>sys.</c>.</summary>
 		public bool IsSystem;
 
-		/// <summary>For constants: where in the code they'd have been pushed.</summary>
-		public int Mark = -1;
-
 		public static Operand Value( ScriptType type ) => new() { Kind = OperandKind.Value, Type = type };
 	}
 
-	Operand ConstantOperand( ScriptValue value, ScriptType type ) => new() { Kind = OperandKind.Constant, Type = type, Constant = value, Mark = code?.Count ?? -1 };
+	Operand ConstantOperand( ScriptValue value, ScriptType type ) => new() { Kind = OperandKind.Constant, Type = type, Constant = value };
 
 	static Operand Variable( VariableSymbol variable ) => new()
 	{
@@ -149,7 +146,7 @@ public sealed partial class ScriptCompiler
 			if ( form.Op is ScriptOp.DivF or ScriptOp.ModF && right.Constant.X == 0 )
 				throw ErrorAt( token, "Divide by zero" );
 			var value = ScriptMath.Binary( form.Op, left.Constant, right.Constant, (int)left.Type.Kind, (int)right.Type.Kind );
-			return ConstantOperand( value, result ) with { Mark = left.Mark };
+			return ConstantOperand( value, result );
 		}
 
 		if ( left.Kind == OperandKind.Constant )
@@ -327,7 +324,7 @@ public sealed partial class ScriptCompiler
 	Operand Unary( ScriptOp op, Operand operand, ScriptType result )
 	{
 		if ( operand.Kind == OperandKind.Constant && ScriptMath.CanFold( op ) )
-			return ConstantOperand( ScriptMath.Unary( op, operand.Constant ), result ) with { Mark = operand.Mark };
+			return ConstantOperand( ScriptMath.Unary( op, operand.Constant ), result );
 		Materialize( operand );
 		Emit( op );
 		return Operand.Value( result );
@@ -549,13 +546,13 @@ public sealed partial class ScriptCompiler
 		if ( asThread )
 		{
 			if ( isMethod )
-				Emit( ScriptOp.ThreadMethod, program.MethodId( callee.Function.ShortName ), methodArguments );
+				Emit( ScriptOp.ThreadMethod, program.MethodId( ScriptProgram.MethodKey( callee.Function ) ), methodArguments );
 			else
 				Emit( ScriptOp.Thread, callee.Function.Index, count );
 			return Operand.Value( ScriptType.Float );
 		}
 		if ( isMethod )
-			Emit( ScriptOp.CallMethod, program.MethodId( callee.Function.ShortName ), methodArguments );
+			Emit( ScriptOp.CallMethod, program.MethodId( ScriptProgram.MethodKey( callee.Function ) ), methodArguments );
 		else
 			Emit( ScriptOp.Call, callee.Function.Index, count );
 		return Operand.Value( callee.Function.ReturnType );

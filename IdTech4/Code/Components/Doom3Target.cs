@@ -238,7 +238,10 @@ public sealed class Doom3Activator : Component, IDoom3Activatable
 			return;
 		var box = new BBox( WorldPosition - new Vector3( HalfSize ), WorldPosition + new Vector3( HalfSize ) );
 		bool touched = false;
-		foreach ( var trigger in Scene.GetAllComponents<Doom3Trigger>().ToArray() )
+		// From a copy (a touch can add or remove triggers), kept on it rather than made each tick.
+		triggersNow.Clear();
+		triggersNow.AddRange( Scene.GetAllComponents<Doom3Trigger>() );
+		foreach ( var trigger in triggersNow )
 		{
 			// Only those it could set off: others may touch them, or they look for a name.
 			if ( !trigger.IsValid() || !trigger.Touchable || !trigger.TouchOther && trigger.EntityNameFilter is null )
@@ -251,7 +254,10 @@ public sealed class Doom3Activator : Component, IDoom3Activatable
 			touched = true;
 			trigger.Touch( GameObject, false );
 		}
+		triggersNow.Clear();
 		if ( touched && !StayOn )
 			On = false;
 	}
+
+	readonly List<Doom3Trigger> triggersNow = [];
 }

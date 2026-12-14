@@ -90,7 +90,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	/// <summary>When it was last fully open, or its wait restarted, in game milliseconds.</summary>
 	int openedAt;
 
-	/// <summary>A whole move in milliseconds, in whole 16 ms frames (see the class).</summary>
+	/// <summary>A whole move in milliseconds: its duration rounded to a whole millisecond, at least 1.</summary>
 	int MoveTime => Math.Max( (int)MathF.Round( Duration * 1000 ), 1 );
 
 	static Doom3ScriptSystem Scripts( Scene scene ) => Doom3ScriptSystem.Get( scene );
@@ -584,7 +584,20 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 			return;
 		if ( ForSound )
 			return;
-		foreach ( var player in touching.ToArray() )
-			Door.Touched( player.GameObject );
+		if ( touching.Count == 0 )
+			return;
+		// From a copy kept on it, as a touch can change the set; not one made each tick.
+		touchingNow.AddRange( touching );
+		try
+		{
+			foreach ( var player in touchingNow )
+				Door.Touched( player.GameObject );
+		}
+		finally
+		{
+			touchingNow.Clear();
+		}
 	}
+
+	readonly List<PlayerController> touchingNow = [];
 }

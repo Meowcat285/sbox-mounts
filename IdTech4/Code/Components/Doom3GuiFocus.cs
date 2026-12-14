@@ -51,6 +51,30 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.I
 	public Doom3GuiFocus( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartUpdate, 5, Update, "Doom3GuiFocus" );
+		Listen( Stage.FinishFixedUpdate, 5, SendStates, "Doom3GuiStates" );
+	}
+
+	/// <summary>On the host: GUIs with state values waiting to go to clients (see <see cref="Doom3Gui.SendStates"/>).</summary>
+	readonly List<Doom3Gui> statesWaiting = [];
+
+	internal void StatesWaiting( Doom3Gui gui )
+	{
+		if ( !statesWaiting.Contains( gui ) )
+			statesWaiting.Add( gui );
+	}
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeStates = new( "Doom3GuiFocus.SendStates" );
+
+	/// <summary>Each fixed update, the host's message rate: every GUI's waiting state values, the latest of each name.</summary>
+	void SendStates()
+	{
+		if ( statesWaiting.Count == 0 )
+			return;
+		using var _ = ScopeStates.Start();
+		for ( int i = 0; i < statesWaiting.Count; i++ )
+			if ( statesWaiting[i].IsValid() )
+				statesWaiting[i].SendStates();
+		statesWaiting.Clear();
 	}
 
 	internal void Register( Doom3Gui gui )

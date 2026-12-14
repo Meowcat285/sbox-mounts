@@ -91,6 +91,13 @@ public sealed class ScriptThread
 	/// <summary>Whether it's running now, in this call or one that it made (a thread it started, an event).</summary>
 	internal bool executing;
 
+	/// <summary>
+	/// How many times its calls and waits were emptied for a new function (<see cref="ScriptRuntime.SetFunction"/>, a signal).
+	/// A run of the thread that sees it change under an event it called stops there: the thread was given a new function, and
+	/// run, by something that event did (see <see cref="ScriptRuntime.SetFunction"/>).
+	/// </summary>
+	internal int restarts;
+
 	/// <summary>A signal's function that it has to run instead of what it's running, once the event in progress returns.</summary>
 	internal ScriptFunction redirectFunction;
 	internal ScriptEntity redirectSelf;

@@ -10,7 +10,7 @@ public sealed class ScriptRecorder : IScriptTracer
 	/// <summary>The events to write down; empty for every one.</summary>
 	public HashSet<string> Events { get; } = new( StringComparer.Ordinal );
 
-	/// <summary>The most lines kept; the oldest go first.</summary>
+	/// <summary>The most lines kept in Lines and in Json; the oldest go first.</summary>
 	public int Limit { get; set; } = 100_000;
 
 	/// <summary>What was written down: "frame thread text" for prints, "frame thread target.event(arguments) = result" for events.</summary>
@@ -31,8 +31,9 @@ public sealed class ScriptRecorder : IScriptTracer
 
 	void AddJson( ScriptThread thread, string type, string rest )
 	{
-		if ( !WriteJson || Json.Count >= Limit )
+		if ( !WriteJson )
 			return;
+		KeepRoom( Json );
 		long tic = (thread?.Runtime?.Frame ?? StartFrame) - StartFrame;
 		Json.Add( $"{{\"tic\":{tic},\"ms\":{(long)Math.Floor( tic * 1000.0 / 60 )},\"type\":\"{type}\",\"thread\":{thread?.Number ?? 0},\"thread_name\":{Quote( thread?.Name )}{rest}}}" );
 	}
@@ -107,8 +108,17 @@ public sealed class ScriptRecorder : IScriptTracer
 
 	void Add( ScriptThread thread, string text )
 	{
-		if ( Lines.Count >= Limit )
-			Lines.RemoveAt( 0 );
+		KeepRoom( Lines );
 		Lines.Add( $"{thread?.Runtime?.Frame ?? 0} {thread?.Name} {text}" );
+	}
+
+	/// <summary>
+	/// Makes room for a line when a list is at <see cref="Limit"/>: the oldest tenth goes at once, so Lines and Json both
+	/// keep the latest lines, without moving the whole list for every line as removing one at a time did.
+	/// </summary>
+	void KeepRoom( List<string> list )
+	{
+		if ( list.Count >= Limit )
+			list.RemoveRange( 0, Math.Max( 1, Math.Min( list.Count, Limit / 10 ) ) );
 	}
 }

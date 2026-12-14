@@ -62,6 +62,13 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	TimeUntil fuse;
 	bool exploded;
+
+	/// <summary>
+	/// Whether it has gone off (or the soul cube is back), as the host has it: for a late joiner, which gets a projectile in
+	/// its last moments (an explosion's light fading, the soul cube hidden for 2 s before it's removed) without the broadcast
+	/// that marked it on the others. Without it, a joiner drew it flying there, and took its owner's soul cube for still out.
+	/// </summary>
+	[Sync( SyncFlags.FromHost )] public bool Gone { get; set; }
 	SoundHandle fly;
 	PointLight light;
 
@@ -289,6 +296,12 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			MakeBody( flown );
 		if ( !IsProxy && IsBfg( Description ) )
 			LaunchBeams( Description );
+		// A late joiner's copy of one that's gone off already (see Gone): nothing of its flight is made.
+		if ( IsProxy && Gone )
+		{
+			exploded = true;
+			return;
+		}
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
 		if ( IsBfg( description ) )
@@ -731,9 +744,12 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( IsProxy || exploded || Description is not { } description )
 			return;
 
+		// idProjectile::Launch (gamex86.dll 0x1008F4FA..0x1008F56B, on the server): a fuse above 0 posts the detonation (with
+		// detonate_on_fuse) or the fizzle that many seconds on; a fuse of 0 or less posts "<immediateremove>" at 0 ms
+		// (0x1008F512, the event built at 0x101A5A04), so it goes at once, before it moves, without going off.
 		if ( fuse )
 		{
-			if ( description.DetonateOnFuse )
+			if ( description.DetonateOnFuse && description.Fuse > 0 )
 				Explode( WorldPosition, Vector3.Up, null, null );
 			else
 				GameObject.Destroy();
@@ -833,6 +849,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			return;
 		FinishTrail();
 		exploded = true;
+		Gone = true;
 		// A tumbling one stops where it went off; its filter joints go before its body does
 		RemoveBodyFilters();
 		if ( body.IsValid() )

@@ -38,8 +38,21 @@ public sealed partial class ScriptRuntime
 	/// <summary>How many instructions a thread may run without waiting: gamex86.dll 0x1013875d, 5,000,000.</summary>
 	public const int InstructionLimit = 5_000_000;
 
-	/// <summary>How deep calls may go.</summary>
-	public const int CallDepthLimit = 512;
+	/// <summary>
+	/// How deep calls may go in one thread, its first function included: 64, the game's (base gamex86.dll 0x10137D63,
+	/// <c>cmp [esi+300h], 40h</c> before "call stack overflow"; dhewm3 `review2\probes\m4depth`: main and 63 calls ran, the
+	/// 64th was the error).
+	/// </summary>
+	public const int CallDepthLimit = 64;
+
+	/// <summary>
+	/// How many runs of threads may be inside one another (see <see cref="Execute"/>): well past what the game's scripts do,
+	/// well short of the native stack.
+	/// </summary>
+	public const int NestingLimit = 128;
+
+	/// <summary>How many runs of threads are inside one another now.</summary>
+	int executeNesting;
 
 	public ScriptProgram Program { get; }
 	public IScriptHost Host { get; }
@@ -150,7 +163,25 @@ public sealed partial class ScriptRuntime
 	{
 		thread.dueMs = dueMs;
 		thread.order = scheduled++;
+		if ( inFrame && dueMs <= frameNow )
+			due.Enqueue( thread, (dueMs, thread.order) );
 	}
+
+	/// <summary>
+	/// While a frame runs (<see cref="RunFrame"/>): the threads whose time has come, earliest due first and then by when
+	/// they were scheduled. An entry whose thread was scheduled again since (its order no longer matches), has run this frame,
+	/// ended or waits for something else is stale and skipped when it comes up.
+	/// </summary>
+	readonly PriorityQueue<ScriptThread, (int Due, long Order)> due = new();
+
+	/// <summary>
+	/// While a frame runs: the threads waiting for an entity or a thread, in the order of <see cref="threads"/>, which are
+	/// asked before each pick whether their wait is over, as the frame's scan over every thread used to ask them.
+	/// </summary>
+	readonly List<ScriptThread> pollers = [];
+
+	bool inFrame;
+	int frameNow;
 
 	/// <summary>End every thread that belongs to an owner (see <see cref="ScriptThread.Owner"/>), as when its map goes.</summary>
 	public int KillOwnedBy( object owner )
@@ -185,6 +216,13 @@ public sealed partial class ScriptRuntime
 	/// Have a host thread run a function from its start next time it's run, whatever it was doing (idThread::CallFunction
 	/// with its stack cleared, base gamex86.dll 0x10141800): its calls and waits are dropped.
 	/// </summary>
+	/// <remarks>
+	/// It can be called while the thread runs, from an event the thread called: the host's own player's grenade going off in
+	/// its hand (<c>sys.radiusDamage</c>) kills the player at once, whose death runs the weapon's <c>OwnerDied</c> on the
+	/// weapon's thread (SetState and Execute, as the game's idWeapon::OwnerDied 0x100a4ce0), then its <c>destroy</c>. The new
+	/// function then runs nested in that event, and the run that called the event stops as soon as it returns, touching
+	/// nothing (<see cref="ScriptThread.restarts"/>): before, it went on with its stack pointer from before the restart.
+	/// </remarks>
 	public void SetFunction( ScriptThread thread, ScriptFunction function, ScriptEntity self )
 	{
 		if ( thread is null || function is null )
@@ -300,6 +338,7 @@ public sealed partial class ScriptRuntime
 	/// <summary>Empty a thread's calls and waits and enter a function with its parameters at their defaults.</summary>
 	void Restart( ScriptThread thread, ScriptFunction function, ScriptEntity self )
 	{
+		thread.restarts++;
 		thread.depth = 0;
 		thread.sp = 0;
 		thread.Wait = ScriptWait.None;
@@ -360,15 +399,24 @@ public sealed partial class ScriptRuntime
 		return thread;
 	}
 
-	/// <summary>End every thread with a name.</summary>
+	/// <summary>
+	/// End every thread with a name, those running included: a thread that's in the middle of a <c>thread</c> statement (or
+	/// an event that runs a script) isn't in the list yet, nor the current one. dhewm3 (`review2\probes\killparent`): a
+	/// child that killed its parent by name, from inside the parent's thread statement, ended it, and the parent's next line
+	/// never ran.
+	/// </summary>
 	public void Kill( string name )
 	{
 		foreach ( var thread in threads.ToArray() )
 			if ( thread is not null && thread.Name == name )
 				Kill( thread );
-		if ( Current is not null && Current.Name == name )
-			Kill( Current );
+		foreach ( var running in executingThreads.ToArray() )
+			if ( running.Name == name )
+				Kill( running );
 	}
+
+	/// <summary>The threads whose runs are under way, innermost last (see <see cref="Execute"/>).</summary>
+	readonly List<ScriptThread> executingThreads = [];
 
 	public void Kill( ScriptThread thread )
 	{
@@ -399,64 +447,103 @@ public sealed partial class ScriptRuntime
 		}
 	}
 
-	/// <summary>End every thread whose method is on an entity, as when it's removed.</summary>
-	public void KillThreadsOf( ScriptEntity entity )
-	{
-		foreach ( var thread in threads.ToArray() )
-		{
-			if ( thread is null || thread.IsDone )
-				continue;
-			for ( int i = 0; i < thread.depth; i++ )
-			{
-				if ( thread.frames[i].Self == entity )
-				{
-					Kill( thread );
-					break;
-				}
-			}
-		}
-	}
-
 	/// <summary>
 	/// Run one game frame: every thread whose time has come, once, earliest due first and those due together in the order
 	/// they were scheduled (see <see cref="Schedule"/>), including those that what runs starts or wakes for now.
 	/// </summary>
+	/// <remarks>
+	/// Each pick used to scan every thread (and ask every entity waiter's handler whether it was busy), so a frame cost the
+	/// threads that ran times all threads. Now the threads due are in a queue by (due, order), and only the entity and thread
+	/// waiters are asked before each pick, in list order as the scan asked them: a waiter whose wait is over is scheduled
+	/// when it's asked (<see cref="IsReady"/>), which takes the next order, so they must be asked at the same picks and in
+	/// the same order for every thread to run where it did. Checked with the 162 probe scripts of the VM harness (same
+	/// output before and after).
+	/// </remarks>
 	public void RunFrame( double time )
 	{
 		Time = time;
 		Frame++;
 		int now = TimeMs;
-		while ( true )
+		due.Clear();
+		pollers.Clear();
+		foreach ( var thread in threads )
 		{
-			ScriptThread next = null;
-			for ( int i = 0; i < threads.Count; i++ )
-			{
-				var thread = threads[i];
-				if ( thread is null || thread.IsDone || thread.lastRunFrame == Frame && thread.posted is null || !IsReady( thread, now ) )
-					continue;
-				if ( next is null || thread.dueMs < next.dueMs || thread.dueMs == next.dueMs && thread.order < next.order )
-					next = thread;
-			}
-			if ( next is null )
-				break;
-			if ( next.posted is { } action )
-			{
-				next.IsDone = true;
-				try
-				{
-					action();
-				}
-				catch ( Exception ex )
-				{
-					Warn( null, $"a posted event failed: {ex.Message}" );
-				}
+			if ( thread is null || thread.IsDone )
 				continue;
+			if ( thread.Wait is ScriptWait.Entity or ScriptWait.Thread )
+				pollers.Add( thread );
+			else if ( thread.Wait is ScriptWait.None or ScriptWait.Time or ScriptWait.Frame && thread.dueMs <= now )
+				due.Enqueue( thread, (thread.dueMs, thread.order) );
+		}
+		inFrame = true;
+		frameNow = now;
+		try
+		{
+			while ( true )
+			{
+				if ( pollers.Count > 0 )
+				{
+					using ( ScopePoll.Start() )
+						PollWaiters( now );
+				}
+				ScriptThread next = null;
+				while ( due.TryDequeue( out var candidate, out var key ) )
+				{
+					if ( candidate.order == key.Order && !candidate.IsDone && !candidate.HostDriven
+						&& !(candidate.lastRunFrame == Frame && candidate.posted is null)
+						&& candidate.Wait is ScriptWait.None or ScriptWait.Time or ScriptWait.Frame && candidate.dueMs <= now )
+					{
+						next = candidate;
+						break;
+					}
+				}
+				if ( next is null )
+					break;
+				if ( next.posted is { } action )
+				{
+					next.IsDone = true;
+					try
+					{
+						action();
+					}
+					catch ( Exception ex )
+					{
+						Warn( null, $"a posted event failed: {ex.Message}" );
+					}
+					continue;
+				}
+				using ( ScopeThread.Start() )
+					Execute( next );
 			}
-			using ( ScopeThread.Start() )
-				Execute( next );
+		}
+		finally
+		{
+			inFrame = false;
+			due.Clear();
+			pollers.Clear();
 		}
 		threads.RemoveAll( x => x is null || x.IsDone );
 	}
+
+	/// <summary>
+	/// Asks each entity or thread waiter whether its wait is over (which schedules it, see <see cref="IsReady"/>); those
+	/// that are over, have ended, have run this frame or wait for something else leave the list, which keeps its order.
+	/// </summary>
+	void PollWaiters( int now )
+	{
+		int kept = 0;
+		for ( int i = 0; i < pollers.Count; i++ )
+		{
+			var thread = pollers[i];
+			if ( thread.IsDone || thread.lastRunFrame == Frame || thread.Wait is not (ScriptWait.Entity or ScriptWait.Thread) || IsReady( thread, now ) )
+				continue;
+			pollers[kept++] = thread;
+		}
+		pollers.RemoveRange( kept, pollers.Count - kept );
+	}
+
+	/// <summary>Profiler scope for asking the entity and thread waiters, before each pick of a frame.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePoll = new( "ScriptRuntime.PollWaiters" );
 
 	/// <summary>Profiler scope for one thread's run in a frame, until it waits or ends.</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeThread = new( "ScriptRuntime.RunThread" );

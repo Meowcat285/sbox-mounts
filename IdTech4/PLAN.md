@@ -2516,6 +2516,268 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Code review fixes, round 2 (2026-12-14; committed)
+Scratch `review2\`. One defect left over from round 1 (G1), eight medium findings and part of the low list. Every game fact says where it came from: a dhewm3 tool run (`review2\probes\<name>`, `review2\g1dh`), the disassembly (base `pdafix\gamex86_all.txt`), or inferred. Build 0 errors, 89 warnings, as before.
+
+#### G1: a client's grenade going off in its hand also dropped a live one (fixed)
+- **Game (dhewm3 doom3-mp-run, `g1dh`, base, agenttest):**
+  - A client cooked from tic 244 and died (-200) at tic 424. No other projectile was made. Its weapon went Fire → OwnerDied, with no Idle between.
+  - The server's own player did the same at tic 721.
+  - Single player is inferred from the listen server's own player; no separate SP run.
+- **Cause (mount trace on a packaged client, `out_gin_client.jsonl` before the fix):** at tic 330 the explode-in-hand ran radiusDamage. The damage is the host's, so the client's script carried on in the same tic: ExplodeInHand → Idle → Fire, and with attack still held it made a new grenade. At tic 332 OwnerDied arrived and launched it (speed 0). The host saw a projectile_grenade go off 7.7 s in. Round 1's inference was right.
+- **Fix:**
+  - `IWeaponWorld.RadiusDamage` returns true when the damage is applied on another machine.
+  - The client's `radiusDamage` native then waits for the host's answer (`WeaponScript.AwaitDamage`: the thread waits until idle on the weapon). The game applies the damage at once, so the next line already runs on a dead player.
+  - The host answers with `RadiusDamageAnswered` (owner RPC) when the holder isn't dead. Death answers by itself through OwnerDied.
+  - A 2 s timeout warns and lets the thread go, so a lost answer can't freeze the weapon.
+- **Second defect, found testing the surviving holder:** the answer never came. A client with 5000 health resumed only after the 2 s timeout.
+  - Cause: calling any RPC sets `Rpc.Caller` to the local connection without putting it back (`Rpc.PreCall`, sbox-public `engine/Sandbox.Engine/Scene/Networking/Rpc.cs`). The damage's own RPCs left it naming the host, so the `IsHost: false` check after the damage failed.
+  - Fix: the caller is read before the damage. A damage def that isn't found is answered too.
+  - The same late read was in `HostSpawn` (`spawnedFor` filed a client's spawn under the host, so its later origin, parm and remove events were dropped). It's fixed the same way.
+- **Host's own player:** it never had the bug. Its damage is applied synchronously, and the death restarts the thread inside the native. That is the M5 path, now guarded (`out_ghin_host.jsonl`: OwnerDied at tic 330, no drop).
+- **Verified, packaged MP (final package, 17:17):**
+  - The client cooking until it dies: Fire → OwnerDied, and no second grenade on the host (`proj_gin_host4.log`).
+  - The same in Mars City 1 with a late joiner watching: host and late joiner each saw only the explode-in-hand entity (`proj_ginmc_*.log`).
+  - The client surviving (health 5000, `tough.cs`): explosion at tic 330, the script on at tic 332 (the round trip). The client took the damage (5000 → 3835). No timeout warning.
+  - With attack still held, it then started a new grenade. That is what the script does for a holder that lives, inferred; not checked in dhewm3.
+  - The host cooking (16:30 package): Fire → OwnerDied, and the client saw only the explode-in-hand entity (`proj_ghin_client2.log`).
+
+#### M4: nested Execute had no depth limit (fixed)
+- **Game:**
+  - `void f() { thread f(); }` (dhewm3, `probes\m4thread`): it died with no error after 33,900 nested threads.
+  - A deep call chain (`probes\m4depth`): main + 63 calls, then "call stack overflow". The disassembly matches: 0x10137D63 `cmp [esi+300h],40h`.
+- **Fix:**
+  - `CallDepthLimit` is 64 (it was 512), to match the game.
+  - Nested runs (`thread` inline, Signal → Redirect, trigger/call chains) are counted. Past `NestingLimit` (128) the run fails as a script error ("threads nested too deep"), and the ones it nests in carry on. `RuntimeHelpers.EnsureSufficientExecutionStack` stands behind that limit.
+  - s&box's API list doesn't let code name `InsufficientExecutionStackException`, so it's caught as `Exception`. Packaging found this.
+  - Matching the game's crash isn't wanted: a stack overflow kills s&box and can't be caught.
+- **Verified, harness:**
+  - m4thread: one SCRIPT_WARNING, then main carries on. HEAD's harness crashed with StackOverflow.
+  - m4depth: errors at 63+1, as the game does.
+
+#### M5: host threads restarted while executing (fixed)
+- **Path that does it:** the host's own grenade death. The radiusDamage native kills the holder, OwnerDied runs `SetState` on the same thread, and the stack was reset under the running Execute.
+- **Fix:**
+  - `ScriptThread.restarts` counts restarts.
+  - Execute returns at once if the count changed across a CallEvent or an inline `thread`.
+  - The in-loop redirect takes the new count.
+- **Verified, harness (`hostthread` mode, `probes\m5.script`):** "other later x 1 (stack 2/64)". HEAD gave stack 3/64, corrupted.
+
+#### M6: an override with a different signature (fixed)
+- **Game (`probes\m6`, `m6ret`, `m6ptype`, compile mode):** dhewm3 compiles all three with no warning or error.
+- **Game, run (`m6run6`):** each signature is its own method. A derived `act( float, float )` doesn't replace the base's `act( float )`: base ctl 3, derived ovr 4, base act 1, keep 77, base val 5, r 10.
+- **Fix:** virtual tables are keyed by name plus parameter and return types (`ScriptProgram.MethodKey`), in DeclareMethod, Link, ThreadMethod and CallMethod.
+- **Verified, harness:** m6run6 is identical to the game. HEAD gave "derived act 0 1" and keep 0, a corrupted stack.
+- **Side finding (not changed):** in the game, method calls on an object type with no fields do nothing (m6ok/m6run). The mount runs them.
+
+#### M8: O(n²) scheduler (fixed)
+- **Fix:**
+  - Time-ready threads go into a `PriorityQueue` keyed by (due, order) once at frame start. Threads scheduled during the frame for now join it.
+  - Entity and Thread waiters are polled in list order before each pick (ProfileScope "ScriptRuntime.PollWaiters").
+  - A stale queue entry (its order changed, done, host-driven, already run unless posted, not due) is skipped.
+- **Verified, harness:** the 162 probe scripts are identical to HEAD (`vm_base` against `vm_new1`, `vm_new2`, `vm_new3`). The only differences are file paths in four lexer stack traces.
+
+#### M15: light record not rewritten on re-enable (fixed, reading only)
+- `Doom3LightRecord.OnEnabled` now calls `Rewrite()` when the record exists. Before, it only reset `written`, so the box stayed where it was until the light moved.
+- **Not verified at run time:** that would need a GPU readback of the record texture.
+
+#### M16: Doom3Light.Read before OnStart (fixed)
+- Before `started`, Read stores only what it read: whether it broke, whether its record changed, that it read. OnStart then does ShowBroken, LoadMaterial + ApplyRecord, Show and the model parms, after the start_off handling.
+- **Verified, packaged MP (Mars City 1):** the host changed 30 lights (20 colours, 10 off). The client and a late joiner dumped all 459 map lights (colour, level, engine light on/off): identical to the host (`lights_*.txt`). No exceptions in the joiner's log.
+- **Not shown:** whether the joiner went through the before-OnStart branch for any of them.
+
+#### M17: GUI events from clients (fixed; history cap not reached)
+- **What a client sends (read in `Doom3GuiFocus`):** the cursor, focus on and off, and the button. The PDA sends nothing; its screen is its own.
+- **Fix:**
+  - `HostReceive` refuses anything else from a client: State, File, Trigger, Named, Activate.
+  - Focus on and Cursor need the caller's own player within reach of the GUI rect: `Doom3GuiFocus.Range` + 64 slack, from the player's eye, as the host sees it.
+  - Button also needs that player to have it focused.
+  - Focus off is always taken. Refusals are warned once per caller and kind.
+- **Verified, packaged MP (`m17c.cs`/`m17h.cs`, Mars City 1, `399/gui 1` and `1166/gui 1`):**
+  - Refused: a spoofed State (gui_parm9), Named, Trigger; Focus from 2000 units away; Focus and Cursor from under a GUI 130 units overhead; Button without focus.
+  - Accepted: Focus and Cursor from 40 units in front (focusedBy 1); Button down and up (history +2); Focus off (focusedBy 0).
+- **History cap of 256 (not reached):** a late joiner can't diverge only if the host sends the GUI's whole state. That means each window's variables, bindings, transitions, timelines and the GUI's own state, which is a serializer for all of GuiInstance. Left for a later round. The shared cursor per GUI stays as designed.
+
+#### M18: smokes kept after a scene reset (fixed, reading only)
+- Entries whose holder is gone are collected during the update. `DropSmokes` disposes their draws and removes them from `smokes` and `smokesByName`.
+- **Not verified at run time.**
+
+#### M19: unchanged per-frame state sent every frame (fixed)
+- **Reviewer's premise partly wrong:** Mars City 1's own script sets no parms per frame near the spawn. The host's idle ReceiveSync was 1534 calls / 62.9 KB in 30 s on HEAD and 1528 / 63.4 KB now. Measured instead with a synthetic loop (`m19.cs`): each frame for 10 s, one light's setColor, four setShaderParm on func_static_4456 and one GUI's gui_parm9.
+- **Fix:**
+  - Shader parms and light state are queued once per entity per message and written at send time. They are skipped if byte-equal to what clients were last sent (`Doom3EntitySync.QueueState`/`WriteState`).
+  - Key changes are queued once per entity and key per message; a later value overwrites the earlier one (`QueueKey`). setGuiParm keeps `gui_` keys as entity keys, and that was ~60 changes a message.
+  - `Doom3Gui.SetState` skips a value the GUI and history already have.
+  - Script state values wait for the end of the fixed update, the latest of each name (`Doom3GuiFocus.SendStates`). Any other event of that GUI sends them first, so order is kept.
+- **Measured, packaged MP, host's outbound RPCs, 10 s at ~3,200 host fps:**
+
+| Case | RPC | HEAD | Now |
+|---|---|---|---|
+| Same values | ClientsApply | 31,896 calls, 2,392,200 B | 1 call, 75 B |
+| Same values | ReceiveSync | 499 calls, 9,961,126 B | 501 calls, 20,552 B |
+| Changing every frame | ClientsApply | 29,183 calls, 2,294,347 B | 498 calls, 39,166 B |
+| Changing every frame | ReceiveSync | 499 calls, 9,890,275 B | 499 calls, 102,527 B |
+
+- **Client's final values:** the same as the host's (light 0.32, parms 0.32, gui_parm9 32032, entity key 32032).
+
+#### Low findings
+- **Signal entries outlive their threads (not a bug):** dhewm3 `probes\sigstale`: 16 threads that ended still hold their slots, and the 17th gives "Exceeded maximum number of signals per object". The mount does the same.
+- **strToFloat (fixed):**
+  - dhewm3 `probes\strtof` reads the leading number, as atof does: "12abc" 12, "-3.5x" -3.5, "1e" 1, "3.25.5" 3.25, "1,5" 1, "5-" 5, "0x10" 16, "inf" inf, "abc" 0, "  -  4" 0, "" 0.
+  - `ScriptRuntime.LeadingFloat` does that, and SpawnFloat/SpawnVector use it too (they had a looser copy).
+  - Float to text prints infinity as "inf", as the game did. "-inf" is inferred.
+  - All 17 cases are identical to the game.
+- **`runtimes` changed during enumeration (fixed):** Update runs over a reused copy (`runtimesNow`).
+- **Kill(name) misses a parent mid-`thread` (fixed):**
+  - dhewm3 `probes\killparent`: a child that kills its parent by name, from inside the parent's thread statement, ends it, and the parent's next line never runs.
+  - The runtime keeps a stack of running threads (`executingThreads`), and Kill(name) kills those too.
+  - The harness matches the game.
+- **Preprocessor (fixed, dhewm3 `probes\preif`):**
+  - `#if` gives `*` and `/` precedence over `+` and `-` (prec 1, prec2 1).
+  - A backslash at the end of a line continues it (cont 12).
+  - A token after a `/* */` comment that spans lines starts a line, so `#` there is a directive (after 5). Before, the mount failed on `\`.
+  - The harness matches all four lines.
+- **-0 and +0 constants merged (not a bug):** dhewm3 `probes\zero`: -0 prints as 0, and dividing by either warns "Divide by zero" with the same result. Merging them changes nothing a script can see.
+- **Threads of removed entities (match the game; KillThreadsOf removed):**
+  - dhewm3 `probes\removed`: a removed entity's loop runs to its end, with its fields reading 0.
+  - The mount keeps them running too. `KillThreadsOf` was never called and is gone.
+  - `Remove()` now drops the script entity's handler, so the threads don't keep the destroyed component reachable.
+  - The harness's remove now destructs, as Remove does, and matches the game.
+- **Clocks (fixed):**
+  - dhewm3 `probes\clock`: sys.getTime gave 33, 50, 66, 83, 100 ms on consecutive tics (rounded down). A 1 s mover's steps were 17, 16, 17, 17, 16 ms of its motion, the same clock.
+  - `GameTime` rounded up (17, 34, 50). It now rounds down (`FrameMs`), as script time does, and so do `EventTime`, `NextFrameTime` and `Doom3Fx.CatchUp`. The script system's time comes from the frame count rather than being added up.
+  - The doc comment says 16, 33, 50 (steps 16, 17, 17) with its source.
+  - This moves movers and fx by 1 ms on two frames in three. The doom3-entity-trace `ms` column is the tool's own ceil(tic/60), not game time. Earlier mover checks against it weren't rerun.
+- **Float ms coarse after ~4.7 h (not reached):** movers take float milliseconds throughout, and changing that touches every IDoom3Physics user.
+- **Ammo pickups skip Sandbox's notice (fixed):**
+  - Sandbox's `PlayerInventory.GiveAmmo` hides the base one with `new` to show its pickup notice (sbox-public `game/addons/sandbox/Code/Player/PlayerInventory.Pickups.cs`).
+  - `Doom3Ammo.GiveAmmo` finds the game type's own `GiveAmmo(BaseAmmoResource, int)` through the TypeLibrary, once per type.
+  - **Verified, packaged MP (`ammo.cs`):** for both players it picked PlayerInventory's own method, returned 7, and the pool went 0 → 7. The host's player got the notice "Bullets x7".
+  - The client's player got none (`notices2.cs`, watched for 6 s). This was through Sandbox's own `PlayerInventory.GiveAmmo`, the call its AmmoPickup makes, so it isn't the mount's routing. Why Sandbox's owner RPC shows nothing there wasn't looked into.
+- **Spawns outside a map numbered from 0 (fixed):** outside a single map, numbers start at 2^20, so a map loaded later doesn't number its own entities over them. Seen in MP: the explode-in-hand entity got 1048576 on mounttestingmap.
+- **Grabber (fixed):**
+  - The host checks a grab: the object is grabbable, within 512 + 64 of the holder's eye (512 is the most weapon_grabber.script asks for), and in line of sight.
+  - On release the body's `MotionEnabled` goes back to what it was (off for a pickup riding its bind master).
+  - **Not verified with an object:** the RoE cycle's grabber had nothing to grab.
+- **Owner reserve prediction ignored pickups (fixed):**
+  - The prediction ends when the host's pool goes up (a pickup) or reaches or passes the prediction, not only when it reaches the predicted value.
+  - A drop that stops short is taken as an earlier spend of several in flight: the prediction stays, from that value.
+  - **Not verified at run time.**
+- **`spawnedFor` leak (fixed):** dead entries are swept when the table has doubled since the last sweep.
+- **`exploded` and soul cube state for late joiners (fixed):**
+  - `Doom3Projectile.Gone` (FromHost sync) is set when it goes off or the cube is back.
+  - A joiner's copy makes nothing of its flight, and `SoulCubeOut` reads it.
+  - **Not verified with a late joiner.**
+- **`fuse 0` (fixed):**
+  - Disassembly, idProjectile::Launch 0x1008F4FA..0x1008F56B: a fuse above 0 posts the detonation (detonate_on_fuse) or the fizzle. A fuse of 0 or less posts "<immediateremove>" at 0 ms (0x1008F512, event built at 0x101A5A04).
+  - The mount already removed it at the first step but would explode it with detonate_on_fuse. Now it only removes it.
+  - No game def has fuse 0 (base and d3xp defs).
+- **Per-tick allocations (fixed):**
+  - Doom3Activator's trigger list, Doom3TouchTrigger's `seen` set, and `touching.ToArray()` in triggers and doors are reused collections now.
+  - `Doom3Light` Color/Parm/fade model colour read from a kept buffer (`ReadParmsAt`), apart from the draw buffer.
+- **Doc comments (fixed):**
+  - EntitySync SpawnTimeSet / SoundChanged / SendChanges.
+  - TickWeapons' summary moved off PowerupGivers.
+  - Door MoveTime: rounded to whole ms, not 16 ms frames.
+  - **Mover activation (a behaviour change):** activating a hidden func_mover now shows it.
+    - dhewm3 `probes\moveract`: a hidden func_mover triggered by sys.trigger was shown, while a hidden func_bobbing stayed hidden.
+    - Disassembly 0x10061430 calls vfunc 0x4C, then 0x100612C0.
+    - It's sent through the sync system, and for idMover only. Pendulums weren't checked.
+    - Not run in the mount.
+- **Dead code (removed):**
+  - `ScriptOp.Nop` and `BoolToFloat`.
+  - `BoolToString` shares `FloatToString`'s case.
+  - `Operand.Mark`.
+  - `KillThreadsOf`.
+- **ScriptRecorder (fixed):** Lines and Json both keep the latest lines and drop the oldest tenth at the limit. Before, it used RemoveAt(0) per line, Json kept the first N and Lines the last N.
+- **Not reached:**
+  - EntitySync's per-tick transform reads.
+  - Weapon key lookups and splits per frame.
+  - FogLights/FrameCopy camera queries and the records texture upload.
+  - GuiTextAtlas re-packing.
+  - Native particle trimming.
+  - Doom3Fx.OnDisabled.
+  - Doom3Pda disposal.
+  - Doom3Areas dead cameras.
+  - MapLoader AddRecord texture.
+  - Mirror tool.
+  - Every loader item.
+  - ProfileScope only on the scheduler's polling, the GUI state send and the change writing; the other paths touched are per tick or rare.
+
+#### Regression
+- **Engine:** s&box updated at 15:32. HEAD's Mars City 1 shots were retaken in a scratch worktree of 3bd111ac on today's engine (`shots\rh_*`; worktree removed).
+- **Mars City 1** (-3632, -3416, 192), four weapons × two poses, against HEAD on the same engine: 0.03-0.24 of 255.
+- **Flatgrass** (295, -2013, 0, mounttestingmap host):
+  - Run to run on the new code: 0.17-0.81.
+  - Against round 1's HEAD shots (previous engine): 0.11-1.53.
+  - HEAD wasn't repackaged on today's engine. A user s&box (PID 26108, started 16:55) appeared, so no packaging after that.
+- **PDA:** 29 scroll cases identical to round 1's (`review2\pda_scroll`). The harness compiles no file changed this round.
+- **Script VM:** 162 probe scripts identical to HEAD (`vm_base`/`vm_new3`), except stack-trace paths.
+- **Weapon cycle, packaged MP**, each raising, firing, lowering and reloading where it has a clip:
+  - Fists, chainsaw, pistol, shotgun, machinegun, chaingun, hand grenade, plasma gun, rocket launcher, BFG, flashlight: on the host and on the client.
+  - Soul cube: one cube on each.
+  - RoE double shotgun (20 pellets, reload 0→2), grabber (nothing to grab), artifact: on each.
+  - Host and client gave the same state sequences.
+  - The first client run died to the host's shots (same spot); rerun 600 units away.
+- **MP coverage, and the package each ran on:**
+  - **Final package (17:17, the code as left):**
+    - G1, dying and surviving, on host + client.
+    - G1 watched by a late joiner.
+    - M17 spoof / near / click / off.
+    - A real focus through the client's own `Doom3GuiFocus` (`realfocus.cs`): looking at `1166/gui 1` gave the host focusedBy 1 and one Activate in its history; turning away gave 0. No new refusals.
+    - M19 changing.
+    - A late joiner on Mars City 1: all 459 lights the same as the host's after 30 changes, and M19's final light, parms, gui_parm9 and entity key the same as the host's.
+  - **16:45 package:** both weapon cycles, soul cube, RoE, M19 same/changing, flatgrass shots.
+  - **16:30 package:** first G1 runs, host grenade, first M17 runs, M16 with a late joiner.
+  - Changes after 16:45 (the Rpc.Caller reads, the reserve prediction's several spends, the mover comment) weren't in the cycle runs.
+
+#### Modified files
+- `Script/ScriptRuntime.cs`, `Script/ScriptRuntime.Execute.cs`, `Script/ScriptThread.cs`: M4, M5, M8, Kill(name), KillThreadsOf removed.
+- `Script/ScriptProgram.cs`, `Script/ScriptCompiler.cs`, `Script/ScriptCompiler.Expressions.cs`: M6, dead code.
+- `Script/ScriptRuntime.Natives.cs`, `Script/ScriptValue.cs`: strToFloat, inf.
+- `Script/ScriptLexer.cs`, `Script/ScriptPreprocessor.cs`: preprocessor.
+- `Script/ScriptDumper.cs`: dead ops.
+- `Script/ScriptRecorder.cs`: recorder.
+- `Weapons/WeaponScript.cs`, `Components/Doom3Weapon.Script.cs`, `Components/Doom3Weapon.cs`: G1, reserve prediction.
+- `Components/Doom3LightRecord.cs`: M15.
+- `Components/Doom3Light.cs`: M16, ParmsAt buffers.
+- `Components/Doom3Particles.cs`: M18.
+- `Components/Doom3Gui.cs`, `Components/Doom3GuiFocus.cs`, `Components/Doom3EntitySync.cs`: M17, M19, doc comments.
+- `Components/Doom3ScriptSystem.cs`, `Components/Doom3Fx.cs`: runtimes copy, clocks, TickWeapons doc.
+- `Components/Doom3Entity.cs`: removed-entity handler.
+- `Components/Doom3Ammo.cs`: pickup notice.
+- `Components/Doom3Spawner.cs`: numbering.
+- `Components/Doom3Weapon.Grabber.cs`: grabber.
+- `Components/Doom3Weapon.Spawn.cs`: spawnedFor.
+- `Components/Doom3Projectile.cs`, `Components/Doom3Projectile.SoulCube.cs`: Gone, fuse 0.
+- `Components/Doom3Target.cs`, `Components/Doom3Trigger.cs`, `Components/Doom3Door.cs`: per-tick collections.
+- `Components/Doom3Mover.cs`: activation shows.
+
+#### Housekeeping
+- **Build:** 0 errors, 89 warnings.
+- **Package:** `review2\pkg_final2.log` (17:17), the code as left.
+- **Processes:**
+  - None of the user's at the start.
+  - A user `sbox.exe` (PID 26108, no arguments, parent explorer.exe) started at 16:55 and was left alone. It had closed by 17:10, and packaging resumed only after that was checked.
+  - Mine (MP hosts, clients, late joiners, two editors) are closed by PID.
+- **dhewm3 configs:** 413C4EAB / D5B3403A / 95FA8C30 at the start.
+  - At the end `base\dhewm.cfg` was C9B9D511. A dhewm3 run at 15:50 (one of this round's probe / MP runs) had saved `r_customWidth 640` / `r_customHeight 360` over 1920 / 1080.
+  - Restored from `pdafix\cfgbak`: 413C4EAB / D5B3403A / 95FA8C30 now.
+- **Rule slips:**
+  - `base\dhewm.cfg` was left changed for about an hour by a dhewm3 run (above), until the final check found it.
+  - A `python -` in a bash loop hung until stopped (before the summary point).
+  - Scratch files were copied with `cp`; no repo file was touched by shell.
+
+#### Tool notes
+- **Harness** (`review2\harness`):
+  - `hostthread <script>` runs a script as a weapon host thread with a `reenter:<fn>` hook that restarts it from inside a native (M5).
+  - Remove now destructs.
+- **s&box's API list:** it allows `RuntimeHelpers.EnsureSufficientExecutionStack` but not naming `InsufficientExecutionStackException`. Only packaging (ProjectBuild) reports that; `dotnet build` doesn't.
+- **`Rpc.Caller` is only good until the handler calls an RPC:** `Rpc.PreCall` sets it to the local connection and nothing restores it. Read it first thing into a local.
+- **GUI spoofing from a client:** invoke the static `HostReceive` RPC by reflection from run_csharp on the client (`m17c.cs`).
+- **Placing a player at a GUI:** trace down from 40 units in front of it. Some GUIs' fronts are over a drop, and the player falls to the level below.
+- **GetHashCode differs per process:** compare dumped files, not hashes (`lights.cs`).
+
 ### Code review fixes, round 1 (2026-12-14; committed)
 
 Scratch `review1\`. Fourteen review findings: twelve fixed, one partly not a bug (M1: only `time(0)` changed), and one where the reviewer's premise was right but the game turned out different from the assumed fix (M2: the game's `isMoving` is never true for a spline). Every game fact says where it came from: a dhewm3 tool run, the disassembly, the game's data files, or inferred. Build 0 errors, 89 warnings, as before.

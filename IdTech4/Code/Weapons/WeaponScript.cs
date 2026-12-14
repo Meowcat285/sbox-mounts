@@ -149,8 +149,11 @@ public interface IWeaponWorld
 	/// <summary>The owner's <c>inPDA</c> (0x1006dad0): whether the PDA's screen is open (idPlayer +0x141C).</summary>
 	bool InPda => false;
 
-	/// <summary>Radius damage from the weapon by a damage entityDef.</summary>
-	void RadiusDamage( string damage );
+	/// <summary>
+	/// Radius damage from the weapon by a damage entityDef. True when it's applied on another machine (a client's weapon asks
+	/// the host), so what it does to the holder is known only once <see cref="WeaponScript.DamageAnswered"/> is called.
+	/// </summary>
+	bool RadiusDamage( string damage );
 
 	/// <summary>
 	/// <c>sys.spawn</c> from the weapon's script (the BFG's overcharge and the grenade's explosion in the hand): an entity made
@@ -261,6 +264,42 @@ public sealed class WeaponScript : IScriptEventHandler
 	ScriptEntity worldModel;
 	readonly List<string> joints = [];
 
+	/// <summary>
+	/// The game time (ms) a <c>sys.radiusDamage</c> went to the host whose answer the weapon's thread waits for, or -1. See
+	/// <see cref="AddSystemNatives"/>.
+	/// </summary>
+	int damageAskedMs = -1;
+
+	/// <summary>
+	/// How long the thread waits for the host's answer to its radius damage before it carries on anyway, in ms: the answer is
+	/// a reliable RPC, so this only covers a host that dropped the request (the weapon gone there first).
+	/// </summary>
+	const int DamageAnswerTimeoutMs = 2000;
+
+	/// <summary>The thread waits on its own weapon until the host has applied the radius damage it asked for.</summary>
+	internal void AwaitDamage( ScriptThread caller )
+	{
+		damageAskedMs = Time;
+		caller.WaitUntilIdle( Entity );
+	}
+
+	/// <summary>The host has applied the radius damage this weapon asked for, and its holder lived: its thread carries on.</summary>
+	public void DamageAnswered() => damageAskedMs = -1;
+
+	/// <summary>Whether its thread is still waiting for the host to apply its radius damage.</summary>
+	bool IScriptEventHandler.IsBusy
+	{
+		get
+		{
+			if ( damageAskedMs >= 0 && Time - damageAskedMs > DamageAnswerTimeoutMs )
+			{
+				World.Warn( "no answer from the host to the weapon's radius damage; its script carries on" );
+				damageAskedMs = -1;
+			}
+			return damageAskedMs >= 0;
+		}
+	}
+
 	/// <summary>Whether the owner may drop it when killed (<c>allowDrop</c>, idWeapon +0xACA).</summary>
 	public bool AllowDrop { get; private set; } = true;
 
@@ -315,6 +354,7 @@ public sealed class WeaponScript : IScriptEventHandler
 		Entity.SetObject( Type );
 		IsLinked = true;
 		idealState = null;
+		damageAskedMs = -1;
 		State = "";
 		Torso = TorsoWorld is null ? null : new TorsoScript( Runtime, TorsoWorld, Owner, Entity );
 		Torso?.BeginWeaponFrame( time, false );
@@ -355,6 +395,7 @@ public sealed class WeaponScript : IScriptEventHandler
 		IsLinked = false;
 		idealState = null;
 		heldProjectile = null;
+		damageAskedMs = -1;
 		Entity.SetObject( null );
 		Status = WeaponStatus.Holstered;
 	}
@@ -639,6 +680,8 @@ public sealed class WeaponScript : IScriptEventHandler
 			return;
 		}
 		Runtime.SetFunction( thread, function, Entity );
+		// A wait for the host's answer belonged to what the thread was running, which is dropped.
+		damageAskedMs = -1;
 		State = name;
 		animBlendFrames = blendFrames;
 		idealState = null;
@@ -1207,10 +1250,15 @@ public sealed class WeaponScript : IScriptEventHandler
 			args.Clear();
 			c.Return( made );
 		} );
+		// The game applies it at once on the machine that runs the script, so the in-hand grenade's ("this should kill us")
+		// has killed the holder, and OwnerDied has run, before the script's next instruction (dhewm3 `review2\g1dh`: the
+		// server's player and a client's player that cooked a grenade 3 s both die on the explosion's tic with no other
+		// grenade). A client's weapon asks the host, so its thread waits for the answer: without the wait, the grenade's Fire
+		// went back to Idle and, the button still held, made a new grenade, which the death arriving 2 tics later dropped live.
 		runtime.SetSystemNative( "radiusDamage", static ( ref ScriptCall c ) =>
 		{
-			if ( c.Entity( 1 )?.Handler is WeaponScript weapon )
-				weapon.World.RadiusDamage( c.String( 4 ) );
+			if ( c.Entity( 1 )?.Handler is WeaponScript weapon && weapon.World.RadiusDamage( c.String( 4 ) ) )
+				weapon.AwaitDamage( c.Thread );
 		} );
 	}
 

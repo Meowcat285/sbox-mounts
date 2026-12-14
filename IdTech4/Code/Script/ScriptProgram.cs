@@ -6,8 +6,6 @@ namespace IdTech4.Scripting;
 /// </summary>
 public enum ScriptOp : byte
 {
-	Nop,
-
 	/// <summary>Push constant A.</summary>
 	Constant,
 	/// <summary>Push the entity named by string constant A, looked up when it runs.</summary>
@@ -35,7 +33,6 @@ public enum ScriptOp : byte
 	VectorToString,
 	BoolToString,
 	FloatToBool,
-	BoolToFloat,
 	/// <summary>Replace an entity with nothing unless its object is of object type A.</summary>
 	EntityToObject,
 
@@ -283,6 +280,17 @@ public sealed class ScriptProgram
 		return id;
 	}
 
+	/// <summary>
+	/// What a method's slot in the virtual tables is known by: its name with its parameter and return types. A method of a
+	/// derived type overrides its base's only with the same signature; with another it's a method of its own, and calls
+	/// compiled against the base's go to the base's. The game's compiler accepts such a script (dhewm3 compile probes
+	/// `review2\probes\m6`, `m6ret`, `m6ptype`: ok, no warning), and at run time the base's <c>act( 1 )</c> and
+	/// <c>val( 5 )</c> on a derived object ran the base's methods, the caller's locals untouched (`m6run6`). Keyed by name
+	/// alone, the derived method took the slot and ran with the base's arguments, which corrupted the stack.
+	/// </summary>
+	internal static string MethodKey( ScriptFunction method ) =>
+		$"{method.ShortName}({string.Join( ",", method.Parameters.Select( x => x.ToString() ) )}){method.ReturnType}";
+
 	/// <summary>Fill in each object type's table of methods, once everything is compiled.</summary>
 	internal void Link()
 	{
@@ -295,8 +303,8 @@ public sealed class ScriptProgram
 			var fields = new ScriptType[type.FieldCount];
 			foreach ( var t in chain )
 			{
-				foreach ( var (name, method) in t.Methods )
-					table[MethodId( name )] = method;
+				foreach ( var method in t.Methods.Values )
+					table[MethodId( MethodKey( method ) )] = method;
 				foreach ( var field in t.Fields )
 					fields[field.Index] = field.Type;
 			}

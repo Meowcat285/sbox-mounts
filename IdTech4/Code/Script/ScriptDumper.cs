@@ -268,14 +268,13 @@ public static class ScriptDumper
 		var method = instruction.B >= 0 && instruction.B >> 8 < program.Functions.Count ? program.Functions[instruction.B >> 8] : null;
 		return instruction.Op switch
 		{
-			ScriptOp.Nop => (0, 0),
 			ScriptOp.Constant or ScriptOp.EntityByName or ScriptOp.Self or ScriptOp.Local or ScriptOp.Global => (0, 1),
 			ScriptOp.StoreLocal or ScriptOp.StoreGlobal or ScriptOp.Field => (1, 1),
 			ScriptOp.StoreField => (2, 1),
 			ScriptOp.Pop => (1, 0),
 			ScriptOp.PopBelow => (2, 1),
 			ScriptOp.Dup => (1, 2),
-			ScriptOp.FloatToString or ScriptOp.VectorToString or ScriptOp.BoolToString or ScriptOp.FloatToBool or ScriptOp.BoolToFloat
+			ScriptOp.FloatToString or ScriptOp.VectorToString or ScriptOp.BoolToString or ScriptOp.FloatToBool
 				or ScriptOp.EntityToObject or ScriptOp.NotF or ScriptOp.NotV or ScriptOp.NotS or ScriptOp.NotE or ScriptOp.NegF
 				or ScriptOp.NegV or ScriptOp.Complement or ScriptOp.Int => (1, 1),
 			>= ScriptOp.AddF and <= ScriptOp.Or => (2, 1),

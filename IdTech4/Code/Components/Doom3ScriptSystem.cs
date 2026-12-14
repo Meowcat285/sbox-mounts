@@ -90,6 +90,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	const double SteerRate = 5;
 
 	readonly Dictionary<string, ScriptRuntime> runtimes = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The runtimes being run this frame (see Update), kept to be reused.</summary>
+	readonly List<ScriptRuntime> runtimesNow = [];
 	readonly Dictionary<string, List<Doom3Entity>> entities = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
 
@@ -129,19 +132,25 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	bool hasHostClock;
 
 	/// <summary>
-	/// Game time in milliseconds, which movers run on: frames at 60 a second, rounded up to whole milliseconds as dhewm3
-	/// does (16, 17, 17, ...). The original game adds 16 ms a frame (gamex86.dll 0x1003c0aa), so it runs 4% slower than
-	/// real time; the mount keeps to real time, as the scripts' clock does.
+	/// Game time in milliseconds, which movers, events and scripts run on: frames at 60 a second, rounded down to whole
+	/// milliseconds as dhewm3 does (16, 33, 50, 66, 83: steps of 16, 17, 17). dhewm3 (`review2\probes\clock`): sys.getTime
+	/// gave 33, 50, 66, 83, 100 ms on consecutive tics, and a mover's steps were 17, 16, 17, 17, 16 ms of its motion, the
+	/// same clock. It was rounded up here (17, 34, 50), so movers and events ran 1 ms ahead of sys.wait on two frames in
+	/// three. The script runtime's time is the same (frame / 60 s, see <see cref="ScriptRuntime.TimeMs"/>). The original game
+	/// adds 16 ms a frame (gamex86.dll 0x1003c0aa), so it runs 4% slower than real time; the mount keeps to real time.
 	/// </summary>
-	public int GameTime => (int)Math.Ceiling( frame * 1000.0 / 60 );
+	public int GameTime => FrameMs( frame );
+
+	/// <summary>The game time of a frame, in milliseconds (see <see cref="GameTime"/>).</summary>
+	internal static int FrameMs( long frame ) => (int)(frame * 1000 / 60);
 
 	/// <summary>The game time of the first frame at or after a game time in milliseconds (see <see cref="GameTime"/>).</summary>
 	internal static float NextFrameTime( float time )
 	{
-		long n = (long)Math.Floor( time * 60 / 1000.0 );
-		while ( Math.Ceiling( n * 1000.0 / 60 ) < time )
+		long n = Math.Max( 0, (long)Math.Floor( time * 60 / 1000.0 ) - 1 );
+		while ( FrameMs( n ) < time )
 			n++;
-		return (float)Math.Ceiling( n * 1000.0 / 60 );
+		return FrameMs( n );
 	}
 
 	/// <summary>Whether a script frame is being run now (posted events, physics, threads).</summary>
@@ -152,7 +161,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// or between frames (a player touching a trigger, a GUI click) the next one, as the game handles those inside its next
 	/// frame. Checked against the dhewm3 trace of a delayed relay: posted from a trigger, it went off 600 frames later.
 	/// </summary>
-	public int EventTime => inFrame ? GameTime : (int)Math.Ceiling( (frame + 1) * 1000.0 / 60 );
+	public int EventTime => inFrame ? GameTime : FrameMs( frame + 1 );
 
 	public Doom3ScriptSystem( Scene scene ) : base( scene )
 	{
@@ -368,8 +377,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		while ( accumulated >= FrameTime )
 		{
 			accumulated -= FrameTime;
-			time += FrameTime;
 			frame++;
+			// From the frame, not added up, so it stays the same clock as GameTime.
+			time = frame * FrameTime;
 			// The game runs entities' physics before script threads in a frame, so a mover a script moves starts on the
 			// next frame and a script waiting for one carries on in the frame it stops. A client runs only the movers
 			// that move by game time alone; the host's position of the rest reaches it through Doom3EntitySync.
@@ -454,7 +464,10 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				{
 					using ( ScopeThreads.Start() )
 					{
-						foreach ( var runtime in runtimes.Values )
+						// From a copy: a script can make another mount's runtime (a map loaded from a script), which would change
+						// the dictionary under the loop.
+						runtimesNow.AddRange( runtimes.Values );
+						foreach ( var runtime in runtimesNow )
 						{
 							try
 							{
@@ -465,6 +478,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 								Failed( "a script runtime's frame", ex );
 							}
 						}
+						runtimesNow.Clear();
 					}
 				}
 			}
@@ -685,15 +699,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		addedWeapons.Remove( weapon );
 	}
 
+	/// <summary>On the host: artifact weapons that gave powerups still on, whose time runs out even while they're put away.</summary>
+	internal readonly HashSet<Doom3Weapon> PowerupGivers = [];
+
 	/// <summary>
 	/// The weapon frames due since the last update, after every component's update (so input that the inventory pumped this
 	/// render frame is in them): each weapon runtime's frame (threads that aren't a weapon's own, as <c>delayRemove</c>'s), then
 	/// each weapon's. A weapon taken out during a frame (the next one, once the last is holstered) runs in that frame too, as
 	/// the game raises the next weapon in the frame it takes it out.
 	/// </summary>
-	/// <summary>On the host: artifact weapons that gave powerups still on, whose time runs out even while they're put away.</summary>
-	internal readonly HashSet<Doom3Weapon> PowerupGivers = [];
-
 	void TickWeapons()
 	{
 		if ( Scene.IsEditor )

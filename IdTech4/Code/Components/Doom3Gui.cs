@@ -490,9 +490,69 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	[Rpc.Host]
 	static void HostReceive( string key, int kind, float x, float y, bool on, string name, string value )
 	{
-		var caller = Rpc.Caller?.Id ?? Guid.Empty;
-		if ( Game.ActiveScene is { } scene && Doom3GuiFocus.Get( scene )?.Find( key ) is { } gui )
-			gui.OnHost( (Doom3GuiEvent)kind, x, y, on, name, value, caller );
+		var connection = Rpc.Caller;
+		var caller = connection?.Id ?? Guid.Empty;
+		if ( Game.ActiveScene is not { } scene || Doom3GuiFocus.Get( scene )?.Find( key ) is not { } gui )
+			return;
+		if ( connection is { IsHost: false } && !gui.TakesFromClient( (Doom3GuiEvent)kind, on, caller ) )
+		{
+			if ( refusedFrom.Add( $"{caller}/{kind}" ) )
+				Log.Warning( $"Doom 3: refused GUI event {(Doom3GuiEvent)kind} on {key} from {connection.DisplayName}: not something its player could do to that GUI (reported once per kind)" );
+			return;
+		}
+		gui.OnHost( (Doom3GuiEvent)kind, x, y, on, name, value, caller );
+	}
+
+	static readonly HashSet<string> refusedFrom = [];
+
+	/// <summary>
+	/// How much further than <see cref="Doom3GuiFocus.Range"/> a client's player may be from a GUI it sends events to, as the
+	/// host sees it: room for the player having moved while its event was on the way.
+	/// </summary>
+	const float ClientReachSlack = 64;
+
+	/// <summary>
+	/// On the host: whether an event from a client is one its player could send to this GUI. A client sends only what
+	/// <see cref="Doom3GuiFocus"/> sends: the cursor, its focus on and off, and the use button (the PDA's screen is its
+	/// own and sends nothing). Everything else (state values, a new file, triggers, named events, activation) comes from the
+	/// host's own game, so it's refused from a client, which the host would otherwise have run, sent to everyone and kept
+	/// for later joiners. The cursor, focus on and the button only from a player within the GUI's reach, the button only
+	/// while that player has it focused; focus off always (it only takes a focus away).
+	/// </summary>
+	bool TakesFromClient( Doom3GuiEvent kind, bool on, Guid caller )
+	{
+		switch ( kind )
+		{
+			case Doom3GuiEvent.Focus when !on:
+				return true;
+			case Doom3GuiEvent.Focus:
+			case Doom3GuiEvent.Cursor:
+				return InReachOf( caller );
+			case Doom3GuiEvent.Button:
+				return focusedBy.Contains( caller ) && InReachOf( caller );
+			default:
+				return false;
+		}
+	}
+
+	/// <summary>Whether a connection's player's eye is near enough the GUI's rect to use it (see <see cref="ClientReachSlack"/>).</summary>
+	bool InReachOf( Guid connection )
+	{
+		PlayerController player = null;
+		foreach ( var candidate in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( candidate.Network.Owner?.Id == connection )
+			{
+				player = candidate;
+				break;
+			}
+		}
+		if ( player is null )
+			return false;
+		var local = WorldTransform.PointToLocal( player.EyeTransform.Position );
+		float across = PanelSize.x * Sandbox.UI.WorldPanel.ScreenToWorldScale * 0.5f, down = PanelSize.y * Sandbox.UI.WorldPanel.ScreenToWorldScale * 0.5f;
+		var nearest = new Vector3( 0, Math.Clamp( local.y, -across, across ), Math.Clamp( local.z, -down, down ) );
+		return local.Distance( nearest ) * WorldScale.x <= Doom3GuiFocus.Range + ClientReachSlack;
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
@@ -543,8 +603,40 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		var commands = Apply( kind, x, y, on, name, value, by );
 		if ( !string.IsNullOrWhiteSpace( commands ) )
 			RunCommands( commands, by );
+		if ( !Networking.IsActive )
+			return;
+		if ( kind == Doom3GuiEvent.State && by == Guid.Empty )
+		{
+			// A script's state value waits for the end of the fixed update, the latest of each name (see SendStates).
+			if ( !statesToSend.ContainsKey( name ?? "" ) )
+				stateSendOrder.Add( name ?? "" );
+			statesToSend[name ?? ""] = value;
+			Doom3GuiFocus.Get( Scene )?.StatesWaiting( this );
+			return;
+		}
+		// What waits goes first, so clients run this GUI's events in the host's order.
+		SendStates();
+		ClientsApply( Key, (int)kind, x, y, on, name, value, by );
+	}
+
+	/// <summary>
+	/// On the host: script state values waiting to go to clients, by name, and the order they were first set in. Map scripts
+	/// set a GUI parm to a new value every frame in loops; each went to every client as a message of its own (3,000 a second
+	/// at the host's frame rate in a test), where one a fixed update, the host's message rate, carries the same.
+	/// </summary>
+	readonly Dictionary<string, string> statesToSend = new( StringComparer.Ordinal );
+	readonly List<string> stateSendOrder = [];
+
+	/// <summary>Sends this GUI's waiting state values (see <see cref="statesToSend"/>), each name's latest.</summary>
+	internal void SendStates()
+	{
+		if ( stateSendOrder.Count == 0 )
+			return;
 		if ( Networking.IsActive )
-			ClientsApply( Key, (int)kind, x, y, on, name, value, by );
+			foreach ( var name in stateSendOrder )
+				ClientsApply( Key, (int)Doom3GuiEvent.State, 0, 0, false, name, statesToSend[name], Guid.Empty );
+		stateSendOrder.Clear();
+		statesToSend.Clear();
 	}
 
 	// ---- History, on the host, for clients that join later.
@@ -914,6 +1006,11 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 				Doom3EntitySync.SetKey( Entity, key, value );
 			Parms[key.ToLowerInvariant()] = value;
 		}
+		// Map scripts set GUI parms every frame in loops, mostly to what they were (map_mc_underground.script's crane loop sets
+		// gui_parm2 on three GUIs each frame): a value the GUI and the history already have changes nothing, so it isn't run
+		// and sent to everyone again. Setting a state only stores it (GuiState.Set).
+		if ( stateValues.TryGetValue( key, out var last ) && last == value && (Gui is null || Gui.State.Get( key ) == (value ?? "")) )
+			return;
 		OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, Guid.Empty );
 	}
 

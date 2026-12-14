@@ -161,9 +161,31 @@ public sealed partial class Doom3Weapon
 		using ( scene.Push() )
 		{
 			if ( Doom3Spawner.Get( scene )?.SpawnKeys( null, keys, game ) is { } entity )
-				spawnedFor[(Rpc.Caller?.Id ?? Guid.Empty, id)] = entity;
+			{
+				PruneSpawnedFor();
+				// The caller read at the start: building the entity calls RPCs, and calling one sets Rpc.Caller to this
+				// machine without putting it back (Rpc.PreCall in sbox-public), so a client's spawn was filed under the host.
+				spawnedFor[(caller?.Id ?? Guid.Empty, id)] = entity;
+			}
 		}
 	}
+
+	/// <summary>
+	/// Drops the entries of entities that are gone. Only a script's own <c>remove</c> took them out before, and what's
+	/// removed otherwise (an explosion that ends itself, a new map, the caller leaving) stayed for the session. Swept when the
+	/// table has doubled since the last sweep, so it costs little per spawn.
+	/// </summary>
+	static void PruneSpawnedFor()
+	{
+		if ( spawnedFor.Count < spawnedForSweepAt )
+			return;
+		foreach ( var (key, entity) in spawnedFor.ToArray() )
+			if ( !entity.IsValid() )
+				spawnedFor.Remove( key );
+		spawnedForSweepAt = Math.Max( 64, spawnedFor.Count * 2 );
+	}
+
+	static int spawnedForSweepAt = 64;
 
 	/// <summary>Whether a client's spawn request is one its weapon's script could make (see <see cref="HostSpawn"/>).</summary>
 	static bool MaySpawn( Scene scene, IdTech4Mount game, Connection caller, Dictionary<string, string> keys )

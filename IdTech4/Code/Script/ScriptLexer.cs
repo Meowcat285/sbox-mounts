@@ -100,10 +100,31 @@ public static class ScriptLexer
 			{
 				int end = text.IndexOf( "*/", i + 2, StringComparison.Ordinal );
 				end = end < 0 ? text.Length : end + 2;
-				line += text.AsSpan( i, end - i ).Count( '\n' );
+				int lines = text.AsSpan( i, end - i ).Count( '\n' );
+				line += lines;
 				i = end;
 				space = true;
+				// What follows a comment over lines starts a line: dhewm3 (`review2\probes\preif`) took a #define right
+				// after such a comment's end as a directive.
+				if ( lines > 0 )
+					startsLine = true;
 				continue;
+			}
+			// A backslash at the end of a line carries it on into the next (dhewm3, `preif`: "#define CONT 1 + \" with "2"
+			// on the next line gave 1 + 2).
+			if ( c == '\\' )
+			{
+				int k = i + 1;
+				while ( k < text.Length && text[k] != '\n' && text[k] <= ' ' )
+					k++;
+				if ( k >= text.Length || text[k] == '\n' )
+				{
+					if ( k < text.Length )
+						line++;
+					i = k + 1;
+					space = true;
+					continue;
+				}
 			}
 
 			int start = line;
