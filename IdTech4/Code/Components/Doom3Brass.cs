@@ -88,6 +88,9 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 	static readonly ProfileScope ScopeUpdate = new( "Doom3Brass.Update" );
 	static readonly ProfileScope ScopeEject = new( "Doom3Brass.Eject" );
 
+	/// <summary>The game's tic in seconds, which a casing flies with its def's <c>velocity</c> (see <see cref="Eject"/>).</summary>
+	const float LaunchTic = 0.016f;
+
 	public Doom3BrassSystem( Scene scene ) : base( scene )
 	{
 		Listen( Stage.FinishUpdate, 0, Update, "Doom3Brass" );
@@ -143,6 +146,15 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 	/// idPlayer +0x14d4, copied to the weapon at 0x100a62f5) and its spin to one random number in [-10, 10) on all three
 	/// axes (0x100a32dd..0x100a3308), both replacing what the def's <c>velocity</c> and <c>angular_velocity</c> gave it.
 	/// dhewm3: (-40, 40, 40) for a view looking along +y.
+	/// <para>
+	/// Where it starts: dhewm3 (doom3-weapon-capture, view joint <c>eject</c> beside <c>record physics type:idDebris</c>) has
+	/// every casing's first origin at the joint of that tic plus the joint's axes times the def's <c>velocity</c> times the
+	/// tic: <c>debris_brass</c> (0, -100, 120) put it (0, -1.7, 2.04) off on a 17 ms tic, pistol and machinegun alike, and
+	/// <c>debris_shotgunbrass</c> (60, 30, 10) put it (0.96, 0.48, 0.16) off on a 16 ms one, all to the hundredth. So the
+	/// launch tic's move is made with the def's speed, and EjectBrass's own speed counts from the next tic. Here that tic is
+	/// the game's steady 16 ms (Doom3.exe). Why the def's speed still moves it isn't read from the dll (inferred from the
+	/// numbers).
+	/// </para>
 	/// </summary>
 	internal void Eject( IdTech4Mount game, string mount, DebrisDescription debris, Vector3 origin, Rotation axis, Rotation view )
 	{
@@ -156,7 +168,7 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 
 		var go = new GameObject( false, $"brass {debris.Name}" ) { NetworkMode = NetworkMode.Never };
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		go.WorldTransform = new Transform( origin, axis );
+		go.WorldTransform = new Transform( origin + axis * debris.Velocity * LaunchTic, axis );
 
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = model;

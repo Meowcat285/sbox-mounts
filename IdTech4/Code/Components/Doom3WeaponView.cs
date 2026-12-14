@@ -26,6 +26,9 @@ public sealed class Doom3WeaponView : Component
 	string sequence;
 	int serial;
 
+	/// <summary>The play (<see cref="Doom3Weapon.AnimationPose"/>'s serial) that the bones were last posed with.</summary>
+	internal int PosedSerial { get; private set; }
+
 	/// <summary>The pose that the animation blends in from, in the model's space, and when and for how long.</summary>
 	Transform[] blendFrom;
 	float blendStart, blendTime;
@@ -128,6 +131,7 @@ public sealed class Doom3WeaponView : Component
 			pose = blended;
 		}
 		lastPose = pose;
+		PosedSerial = serial;
 		Override( model, pose, blendFrom is not null );
 		// The screens and their light on the joints as posed now, the camera having placed the model already.
 		Weapon.PlaceScreens( Renderer, pose );

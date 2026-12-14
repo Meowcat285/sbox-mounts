@@ -25,4 +25,18 @@ public sealed class ResurrectionOfEvilMount : IdTech4Mount
 	/// 318 carried, its reload moves 2 from 318 to the clip).
 	/// </summary>
 	public override bool ClipApartFromInventory => true;
+
+	/// <summary>
+	/// Ammo is shared with Doom 3 by name: Doom 3's shells feed the double-barrel, its bullets the RoE machinegun. The game
+	/// keeps one count per ammo name for a player, whatever weapon uses it (each weapon def's <c>ammoType</c> names it; RoE's
+	/// double-barrel and shotgun both name <c>ammo_shells</c>), and RoE's player def gives the same <c>max_ammo_</c> limits as
+	/// base's for every name base has (shells 320, bullets 360, rockets 96, cells 500, grenades 50, souls 5, bfg 32, clip and
+	/// belt 600), adding only <c>ammo_bloodstone</c>. So every name Doom 3 has is Doom 3's resource, and the two mounts' weapons
+	/// draw on one pool; only when Doom 3 isn't mounted are this mount's own used.
+	/// </summary>
+	protected override BaseAmmoResource SharedAmmo( string type ) =>
+		Sandbox.Mounting.Directory.Get( "doom3" ) is IdTech4Mount { IsMounted: true } doom3 && doom3 != this ? doom3.FindAmmo( type ) : null;
+
+	/// <summary>A tie of slots with a Doom 3 weapon goes to the Doom 3 one (see <see cref="IdTech4Mount.SlotOrderTieBreak"/>).</summary>
+	internal override int SlotOrderTieBreak => 1;
 }

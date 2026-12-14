@@ -46,8 +46,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		PreferredSlot = weapon.Slot;
 		// Sandbox's inventory has 6 slots by default and puts every slot past the last in it (the double-barrel's 5 and the
 		// artifact's 12-15 share it); with equal SlotOrder, ties fall to hierarchy order, which a late joiner gets in network
-		// order. The game's slot as the order keeps the list and number-key choice the same on every machine.
-		SlotOrder = Math.Max( weapon.Slot, 0 );
+		// order. The game's slot as the order keeps the list and number-key choice the same on every machine. Each game numbers
+		// its own (Resurrection of Evil's player def renumbers them: its double-barrel is 5, as base's hand grenade is), so
+		// with both games' weapons carried two could still tie: each game's numbers keep their order, and a tie goes to base.
+		SlotOrder = Math.Max( weapon.Slot, 0 ) * 2 + mount.SlotOrderTieBreak;
 		Value = Math.Max( weapon.Slot, 0 );
 		DeployTime = 0;
 
@@ -546,6 +548,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 		/// <summary>Which one it is, so that an animation played again is seen to start over.</summary>
 		public int Serial;
+
+		/// <summary>Its md5anim file, or null.</summary>
+		public string Path;
 	}
 
 	Playing playing;
@@ -617,9 +622,82 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			StartMs = startMs,
 			BlendTime = Math.Max( blendMs, 0 ) / 1000f,
 			Serial = ++playSerial,
+			Path = AnimPath( anim.Sequence ),
 		};
 		// The world model plays the same name, with the same blend (playAnim/playCycle, 0x100a2d65..0x100a2dcd).
 		WorldAnimStarted( anim.Name, blendMs, cycle );
+	}
+
+	/// <summary>The md5anim file of a view model sequence as <see cref="FindAnim"/> names it (<c>name</c>, or <c>name_N</c> for the Nth file).</summary>
+	string AnimPath( string sequence )
+	{
+		if ( Weapon is not { } weapon || Game.Decls.Models.GetValueOrDefault( weapon.ViewModel ?? "" ) is not { } decl || string.IsNullOrEmpty( sequence ) )
+			return null;
+		foreach ( var (name, paths) in Game.Decls.Resolve( decl ).Animations )
+		{
+			if ( paths.Count == 0 )
+				continue;
+			if ( name.Equals( sequence, StringComparison.OrdinalIgnoreCase ) )
+				return paths[0];
+			for ( int i = 0; i < paths.Count; i++ )
+			{
+				if ( sequence.Equals( $"{name}_{i + 1}", StringComparison.OrdinalIgnoreCase ) )
+					return paths[i];
+			}
+		}
+		return null;
+	}
+
+	/// <summary>Parsed view model animations, by mount and file, for <see cref="TryPendingViewJoint"/>.</summary>
+	static readonly Dictionary<(string Mount, string Path), Md5Anim> pendingAnims = [];
+
+	/// <summary>
+	/// A view model joint, in the model's space, when the script has just started an animation without a blend that the
+	/// model hasn't been posed with yet: then from the animation's file at how far in it is. The game poses the joints of a
+	/// new animation as soon as they're asked for: dhewm3 (view joint <c>barrel</c>, <c>record smoke</c>) has the BFG's
+	/// barrel smoke and its ball's launch at the <c>fire</c> animation's first frame on the tic its script plays it, right
+	/// before <c>launchProjectiles</c>, 5.8 units higher and 2.7 back from where the idle pose had it a tic before. Here the
+	/// bones are posed with the frame, after the script, so a launch in the same script frame read last frame's pose (the
+	/// ball and its smoke left 5.6 units low). Weapons that launch before playing their fire animation (pistol, plasma gun)
+	/// aren't touched by this.
+	/// </summary>
+	internal bool TryPendingViewJoint( string joint, out Transform local )
+	{
+		local = default;
+		if ( playing is not { BlendTime: <= 0, Path: { } path } || !ViewModel.IsValid()
+			|| ViewModel.GetComponent<Doom3WeaponView>() is not { } view || view.PosedSerial == playing.Serial || Game is not { } game )
+			return false;
+		if ( !pendingAnims.TryGetValue( (Mount, path), out var animation ) )
+		{
+			try
+			{
+				animation = game.Files.Has( path ) ? new Md5Anim( game.Files.ReadText( path ) ) : null;
+			}
+			catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+			{
+				Log.Warning( $"Doom 3: can't read {path}: {ex.Message}" );
+			}
+			pendingAnims[(Mount, path)] = animation;
+		}
+		if ( animation is not { FrameCount: > 0 } )
+			return false;
+		int index = -1;
+		for ( int i = 0; i < animation.Joints.Count; i++ )
+		{
+			if ( animation.Joints[i].Name.Equals( joint, StringComparison.OrdinalIgnoreCase ) )
+			{
+				index = i;
+				break;
+			}
+		}
+		if ( index < 0 )
+			return false;
+		var (_, time, _, _) = AnimationPose;
+		var frame = animation.ReadFrame( Math.Clamp( (int)(time * animation.FrameRate), 0, animation.FrameCount - 1 ) );
+		// As the model loader poses it (see HandTurn): the origin stays where it is
+		frame[0] = frame[0].WithPosition( Vector3.Zero );
+		local = Md5Anim.ToModel( frame, x => animation.Joints[x].Parent )[index];
+		return true;
 	}
 
 	#endregion
@@ -776,6 +854,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>The game's barrel joint from the eye, in the eye's space; null without a view model with one.</summary>
 	Vector3? BarrelFromEye()
 	{
+		if ( ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { } pending
+			&& (TryPendingViewJoint( "barrel", out var joint ) || TryPendingViewJoint( "flash", out joint )) )
+			return pending.Offset + joint.Position;
 		if ( ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } renderer } view
 			&& (renderer.TryGetBoneTransform( "barrel", out var barrel ) || renderer.TryGetBoneTransform( "flash", out barrel )) )
 			return view.Offset + renderer.WorldTransform.PointToLocal( barrel.Position );

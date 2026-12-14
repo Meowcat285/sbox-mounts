@@ -2516,6 +2516,86 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 8 (2026-12-14; committed)
+
+Scratch `p2close8\`. Changed: `Doom3Brass.cs`, `Doom3Pda.cs`, `WeaponDecls.cs`, `Doom3Projectile.cs`, `Doom3Weapon.cs`, `Doom3Weapon.Smoke.cs`, `Doom3WeaponView.cs`, `IdTech4Mount.cs`, `ResurrectionOfEvilMount.cs`, `Docs/phase2-closeout-inventory.md`. Build 0 errors, 89 warnings. Each result says where it comes from: a dhewm3 tool run, the disassembly, or inferred.
+
+- **X20 casing spawn, fixed (dhewm3 `record physics type:idDebris`, test map; mount editor on Mars City 1).** In dhewm3 each casing's first physics origin is the eject view joint at the eject tic plus the joint's axes × the def's `velocity` × one tic. The ratios agree to the hundredth: debris_brass (0, -1.7, 2.04) on a 17 ms tic, shotgunbrass (0.96, 0.48, 0.16) on a 16 ms tic. The mount now reads `velocity` (`DebrisDescription.Velocity`) and starts the casing that one tic along. Results from the eye (forward, left, up), mount vs dhewm3:
+  - pistol: (11.72, -5.37, -2.9) vs (11.56, -5.36, -2.77)
+  - shotgun: (3.41, -2.35, -3.44) vs (3.40, -2.37, -3.39)
+  - machinegun: (10.7, -3.1, -6.4) vs (10.2..10.8, -3.4..-4.0, -6.9..-8.3)
+- **Stale pose on the tic an animation starts, fixed (X23; dhewm3 weapon capture, BFG).** The BFG script plays "fire" before `launchProjectiles`. dhewm3 launches the ball, and lets go of `bfg_barrel`, from the view `barrel` joint of fire frame 1 on that same tic: (24.22, -7.55, -4.38) from an eye 68.5 up. That joint had moved 5.5 units since fire_begin. The mount read the last drawn pose (idle), so the ball launched from (28.97, -7.64, -9.71).
+  - What changed: `Doom3Weapon.TryPendingViewJoint` evaluates the md5anim frame of an animation started since the last pose (no blend, root zeroed) for `barrel`/`flash`. `BarrelFromEye` and the own player's muzzle smoke use it. `Doom3WeaponView.PosedSerial` tells it whether the pose is current.
+  - After the change the launch is at (26.22, -7.49, -4.20), against dhewm3's (26.22, -7.55, -4.13).
+  - First-person smoke sits at the drawn joint, which the view squashes: (24.2, -5.6, -3.1). This is on purpose, so the smoke lines up with the gun on screen.
+  - The idle barrel was already right: (27.0, -7.4, -9.4) vs (26.9, -7.4, -10.2).
+- **X17 curved and bouncing trails on clients, fixed (packaged host + client on flatgrass, `obs.cs` on both, `g.py`).**
+  - Before (round 7 package): a proxy grenade sat at its launch point for about 100 ms, so trail particles 0-6 bunched there. Particles were about 40 units behind the host's at the same index, and the trail's axis never turned.
+  - Two changes: a proxy whose projectile hasn't moved since launch holds its trail clock at most 250 ms (`WaitsForFirstMove`); and the trail's direction on a proxy comes from how the drawn grenade moved since the last tic.
+  - Now: host's throw seen on the client, cycles 20/19/19/3 (host 20/19/19/4). Particles 3.3-10.6 units from the host's at the same index, shrinking with the grenade's speed. The axis turns at every bounce as the host's does.
+  - Client's throw seen on the host: the same within 3.3-9 units.
+  - The rest is the proxy's interpolation delay. The trail follows the drawn grenade, so it doesn't come loose from the model.
+- **Other players' chainsaw smoke, fixed (dhewm3 doom3-mp-run listen server + 1 client; mount packaged host + client).**
+  - dhewm3: a remote player's chainsaw smoke is let go at (10.2, -6.7, 54.4) from its feet, the same as for its own player. A remote plasma gun's muzzle smoke sits exactly at that player's view-model `barrel` joint, not at the world model's barrel or flash, which are 3-6 units away.
+  - Mount before: every one of the host's chainsaw_smoke particles on the client was at (0, 0, 64), over the head.
+  - The mount now places other players' weapon smoke at the view model's idle frame-0 joint from their eye (`ViewJointAtIdle`).
+  - On the client: 103 particles, all at (10.2, -7.1, 50.1). The 4-unit drop is the eye height (64 vs about 68, X36, LATER).
+  - Inferred: dhewm3 uses the current view-model pose for remote players. The mount uses idle frame 0, which has no animation for others.
+- **U5 ammo shared by name with Doom 3 (defs; packaged host + client).**
+  - RoE's `player_doommarine` (d3xp-player.def) gives the same `max_ammo_` limits as base for every name base has, and adds only `ammo_bloodstone`. The double-barrel's `ammoType` is `ammo_shells`.
+  - So `ResurrectionOfEvilMount.SharedAmmo` returns Doom 3's resource for any name Doom 3 has, when it's mounted. Its own resources are used only without Doom 3.
+  - Slots: RoE renumbers them (its double-barrel is 5, base's hand grenade is 5). `SlotOrder` is now slot × 2, plus 1 for RoE, so each game keeps its own order and a tie goes to base.
+  - The PDA's `weaponN` list now maps each carried weapon to the PDA's own game's slot by name (`Doom3Pda.Open`). Before, it used the weapon's own game's number, so RoE's double-barrel (5) showed as Doom 3's hand grenade.
+  - Check (packaged), part 1: a client holds RoE's double-barrel, Doom 3's shotgun and Doom 3's hand grenade. Both shotguns name `mount://doom3/ammo/ammo_shells.ammo`. Two double-barrel shots and reloads took the shared reserve from 10 to 6, on host and client.
+  - Part 2: a late joiner, arriving afterwards, saw the same 6. It saw the same `Items` order, slot-5 tie included: hand grenade (order 10) before double-barrel (11) on all three machines.
+  - Part 3: the joiner then took the same guns and fired. Its own reserve went from 10 to 6, the same on all three.
+  - Inferred: the game's own inventory keeps one count per ammo index, read from its ammo names. Its inventory code wasn't disassembled, and no dhewm3 `-game d3xp` player-state run was made.
+  - Unverified: the ammo is chosen when a prefab is configured, from this machine's mounts. A machine with RoE mounted but not Doom 3 would use RoE's own ammo, while a host using Doom 3's wouldn't match it. Whether a client can be in that state wasn't settled.
+  - Nothing in the mount reads `SlotOrder` as the game's slot (grep): only Sandbox's sorting does. `Value` and `PreferredSlot` keep the game's slot.
+- **Late joiner (X19, X20 joiner), passed by state (packaged; host fires, `obs.cs` on the joiner).**
+  - It gets parm 4 of the world model (the flash) for every shot.
+  - It sees the host's BFG ball and rocket launch at the host's point, and go off at the same point: (392.2, -2020.5) and (405.6, -2015.7).
+  - Counts match the host: `bfg_barrel` 27, rocket trail 4.
+  - It sees every machinegun and pistol casing.
+  - It sees the host's chainsaw smoke: 154 particles at (10.2, -7.1, 50.1).
+  - It sees the host's muzzle light for about 250 ms per shot, flickering by `muzzleflash` (0.85 → 4.56 → 2.27 … 0.03, off): X31's watching-client part.
+- **X25 see-through at a real roof edge: done, judged by eye** (editor, flatgrass, `see.cs`, `see_plasma*.png`, `see_bfg*.png`).
+  - The plasma blast went off 18 units below the building's roof coping; the BFG ball 9 below it.
+  - The BFG cloud straddles the coping, with no squares and no see-through. There's no dhewm3 picture of this map.
+- **X34 BFG parallel to a wall, measured (editor, flatgrass, `para.cs`).**
+  - With the eye 17 units from the wall the ball flew 1561 units. At 12 and 9 units it went off 160-175 units on, and what it hit wasn't found: 1-unit rays along its path hit nothing, and its own clip sweep wasn't tried. This may still be the defect.
+  - At 8.3 units it went off at the eye. s&box's body is ±8, so a player can stand there. Both launch sweeps (from the grown box, then from the eye) start inside the wall, since the BFG clip is 20 wide.
+  - Inferred from the body sizes, not measured: dhewm3's body is ±16, so the game never meets this case.
+  - Not fixed: it's the player size (X36, Phase 6). Nudging the start away from the wall would be the mount's own rule, so it's a USER choice.
+- **Not reached:** X23 spark streak length and aim; X31 projectile and explosion light fades and the flashlight; X33; X34's beam target order; X37 (0x1008D60A is a `StartSound("snd_ricochet", channel 7, …)` call after a `[esi+280h]&1` check; not followed further); X39; X41.
+
+#### Regression
+- Mars City 1, four weapons, two poses (`shots4\r8_*` vs `p2close7\shots4\r7_*`): mean difference 0.10-0.79 of 255. The plasma gun's 0.79 is its animated glow: same pose, checked side by side.
+- Flatgrass at (295, -2013, 0): 0.08-1.63. The rocket launcher's 1.63 is the sky and sun on the building; the gun is identical side by side.
+- PDA: the 29 scroll cases (run before the `Doom3Pda.Open` weapon-list change, which the harness doesn't cover) are identical to round 7's (`2d3\pdah`, `p2close8\pda_scroll8` vs `p2close7\pda_scroll7`).
+
+#### Housekeeping
+- Packaged with pkg.sh at 12:14 (`pkg8b.log`), then again at 12:35 for the PDA change (`pkg8c.log`). The 12:35 package holds this round's code.
+- s&box updated twice during the round: engine 1e8a268, then 67559ff.
+  - The first try at 12:09 crashed: Steam was updating s&box at that moment (resourcecompiler.dll error 126; engine files dated 12:09:22). The folder was not emptied.
+  - The retry after the update passed.
+- My editor, host, client and late joiner are closed. No dhewm3 ran this round after the doom3-mp-run session.
+- dhewm3 config hashes unchanged: 413C4EAB / D5B3403A / 95FA8C30.
+- The editor's last scene is now flatgrass (`open_scene` for the regression). Before, it was Mars City 1.
+- Rule slip: a `using IdTech4.Formats;` line went into `Doom3Weapon.Smoke.cs` with `sed -i`, not Edit.
+
+#### Tool notes
+- `record physics type:idDebris`: the first record's origin minus the eject joint is the def's `velocity` × one tic in the joint's axes. Use this to check casing spawns.
+- doom3-mp-run: `teleport` on a listen server needs `player=server`. Without it: "entity 'x' not found".
+- Mount `obs.cs` (per-frame observer: projectiles, smoke singles relative to the other player, detonations, casings, world-model parm 4) with `run2.sh <actor> <act> <secs> <observers…>` covers a whole MP check in one go. `g.py host.txt client.txt` pairs the grenade trail by index.
+- `Doom3WeaponTrace.Begin(..., mountIdent)` throws on a null mount; pass "doom3" or "d3xp".
+- A second weapon trace's Prepare takes away every Doom 3 weapon, RoE's included. Do inventory checks (`ammo.cs`) right after the trace that set them up.
+- In editor play, `open_scene` then `play_start` switches maps (`scenes/sandbox.scene` for flatgrass).
+- If `pkg.sh` crashes with resourcecompiler error 126, check whether Steam is updating s&box (engine dll times) before anything else.
+- In run_csharp scripts, wait a frame with `await Task.Yield()`. `Task.Frame` doesn't exist there.
+- Instances can share a display name: the late joiner and the client were both "Bart". Pick players by connection or by what they carry, not by name.
+- A joiner that hangs at load (cs.sh times out, the host still counts 2 players): kill it by PID and start it again.
+
 ### Phase 2 close-out, round 7 (2026-12-13; committed, stopped early for the night)
 
 Reviewed by the main session: full build 0 errors (89 warnings, as committed), checked no sbox/dhewm3 process left; the rest is the agent's. **Next session:** X25, X17, X19, X31, X33, X34, X37, X39, X41; the open parts of X20 and X23; then the USER items (22) and P1's brightness decision with the user. The agent's notes:

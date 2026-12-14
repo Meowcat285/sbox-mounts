@@ -148,7 +148,9 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			state.Set( $"inv_icon_{i}", "" );
 			state.Set( $"inv_text_{i}", "" );
 		}
-		var owned = weapon.Inventory?.Items.OfType<Doom3Weapon>().Select( x => x.Weapon?.Slot ?? -1 ).ToHashSet() ?? [];
+		// The GUI's weaponN are this PDA's game's slots: a weapon carried from the other game (Doom 3 and Resurrection of
+		// Evil number theirs differently) counts at this game's slot for the same weapon name, or not at all.
+		var owned = weapon.Inventory?.Items.OfType<Doom3Weapon>().Select( x => mount.FindWeapon( x.Definition )?.Slot ?? -1 ).ToHashSet() ?? [];
 		for ( int i = 0; i < 16; i++ )
 			state.Set( $"weapon{i}", owned.Contains( i ) ? "1" : "0" );
 		state.Set( "listPDA_sel_0", savedPda );

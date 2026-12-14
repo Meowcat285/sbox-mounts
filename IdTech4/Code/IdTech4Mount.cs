@@ -621,7 +621,17 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	/// <summary>A kind of ammo, made for it, or null if it isn't one.</summary>
 	internal BaseAmmoResource FindAmmo( string type ) =>
-		string.IsNullOrWhiteSpace( type ) || ammoLimits?.ContainsKey( type ) != true ? null : GameResource.Load<BaseAmmoResource>( $"mount://{Ident}/{AmmoPath( type )}" );
+		string.IsNullOrWhiteSpace( type ) || ammoLimits?.ContainsKey( type ) != true ? null
+			: SharedAmmo( type ) ?? GameResource.Load<BaseAmmoResource>( $"mount://{Ident}/{AmmoPath( type )}" );
+
+	/// <summary>
+	/// The same kind of ammo of the game this one is built on, if that's mounted and has it: null here. See
+	/// <see cref="ResurrectionOfEvilMount"/>.
+	/// </summary>
+	protected virtual BaseAmmoResource SharedAmmo( string type ) => null;
+
+	/// <summary>Added to twice a weapon's slot for its place in the inventory (see <see cref="Doom3Weapon"/>'s Configure): 0 here.</summary>
+	internal virtual int SlotOrderTieBreak => 0;
 
 	void AddWeapons( MountContext context )
 	{

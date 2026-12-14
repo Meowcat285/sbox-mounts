@@ -197,9 +197,6 @@ public sealed record ProjectileDescription
 	public float Range => Velocity.Length * Fuse;
 }
 
-/// <summary>
-/// A weapon that players can carry, from an entityDef such as <c>weapon_pistol</c>, and the script that it's run by.
-/// </summary>
 /// <summary>An idDebris entityDef: thrown-out pieces such as brass (see <see cref="WeaponDecls.ReadDebris"/>).</summary>
 public sealed record DebrisDescription
 {
@@ -207,6 +204,12 @@ public sealed record DebrisDescription
 
 	/// <summary>The path of its model, or null.</summary>
 	public string Model { get; init; }
+
+	/// <summary>
+	/// Its <c>velocity</c>, in its own axes: what it flies with in the tic it's launched, before EjectBrass gives brass a speed of
+	/// its own (see <see cref="Doom3BrassSystem.Eject"/>).
+	/// </summary>
+	public Vector3 Velocity { get; init; }
 
 	/// <summary>Its box (<c>mins</c>/<c>maxs</c>), what it collides with if its model gives none.</summary>
 	public Vector3 Mins { get; init; }
@@ -234,6 +237,9 @@ public sealed record DebrisDescription
 	public string FlySmoke { get; init; }
 }
 
+/// <summary>
+/// A weapon that players can carry, from an entityDef such as <c>weapon_pistol</c>, and the script that it's run by.
+/// </summary>
 public sealed record WeaponDescription
 {
 	/// <summary>Its entityDef, such as <c>weapon_pistol</c>.</summary>
@@ -494,8 +500,9 @@ public static class WeaponDecls
 	}
 
 	/// <summary>
-	/// An idDebris entityDef (brass), with what idDebris::Launch (gamex86.dll 0x1008ee40) reads of it. Its <c>velocity</c> and
-	/// <c>angular_velocity</c> aren't kept: for brass, EjectBrass (0x100a3140) sets both again right after the launch.
+	/// An idDebris entityDef (brass), with what idDebris::Launch (gamex86.dll 0x1008ee40) reads of it. EjectBrass (0x100a3140)
+	/// sets the speed and spin again right after the launch, but the launch tic's move is still made with <c>velocity</c>
+	/// (see <see cref="DebrisDescription.Velocity"/>); <c>angular_velocity</c> isn't kept.
 	/// </summary>
 	public static DebrisDescription ReadDebris( Decls decls, string name )
 	{
@@ -509,6 +516,7 @@ public static class WeaponDecls
 			Model = model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null,
 			Mins = Vector( Value( "mins" ) ),
 			Maxs = Vector( Value( "maxs" ) ),
+			Velocity = Vector( Value( "velocity" ) ),
 			LinearFriction = Number( Value( "linear_friction" ) ),
 			AngularFriction = Number( Value( "angular_friction" ) ),
 			ContactFriction = Number( Value( "contact_friction" ) ),

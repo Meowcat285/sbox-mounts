@@ -132,7 +132,16 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	{
 		if ( trailStartMs == 0 || exploded || Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { } smoke || Doom3ParticleSystem.Get( Scene ) is not { } system )
 			return;
+		if ( !path.Valid && WaitsForFirstMove() )
+			return;
 		var velocity = Velocity.Length > 0.01f ? Velocity : LaunchVelocity;
+		// A proxy isn't told its velocity (the host's rigid body has it): it's taken from how its drawn place moved since last
+		// frame. Before, a client's grenade trail kept the throw's direction through every bounce (axis z (-0.38, 0, 0.92) all
+		// the way, where the host's turned with the flight), so its smoke drifted the wrong way after the first bounce.
+		if ( IsProxy && !path.Valid && !firstTrail && trailLastMs != int.MinValue && Doom3ParticleSystem.SmokeNow > trailLastMs )
+			velocity = (WorldPosition - trailLastPosition) / ((Doom3ParticleSystem.SmokeNow - trailLastMs) / 1000f);
+		if ( IsProxy && !path.Valid && velocity.Length <= 0.01f )
+			velocity = LaunchVelocity;
 		var back = velocity.Length > 0.01f ? -velocity.Normal : WorldRotation.Backward;
 		// The game's Think moves the projectile before it lets go (physics, then 0x1008a5ab), already on the tic it's
 		// launched: dhewm3's trace has it 11.2 units on from its launch record on that tic (plasma bolt, 700 u/s), so the
@@ -192,6 +201,29 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		}
 		trailLastPosition = here;
 		trailLastMs = now;
+	}
+
+	/// <summary>How long a proxy's trail waits for its first move at most (see <see cref="WaitsForFirstMove"/>).</summary>
+	const int MaxFirstMoveWaitMs = 250;
+
+	/// <summary>
+	/// Whether a proxy of one that doesn't fly straight is still where it was launched, waiting for the host's first moves
+	/// to come through the network's interpolation: then its trail starts later, from when it moves. A client's grenade sat
+	/// at its launch point for about 100 ms (9 frames) and then flew as the host's did, that much later; its trail let go
+	/// its first 6 particles there, bunched at the hand, where the host's spread over 60 units (particle 4 at 335 against
+	/// 377). Its trail now runs on the same delayed clock as its place, as everything else of it does on that machine. At
+	/// most <see cref="MaxFirstMoveWaitMs"/>, for one that never moves.
+	/// </summary>
+	bool WaitsForFirstMove()
+	{
+		if ( !IsProxy || !firstTrail || LaunchVelocity.Length <= 0.01f )
+			return false;
+		int now = Doom3ParticleSystem.SmokeNow;
+		if ( (WorldPosition - LaunchOrigin).Length > 0.01f || now - launchMs > MaxFirstMoveWaitMs )
+			return false;
+		trailStartMs = now;
+		trailPreviousMs = Doom3ParticleSystem.StartSmoke( now );
+		return true;
 	}
 
 	/// <summary>

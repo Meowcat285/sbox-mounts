@@ -1,3 +1,5 @@
+using IdTech4.Formats;
+
 namespace IdTech4;
 
 /// <summary>
@@ -111,13 +113,74 @@ public sealed partial class Doom3Weapon
 		}
 	}
 
+	/// <summary>Each view model's smoke joint in its idle pose from the eye (see <see cref="ViewJointAtIdle"/>), by mount, model and joint.</summary>
+	static readonly Dictionary<(string Mount, string Model, string Joint), Transform?> idleViewJoints = [];
+
 	/// <summary>
-	/// Where the smoke comes from: the <c>barrel</c> joint (else <c>flash</c>) of the view model for the player holding it,
+	/// Where the holder's view model would have its smoke joint (<paramref name="smokeJoint"/>, else <c>barrel</c>, else
+	/// <c>flash</c>) in the first frame of its <c>idle</c> animation, from the holder's eye in the eye's space: the model's
+	/// <c>offset</c> plus the joint, unsquashed, as <see cref="GameBarrel"/> places the view model. For players whose view
+	/// model isn't made on this machine (other players). Null if the model has none of those joints.
+	/// </summary>
+	Transform? ViewJointAtIdle( string smokeJoint )
+	{
+		if ( Weapon is not { } weapon || Game is not { } game || game.Decls.Models.GetValueOrDefault( weapon.ViewModel ?? "" ) is not { } decl )
+			return null;
+		var key = (Mount, weapon.ViewModel, smokeJoint);
+		if ( idleViewJoints.TryGetValue( key, out var known ) )
+			return known;
+		Transform? found = null;
+		var resolved = game.Decls.Resolve( decl );
+		var idle = resolved.Animations.FirstOrDefault( x => x.Name.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ).Paths;
+		try
+		{
+			if ( idle is { Count: > 0 } && game.Files.Has( idle[0] ) && new Md5Anim( game.Files.ReadText( idle[0] ) ) is { FrameCount: > 0 } animation )
+			{
+				var frame = animation.ReadFrame( 0 );
+				// As the model loader poses it (see HandTurn): the origin stays where it is
+				frame[0] = frame[0].WithPosition( Vector3.Zero );
+				var pose = Md5Anim.ToModel( frame, x => animation.Joints[x].Parent );
+				foreach ( var name in new[] { smokeJoint, "barrel", "flash" } )
+				{
+					int index = name is null ? -1 : IndexOfJoint( animation, name );
+					if ( index < 0 )
+						continue;
+					found = new Transform( resolved.Offset + pose[index].Position, pose[index].Rotation );
+					break;
+				}
+			}
+		}
+		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+		{
+			Log.Warning( $"Doom 3: can't read {idle?[0]}: {ex.Message}" );
+		}
+		idleViewJoints[key] = found;
+		return found;
+
+		static int IndexOfJoint( Md5Anim animation, string name )
+		{
+			for ( int i = 0; i < animation.Joints.Count; i++ )
+			{
+				if ( animation.Joints[i].Name.Equals( name, StringComparison.OrdinalIgnoreCase ) )
+					return i;
+			}
+			return -1;
+		}
+	}
+
+	/// <summary>
+	/// Where the smoke comes from: the <c>barrel</c> joint (else <c>flash</c>) of the holder's view model, for every player,
 	/// else of the world model, else the eye. In first person the view model's joint where it's drawn, so the smoke starts at
 	/// the barrel on screen; in the holder's own third person where the game has the view model (at the eye plus the model's
 	/// offset, unsquashed, as <see cref="GameBarrel"/>): dhewm3 lets the chainsaw's smoke go at the same place in third person
 	/// as in first, (10.1, -7.0, 54.5) from the feet (doom3-particle-trace <c>smoke_emit</c>, round 7), not at the world model,
 	/// whose model has no <c>barrel</c> or <c>flash</c> joint (here it came from the eye, over the head).
+	/// Other players' too: dhewm3's listen server (doom3-mp-run, <c>record smoke</c>) lets a client's chainsaw smoke go at
+	/// (10.2, -6.7, 54.4) from that player's feet, as its own, and a client's plasma gun smoke exactly at that player's view
+	/// model's <c>barrel</c> joint, 3 to 6 units from the world model's <c>barrel</c> and <c>flash</c>. A view model isn't made
+	/// for other players here, so theirs is where their view model has the joint in its idle pose
+	/// (<see cref="ViewJointAtIdle"/>); the game's follows the firing animation (a few units). Before, another player's chainsaw
+	/// smoke came from the eye, over the head ((0, 0, 64) from the feet on a client, every particle).
 	/// </summary>
 	bool Muzzle( out Vector3 origin, out Rotation axis )
 	{
@@ -125,6 +188,23 @@ public sealed partial class Doom3Weapon
 		bool firstPerson = own && Holder is PlayerController { ThirdPerson: false };
 		// Resurrection of Evil's def key smoke_joint (d3xp 0x100BD800) puts it at that joint when the model has it (0x100B9EA6)
 		var smokeJoint = Weapon?.SmokeJoint;
+		// An animation the script has just played, which the bones haven't been posed with yet (see TryPendingViewJoint)
+		if ( own && ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } drawn } pendingView
+			&& ((smokeJoint is not null && TryPendingViewJoint( smokeJoint, out var joint )) || TryPendingViewJoint( "barrel", out joint ) || TryPendingViewJoint( "flash", out joint )) )
+		{
+			if ( firstPerson )
+			{
+				origin = drawn.WorldTransform.PointToWorld( joint.Position );
+				axis = drawn.WorldRotation * joint.Rotation;
+			}
+			else
+			{
+				var eyeAt = EyeTransform;
+				origin = eyeAt.Position + eyeAt.Rotation * (pendingView.Offset + joint.Position);
+				axis = eyeAt.Rotation * joint.Rotation;
+			}
+			return true;
+		}
 		if ( own && !firstPerson && ViewModel.IsValid() && ViewModel.GetComponent<Doom3WeaponView>() is { Renderer: { } view } placed
 			&& ((smokeJoint is not null && view.TryGetBoneTransform( smokeJoint, out var viewBone ))
 				|| view.TryGetBoneTransform( "barrel", out viewBone ) || view.TryGetBoneTransform( "flash", out viewBone )) )
@@ -133,6 +213,14 @@ public sealed partial class Doom3Weapon
 			var local = view.WorldTransform;
 			origin = eyeAt.Position + eyeAt.Rotation * (placed.Offset + local.PointToLocal( viewBone.Position ));
 			axis = eyeAt.Rotation * (local.Rotation.Inverse * viewBone.Rotation);
+			return true;
+		}
+		// Another player's: where that player's view model has the joint in its idle pose, from its eye (see ViewJointAtIdle)
+		if ( !own && Holder is PlayerController && ViewJointAtIdle( smokeJoint ) is { } idle )
+		{
+			var eyeAt = EyeTransform;
+			origin = eyeAt.Position + eyeAt.Rotation * idle.Position;
+			axis = eyeAt.Rotation * idle.Rotation;
 			return true;
 		}
 		var model = firstPerson && ViewModel.IsValid() ? ViewModel : WorldModel;
