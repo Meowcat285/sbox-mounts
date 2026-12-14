@@ -2514,6 +2514,74 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 5 (2026-12-13; committed)
+
+Reviewed by the main session: full build 0 errors (89 warnings, as committed), read the MapLoader diff (damping 0.6 and InertiaScale 6 now apply to every map moveable, not only grabbed ones: a change outside the grabber, inferred factor), checked no sbox/dhewm3 process left; the rest is the agent's. The checkout was fast-forwarded to 72cbbc77 (merge of Facepunch main) by the user during the run. The agent's notes:
+
+
+Scratch `p2close5\`. Uncommitted: `Doom3Weapon.Grabber.cs`, `Doom3Weapon.Script.cs`, `MapLoader.cs`. Full build 0 errors, 89 warnings (as committed).
+
+- **X26 grabber hold (done but the beam brightness, which waits on P1's brightness decision).**
+  - **From the d3xp dll:**
+    - idGrabber::Update's hold branch (0x1004D6D8..0x1004DCF2), idForce_Grab::Evaluate (0x1010D640), the shake (0x1004C5E0) and StartDrag (0x1004CB60).
+    - Cvar defaults: RandomMotion 1, EnableShake 1, Damping 0.5, HardStop 1, HoldSeconds 3.
+  - **What the game does while holding:**
+    - The pull force is mass × min(500·d′+1000, 120000) towards the hold point, 72 ahead of the eye. d′ is 32 when 12 < d < 32.
+    - The force acts at the bounds centre plus a jitter: random × sin(ms × 0.01515) and crandom terms.
+    - Velocity is halved per tic inside 196.
+    - Spin is clamped to 12 rad/s. Below 16 there's a token spin damping.
+    - Hard stop: velocity is zeroed when the object rushes back past the hold point.
+    - Shake: alternating ±mass × 450 × fraction vertical impulses from 80 % of the hold.
+    - Drop when the player stands on it (bounds overlap at the feet), or when it stays more than 64 from the hold point for 500 ms.
+    - Gravity is off while held. On a drop, velocity is zeroed and spin kept. A throw adds 1000 × mass at the entity origin.
+    - In MP the game does neither the jitter nor the shake (isMultiplayer checks at both).
+  - **dhewm3 (doom3-physics-trace, `-Game d3xp -TestMap`, `p2close5\grab\A,B,C`):**
+    - The force records match the law.
+    - The recorded velocity is twice the motion speed: the game moves by half the stored velocity, then adds the force.
+    - Arrival in ~14 tics. Wander 1-6 units. Shake from 2.4 s. Drop at 3017 ms with gravity back.
+    - Spin while pulled depends on the jitter's phase: run A peaked at 5.3 rad/s on the first grab and hit the 12 clamp on the second.
+    - Rigid bodies lose 1 %/tic of speed and spin, in the air too (linear/angular_friction 0.6 in the records).
+    - Inertia from the throws (Δw against r × J): carton1 I/m 708.5 (isotropic), barrel1 1362, cartonbox7 950-1130. A solid box of carton1's size is ~118/136.
+    - The game's mass is density × volume: carton1 99.97, against s&box's 229.
+  - **Mount:**
+    - The above runs on the host's physics step. Pull, damping and hard stop work on the game's stored velocity: the current velocity plus the last step's pull. Halving is scaled per 1/60 s.
+    - The shake and pull torque are applied as off-centre impulses.
+    - Map moveables (MapLoader) get LinearDamping and AngularDamping 0.6 and InertiaScale 6. The 6 is inferred from the two throws: the cause in the game's mass properties wasn't found. idPhysics_RigidBody::SetClipModel at 0x1012B280 only shows the unbalanced-tensor check.
+    - The holder drops it when quitting (OnDestroy gives gravity back).
+  - **Checked in the editor (carton tbox1, mars_city1):**
+    - The no-jitter pull reaches 0.45 in 0.24 s. Game: 14 tics.
+    - The rest oscillation is ±2.5. Game: ±0.4 with no jitter.
+    - The shake starts ~2.4 s. The drop zeroes velocity and gives gravity back.
+    - Throw: 1005 along the view, 18 rad/s spin. Game: 1000, 10-19 rad/s.
+    - Map moveables after a fresh map load carry damping 0.6 and inertia ×6.
+  - **Packaged host + client (flatgrass, dev box):**
+    - The client grabs, holds and throws (host sees gravity off, then back).
+    - Drop 3.0 s after the grab. A 0.3 s 90° turn while holding doesn't drop it, and a 1 s one doesn't either, because the box follows.
+    - The client killed mid-hold: the host drops it when the client leaves, gravity back.
+  - **Not done:**
+    - The game's SetContents(0)/clip mask 0x101 while held: the held object still blocks the holder and shots.
+    - The mount keeps jitter and shake in MP (the game doesn't), like the beam (U7 a).
+    - Others hearing it, a late joiner during a hold, and standing on a held object in MP weren't re-checked.
+    - The mount's rest wobble without jitter is ±2.5 units; the game's is ±0.4. With the default jitter both wander 1-6, so it can't be seen in play. The cause isn't known; the guess is the 50 Hz step against the game's 60 Hz.
+
+#### Not reached this round
+X21, X22, X20, X25, the non-brightness parts of X23/X24, then X7, X10, X11, X12, X17, X19, X34, X35, X37, X39, X41, X44, X31, X33.
+
+#### Regression
+- Mars City 1 and flatgrass, four weapons, two poses (`p2close5\shots4\r5_*` vs round 4's `p2close3\shots4\r4_*`): mean difference 0.03-1.24 of 255. Round 4's range was 0.01-1.25.
+- PDA: the 29 scroll cases are identical to `pdafix\mout_scroll`.
+- Build: 0 errors, 89 warnings (as committed).
+- The dhewm3 configs kept their hashes (413C4EAB / D5B3403A / 95FA8C30). No sbox or dhewm3 process is left.
+- Packaged with `p2close\pkg.sh` (Steam's `mounts\IdTech4` holds the round-5 dll).
+
+#### Tool notes
+- doom3-physics-trace: `set` doesn't take cvars; use `at 0.05 cmd g_grabberRandomMotion 0`.
+- The physics records' velocity is the game's stored velocity, twice the motion speed while a grab force acts. Read speeds from origin differences.
+- The inertia can be worked back from any grabber throw: `p2close5\inertia.py` (impulse at the origin; Δw against r × J). `torque.py` checks the pull's torque per tic against a given I/m.
+- Mount: after a hotload in play mode, the mount went stale (NullReferenceExceptions in Doom3Fx); restarting play didn't help, killing and restarting the editor did.
+- Mount weapon trace: every Begin's Prepare removes the Doom 3 weapons, so a script has to fetch the weapon again after Begin.
+- The shared checkout was rebased and then merged by someone else mid-run (HEAD is now 72cbbc77, a merge of Facepunch main). The uncommitted changes survived through the autostash.
+
 ### Phase 2 close-out, round 4 (2026-12-13; committed)
 
 Reviewed by the main session: full build 0 errors (89 warnings, as committed), read the beam diff, checked no sbox/dhewm3 process left; the rest is the agent's. The grabber beam was asked for by the user (2026-12-13, "get it done as part of phase 2"); the game draws none in multiplayer, the mount shows it to everyone (follows U7 a, not yet decided by the user). The agent's notes:

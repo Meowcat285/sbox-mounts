@@ -13,14 +13,32 @@ namespace IdTech4;
 /// <item>The attack button let go: StopDrag throws it along the view at 1000 (0x1004C1AB) with <c>grabber_release</c>
 /// when it's within 64 of the hold point (0x1004C118), else drops it. Time up (or reload): it's dropped, still, with
 /// <c>grabber_maindrop</c>.</item>
+/// <item>While it holds (Update 0x1004D6D8..0x1004DCF2, each game tic): dropped when the holder's feet (a box 8 around the
+/// origin and 1 below it) touch the object's bounds (player standing on it), or when the pull is more than 64 from the
+/// hold point for 500 ms (0x1004DCA9). The shake (0x1004C5E0, <c>g_grabberEnableShake</c> 1, not in multiplayer) from 80%
+/// of the hold time: an impulse straight up or down by turns, mass × 450 × the fraction of the hold time gone (120 for
+/// ragdolls), at the origin + (0, 1, 0). Then the pull (idForce_Grab::Evaluate 0x1010D640, below), then
+/// <c>g_grabberHardStop</c> (1): moving toward the holder faster than 64 with its centre more than 0.1 nearer than the hold
+/// point stops it dead, and its spin is held to 12 per second.</item>
+/// <item>The pull, from the centre of its bounds, moved each tic by <c>g_grabberRandomMotion</c> (1, not in multiplayer):
+/// s = random × sin(time × 0.01515), c = crandom, the point + (3.5s + 1.2c, −3.5s + 1.4c, 2.4s + 1.6c). A force toward the
+/// hold point from that point, mass × (500 × d + 1000) with d the distance (32 when it's between 12 and 32), at most mass ×
+/// 120000, applied at that point (so it turns it). Within 196 of the hold point its velocity is halved each tic
+/// (<c>g_grabberDamping</c> 0.5), within 16 its spin × 0.99999 when over 8 per second.</item>
+/// <item>StartDrag (0x1004CB60..) turns its gravity off (vfuncs 0x9C/0x98, restored at the end), its contents to none and
+/// its clip mask to 0x101.</item>
 /// </list>
-/// Measured in dhewm3 -game d3xp against moveable_cartonbox1 150 units ahead (scratch 2d3\r2\grab): pulled in within
-/// about 14 tics (peak 1295 units/s), held with its centre near the hold point, thrown at about 1020 along the view,
-/// dropped at 181 tics (3.02 s). The mount's run of the same input (scratch 2d3\r2\grab_mount.jsonl): script states,
-/// release and drop on the same tics (±1), held 76 from the eye, thrown at 1006. The pull here is a velocity toward the hold point, 15 per second times how far it is (a
-/// fit to that curve, not the game's idForce_Grab), with the spin damped; the game's random motion and shake while holding
-/// (<c>g_grabberRandomMotion</c>, <c>g_grabberEnableShake</c>) aren't made. Monsters and projectiles (caught and turned
-/// back) wait for Phase 5: they aren't grabbed.
+/// Measured in dhewm3 -game d3xp against moveable_cartonbox1 150 units ahead (doom3-physics-trace, scratch
+/// p2close5\grab): gravity 0 while held; the force records match the law above (d 88: mass × 45035); pulled in within
+/// about 14 tics (peak 1269 units/s); with random motion it wanders 1-6 units round the hold point and turns slowly
+/// (1-3 rad/s); the shake's impulses ±360..450 from 2.4 s; dropped with its velocity zeroed and its spin kept; thrown by
+/// an impulse of 1000 × mass along the view at its origin (the carton's bottom), which adds to its velocity and sets it
+/// spinning (10-19 rad/s). Monsters and projectiles (caught and turned back) wait for Phase 5: they aren't grabbed.
+/// <para>
+/// Here the same on s&amp;box physics, at its fixed step (50 Hz) rather than the game's 60: the halving and the shake's
+/// impulses are per step, the halving scaled to the step's length. The contents change isn't made: a held object still
+/// blocks the holder and shots.
+/// </para>
 /// <para>
 /// Multiplayer: the holder's machine runs the script and decides (grab, throw, drop, as the game's Update does on the
 /// player's frame); the host moves the object, which is the host's.
@@ -32,17 +50,26 @@ public sealed partial class Doom3Weapon
 	[Sync( SyncFlags.FromHost )] public GameObject GrabbedObject { get; set; }
 
 	const float GrabHoldDistance = 72, GrabMaxRadius = 96, GrabMaxSpeed = 1500, GrabThrowSpeed = 1000, GrabThrowNear = 64;
-	const float GrabPull = 15;
-	const int GrabHoldMs = 3000;
+	const float GrabMaxAccel = 120000, GrabDampRadius = 196, GrabDamping = 0.5f, GrabMaxSpin = 12, GrabWanderRate = 0.0151515f;
+	const float GrabShake = 450, GrabShakeFrom = 0.8f, GrabStuckDistance = 64;
+	const int GrabHoldMs = 3000, GrabStuckMs = 500;
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrabber = new( "Doom3Weapon.UpdateGrabber" );
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrabberHold = new( "Doom3Weapon.HoldGrabbed" );
 
+	/// <summary>The game's <c>g_grabberRandomMotion</c> (1); a test hook to compare the pull with the game's run without it.</summary>
+	internal static bool GrabberRandomMotion = true;
+
 	int grabberState = -1;
 	float grabDistance = 384;
 	bool grabbing, grabNeedsRelease;
-	int grabEndMs;
+	int grabEndMs, grabNearMs;
 	GameObject grabTarget, lastAimed;
+	// The host's side of a hold.
+	bool grabHadGravity = true, grabShakeUp;
+	float grabHeldSince, grabStep;
+	// The last physics step's pull (an acceleration) and that step's length: the game adds it to the velocity after the move.
+	Vector3 grabPull;
 
 	int Weapons.IWeaponWorld.GrabberState => grabberState;
 
@@ -75,6 +102,17 @@ public sealed partial class Doom3Weapon
 				grabberState = 3;
 				return;
 			}
+			// Dropped when the holder stands on it, or when it has been kept away from the hold point for half a second.
+			var eye = EyeTransform;
+			bool away = CenterOf( grabTarget ).Distance( eye.Position + eye.Rotation.Forward * GrabHoldDistance ) > GrabStuckDistance;
+			if ( !away )
+				grabNearMs = timeMs;
+			if ( StandsOn( grabTarget ) || (away && timeMs - GrabStuckMs > grabNearMs) )
+			{
+				EndGrab( false );
+				grabberState = 3;
+				return;
+			}
 			grabberState = 2;
 			return;
 		}
@@ -89,6 +127,7 @@ public sealed partial class Doom3Weapon
 			grabbing = true;
 			grabTarget = target;
 			grabEndMs = timeMs + GrabHoldMs;
+			grabNearMs = timeMs;
 			HostGrab( target );
 			grabberState = 2;
 			return;
@@ -138,44 +177,129 @@ public sealed partial class Doom3Weapon
 		return root;
 	}
 
+	/// <summary>The centre of its bounds (the game's GetAbsBounds centre), what the pull and the hold point's distance use.</summary>
 	static Vector3 CenterOf( GameObject go ) =>
-		go.Components.Get<Rigidbody>() is { } body && body.PhysicsBody.IsValid() ? body.PhysicsBody.MassCenter : go.GetBounds().Center;
+		go.Components.Get<Rigidbody>() is { } body && body.PhysicsBody.IsValid() ? body.PhysicsBody.GetBounds().Center : go.GetBounds().Center;
+
+	/// <summary>The game's "player standing on it" test: the object's bounds touch a box 8 round the holder's origin, 1 below.</summary>
+	bool StandsOn( GameObject go )
+	{
+		if ( Holder is not PlayerController player || !go.IsValid() )
+			return false;
+		var feet = player.WorldPosition;
+		var box = new BBox( feet - new Vector3( 8, 8, 9 ), feet + new Vector3( 8, 8, 8 ) );
+		var bounds = go.Components.Get<Rigidbody>() is { } body && body.PhysicsBody.IsValid() ? body.PhysicsBody.GetBounds() : go.GetBounds();
+		return bounds.Overlaps( box );
+	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostGrab( GameObject target )
 	{
 		if ( !target.IsValid() || target.Components.Get<Rigidbody>() is not { } body )
 			return;
+		if ( GrabbedObject.IsValid() && GrabbedObject != target )
+			LetGoOnHost( false, default );
 		body.MotionEnabled = true;
+		// StartDrag turns its gravity off for the hold (0x1004CDA3..0x1004CDDB); StopDrag puts it back.
+		if ( GrabbedObject != target )
+			grabHadGravity = body.Gravity;
+		body.Gravity = false;
+		grabHeldSince = Time.Now;
+		grabShakeUp = false;
+		grabPull = Vector3.Zero;
 		GrabbedObject = target;
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostReleaseGrab( bool thrown, Vector3 forward )
+	void HostReleaseGrab( bool thrown, Vector3 forward ) => LetGoOnHost( thrown, forward );
+
+	/// <summary>
+	/// The host lets go: gravity back on; thrown, an impulse of 1000 × mass along the view at its origin (so it spins, the
+	/// carton end over end) on top of its velocity; dropped, its velocity zeroed and its spin kept (dhewm3 release records).
+	/// </summary>
+	void LetGoOnHost( bool thrown, Vector3 forward )
 	{
 		if ( GrabbedObject.IsValid() && GrabbedObject.Components.Get<Rigidbody>() is { } body )
 		{
-			body.Velocity = thrown ? forward.Normal * GrabThrowSpeed : Vector3.Zero;
-			body.AngularVelocity = thrown ? body.AngularVelocity : Vector3.Zero;
+			body.Gravity = grabHadGravity;
+			if ( thrown && body.PhysicsBody.IsValid() )
+			{
+				// The game's velocity (see OnFixedUpdate) gets the impulse.
+				body.Velocity += grabPull * grabStep;
+				body.ApplyImpulseAt( GrabbedObject.WorldPosition, forward.Normal * GrabThrowSpeed * body.PhysicsBody.Mass );
+			}
+			else if ( !thrown )
+				body.Velocity = Vector3.Zero;
 		}
+		grabPull = Vector3.Zero;
 		GrabbedObject = null;
 	}
 
-	/// <summary>On the host, each physics step: the held object pulled to the hold point along the holder's view.</summary>
+	/// <summary>
+	/// On the host, each physics step: the game's tic of the hold (see the type's remarks) for the step's length: the shake,
+	/// the pull from a point that wanders, the halving near the hold point, the hard stop and the spin limit.
+	/// </summary>
 	protected override void OnFixedUpdate()
 	{
 		base.OnFixedUpdate();
 		if ( !Networking.IsHost || !GrabbedObject.IsValid() )
 			return;
 		using var _ = ScopeGrabberHold.Start();
-		if ( GrabbedObject.Components.Get<Rigidbody>() is not { } body || Holder is not PlayerController )
+		if ( GrabbedObject.Components.Get<Rigidbody>() is not { } body || !body.PhysicsBody.IsValid() || Holder is not PlayerController )
 		{
-			GrabbedObject = null;
+			LetGoOnHost( false, default );
 			return;
 		}
+		float dt = Time.Delta, tics = dt * 60;
+		grabStep = dt;
+		float mass = body.PhysicsBody.Mass;
 		var eye = EyeTransform;
-		var goal = eye.Position + eye.Rotation.Forward * GrabHoldDistance;
-		body.Velocity = (goal - CenterOf( GrabbedObject )) * GrabPull;
-		body.AngularVelocity *= 0.5f;
+		var forward = eye.Rotation.Forward;
+		var goal = eye.Position + forward * GrabHoldDistance;
+		var origin = GrabbedObject.WorldPosition;
+
+		// The game moves the object by its velocity as the tic starts (after the halving) and adds the tic's force to the
+		// velocity after the move: dhewm3 moved the carton half its recorded velocity a tic (9.5 at 1122 units/s). So the
+		// game's velocity is what moved it last step plus last step's pull, and what moves it this step is that, halved.
+		var velocity = body.Velocity + grabPull * dt;
+
+		// The shake, from 80% of the hold time, up and down by turns (game: once a tic), before the pull.
+		float gone = (Time.Now - grabHeldSince) / (GrabHoldMs / 1000f);
+		if ( gone >= GrabShakeFrom )
+		{
+			grabShakeUp = !grabShakeUp;
+			var shake = new Vector3( 0, 0, (grabShakeUp ? 1 : -1) * GrabShake * gone );
+			velocity += shake;
+			Turn( body, origin + new Vector3( 0, 1, 0 ), shake * mass );
+		}
+
+		// The pull, from the centre moved by the random motion, at that point (so it turns it).
+		var from = CenterOf( GrabbedObject );
+		float s = Random.Shared.Float( 0, 1 ) * MathF.Sin( Time.Now * 1000 * GrabWanderRate ), c = Random.Shared.Float( -1, 1 );
+		if ( GrabberRandomMotion )
+			from += new Vector3( 3.5f * s + 1.2f * c, -3.5f * s + 1.4f * c, 2.4f * s + 1.6f * c );
+		var toGoal = goal - from;
+		float distance = toGoal.Length;
+		float pullDistance = distance > 12 && distance < 32 ? 32 : distance;
+		grabPull = distance > 0.0001f ? toGoal / distance * MathF.Min( 500 * pullDistance + 1000, GrabMaxAccel ) : Vector3.Zero;
+		Turn( body, from, grabPull * mass * dt );
+		if ( distance < GrabDampRadius )
+			velocity *= MathF.Pow( GrabDamping, tics );
+		if ( distance < 16 && body.AngularVelocity.LengthSquared > 64 )
+			body.AngularVelocity *= 0.99999f;
+
+		// Hard stop: flying back past the hold point toward the holder.
+		if ( Vector3.Dot( -forward, velocity ) > 64 && Vector3.Dot( forward, CenterOf( GrabbedObject ) - goal ) < -0.1f )
+			velocity = Vector3.Zero;
+		body.Velocity = velocity;
+		if ( body.AngularVelocity.Length > GrabMaxSpin )
+			body.AngularVelocity = body.AngularVelocity.Normal * GrabMaxSpin;
+	}
+
+	/// <summary>Only the turn an impulse at a point gives (its push along is the velocity's business above).</summary>
+	static void Turn( Rigidbody body, Vector3 point, Vector3 impulse )
+	{
+		body.ApplyImpulseAt( point, impulse );
+		body.ApplyImpulse( -impulse );
 	}
 }

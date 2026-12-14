@@ -187,6 +187,9 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		ReleaseHold();
 		DestroyWorldModel();
 		ClearWeaponFx();
+		// What the host held for it gets its gravity back.
+		if ( Networking.IsHost && GrabbedObject.IsValid() )
+			LetGoOnHost( false, default );
 		base.OnDestroy();
 	}
 

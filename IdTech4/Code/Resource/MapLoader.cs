@@ -55,6 +55,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>Those that fall over and roll around.</summary>
 	static readonly HashSet<string> physicsClasses = new( StringComparer.OrdinalIgnoreCase ) { "idMoveable", "idBarrel", "idExplodingBarrel", "idMoveableItem", "idMoveablePDAItem" };
 
+	/// <summary>How much more the game's rigid bodies resist turning than s&amp;box's solid bodies of the same shape (see AddModelEntity).</summary>
+	internal const float MoveableInertiaScale = 6;
+
 	/// <summary>Those that never move, which are static in the scene.</summary>
 	static readonly HashSet<string> staticClasses = new( StringComparer.OrdinalIgnoreCase ) { "func_static", "worldspawn" };
 
@@ -1517,7 +1520,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( isPhysics )
 		{
 			go.AddComponent<ModelCollider>().Model = model;
-			go.AddComponent<Rigidbody>().StartAsleep = true;
+			var body = go.AddComponent<Rigidbody>();
+			body.StartAsleep = true;
+			// The game's rigid bodies lose 1% of their speed and spin a tic, in the air too: dhewm3 records give the carton box
+			// linear_friction and angular_friction 0.6 (no moveable def sets them), and a thrown one went 949 -> 940 -> 930
+			// and 19.33 -> 19.13 -> 18.93 rad/s. Inferred for the other rigid-body classes.
+			body.LinearDamping = 0.6f;
+			body.AngularDamping = 0.6f;
+			// The game's rigid bodies turn about six times less than a solid body of their shape: worked back from dhewm3
+			// grabber throws (impulse 1000 × mass at the origin, spin change against r × impulse), inertia/mass was 708 for
+			// moveable_cartonbox1 (a solid box of its size ~120) and 1362 for moveable_barrel1 (a solid cylinder ~227).
+			// The cause in the game's mass properties wasn't found; the factor is inferred from those throws.
+			body.InertiaScale = MoveableInertiaScale;
 			physicsProps.Add( go );
 			return go;
 		}
