@@ -287,7 +287,6 @@ public sealed partial class Doom3Weapon
 		light.Light.Enabled = color.x > 0 || color.y > 0 || color.z > 0;
 	}
 
-	/// <summary>Everything off and gone (put away, removed, another weapon def).</summary>
 	/// <summary>
 	/// The grabber's beam (d3xp gamex86.dll). The grabber makes two idBeam entities, hidden (<c>start_off</c>), the first time
 	/// it grabs (0x1004C9A5..0x1004CACE): an end one, and a start one that targets it with <c>width</c> "6", <c>skin</c>
@@ -331,6 +330,7 @@ public sealed partial class Doom3Weapon
 	readonly GameObject[] grabBeamTargets = new GameObject[1];
 	Doom3BeamDraw grabBeam;
 
+	/// <summary>Everything off and gone (put away, removed, another weapon def).</summary>
 	void ClearWeaponFx()
 	{
 		grabBeam?.Remove();
