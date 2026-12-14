@@ -156,6 +156,7 @@ public sealed partial class Doom3Weapon
 		using var _ = ScopeWeaponFx.Start();
 		if ( nozzleGlow >= 0 )
 			UpdateNozzleGlow( game );
+		UpdateGrabberBeam( game );
 		if ( fxLights is null )
 			return;
 		bool shown = IsHeld && IsActive;
@@ -287,8 +288,53 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>Everything off and gone (put away, removed, another weapon def).</summary>
+	/// <summary>
+	/// The grabber's beam (d3xp gamex86.dll). The grabber makes two idBeam entities, hidden (<c>start_off</c>), the first time
+	/// it grabs (0x1004C9A5..0x1004CACE): an end one, and a start one that targets it with <c>width</c> "6", <c>skin</c>
+	/// <c>textures/smf/flareSizeable</c>, <c>_color</c> "0.0235 0.843 0.969 0.2" and shader parm 6 = 1. StartDrag shows both
+	/// (0x1004CBFD..0x1004CC18) and StopDrag hides them (0x1004BF9E..0x1004BFB9), so it shows only while something is held,
+	/// not while searching. Each frame while holding (0x1004C400): the end at the middle of the held object's bounds, the
+	/// start at the joint <c>particle_upper</c> of the holder's weapon (0x1004C4E2..0x1004C558; at the holder's origin if
+	/// it has no such joint).
+	/// <para>
+	/// dhewm3 (-game d3xp, test room, holding a carton box; scratch p2close3\r4\beam): from the owner's eye the beam leaves
+	/// the view model's barrel; from a camera at the side it runs from the gun to the box. Inferred: the "weapon" there is the
+	/// view weapon (its animator), so the owner's beam starts at the view model's joint; other players don't have the
+	/// holder's view model here, so theirs starts at the world model's <c>particle_upper</c>. The d3xp data has no skin of
+	/// that name: drawn with the material of that name, whose textures match the cyan beam in the captures. The beam is drawn
+	/// as the BFG's (the same <c>_beam</c> model), with parm 11 its width. Every machine draws it from the synced held object,
+	/// so other players and late joiners see it too.
+	/// </para>
+	/// </summary>
+	void UpdateGrabberBeam( IdTech4Mount game )
+	{
+		var held = GrabbedObject;
+		Transform at = default;
+		bool show = held.IsValid() && IsHeld && IsActive && FxJoint( "particle_upper", out at );
+		if ( !show )
+		{
+			grabBeam?.Clear();
+			return;
+		}
+		if ( grabBeam is null )
+		{
+			if ( game.Decls.FindDeclaredMaterial( "textures/smf/flareSizeable" ) is not { } declared )
+				return;
+			grabBeam = new Doom3BeamDraw( Scene.SceneWorld, game, declared, GrabBeamParms );
+		}
+		grabBeamTargets[0] = held;
+		grabBeam.Set( at.Position, grabBeamTargets, GrabBeamWidth );
+	}
+
+	const float GrabBeamWidth = 6;
+	static readonly (int Parm, float Value)[] GrabBeamParms = [(0, 0.0235f), (1, 0.843f), (2, 0.969f), (3, 0.2f), (6, 1)];
+	readonly GameObject[] grabBeamTargets = new GameObject[1];
+	Doom3BeamDraw grabBeam;
+
 	void ClearWeaponFx()
 	{
+		grabBeam?.Remove();
+		grabBeam = null;
 		if ( nozzleLight?.Light.IsValid() == true )
 			nozzleLight.Light.GameObject.Destroy();
 		nozzleLight = null;

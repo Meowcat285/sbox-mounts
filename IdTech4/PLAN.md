@@ -2514,6 +2514,115 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Phase 2 close-out, round 4 (2026-12-13; committed)
+
+Reviewed by the main session: full build 0 errors (89 warnings, as committed), read the beam diff, checked no sbox/dhewm3 process left; the rest is the agent's. The grabber beam was asked for by the user (2026-12-13, "get it done as part of phase 2"); the game draws none in multiplayer, the mount shows it to everyone (follows U7 a, not yet decided by the user). The agent's notes:
+
+
+#### Grabber beam (X26, asked for by the user): done, on every machine
+- **Game, d3xp gamex86.dll:**
+  - The beam's creation is at 0x1004C890. It returns at once when `gameLocal.isMultiplayer` is set (0x1004C89E..0x1004C8B5, then
+    0x1004CB2C clears the two pointers). Reading [1058D550h] as isMultiplayer is inferred from its other uses: `ui_name`,
+    `snd_berserk_third`, and the `devmap` check only when it's clear.
+  - Otherwise it makes two idBeam entities (`SpawnEntityType`, 0x1003C000), both `start_off` 1 (0x1004C9A5..0x1004CACE):
+    - an end beam;
+    - a start beam with `target` = the end beam, `width` "6", `skin` `textures/smf/flareSizeable`,
+      `_color` "0.0235 0.843 0.969 0.2", then SetShaderParm(6, 1) (0x10033710).
+  - StartDrag shows both (vfunc 0x4C, 0x1004CBFD..0x1004CC18); StopDrag hides them (vfunc 0x48, 0x1004BF9E..0x1004BFB9).
+    So the beam shows only while something is held, not while searching.
+  - Each frame (0x1004C400):
+    - the end goes to the middle of the held entity's absolute bounds;
+    - the start goes to the joint `particle_upper` of the holder's weapon, at game time (0x1004C4E2..0x1004C558), or the
+      holder's origin when there's no such joint.
+  - The material: a heatHaze stage plus two additive `grabber_beam_fx` stages, each `if ( parm7 == 0 )`. It doesn't use
+    vertex colour, so `_color` doesn't show.
+- **dhewm3, single player** (`-game d3xp`, test room, carton box held; `r4\beam\d3`):
+  - From the owner's eye the beam leaves the view model's barrel.
+  - From a camera at the side, a bright cyan beam runs from the gun to the box.
+- **dhewm3, multiplayer** (doom3-mp-run, deathmatch):
+  - `r4\mpb`: the server held the box ("HOLDING" on its screen, box in the air). Neither the server's own view nor client1's
+    side view showed a beam, which matches the isMultiplayer test above.
+  - `r4\mpg`, the client as holder: no weapon light or barrel particle on any machine, the owner's own view included.
+  - The weapon fx creation (0x100BE56B) has the same isMultiplayer early-out.
+- **Mount:** `UpdateGrabberBeam` (Doom3Weapon.WeaponFx.cs) draws the BFG's `_beam` quad (`Doom3BeamDraw`, which now takes
+  spawn parms) with the material `textures/smf/flareSizeable`. Width 6, parms 0..3 = `_color`, parm 6 = 1, parm 11 the
+  width. It runs from `particle_upper` (the view model's in first person, the world model's for others) to the middle of the
+  synced `GrabbedObject`'s bounds, while that's set.
+  - Inferred:
+    - the "weapon" whose joint the game uses is the view weapon (the owner's capture), so others start at the world model;
+    - the d3xp data has no skin of that name, so it's drawn with the material of that name (its textures match the
+      capture's cyan).
+  - **Differs from the game in multiplayer, on purpose:** the user asked for the beam for the owner, other players and late
+    joiners; the game draws none in multiplayer. The mount's scripts see `isMultiplayer` 0 (single-player rules, U7 a).
+    The round 3 weapon lights stay the owner's own (not synced), which also isn't the game's multiplayer (none). User
+    decision whether others should see the lights too.
+- **Checked:**
+  - Editor (flatgrass, 24-unit box prop): the beam is on while held (from the view model's barrel, side camera), and off
+    after the throw.
+  - Packaged, host + client + late joiner: the client held the box. The beam was on on the client (3.26–5.23 s), on the
+    host (proxy, 3.48–5.41 s) and on the late joiner (proxy, 1.64–4.59 s), and off after. In the host's view the box hangs
+    in front of the client's gun.
+  - **Look not matched:** the mount's beam is much fainter than dhewm3's (additive over s&box's bright, tonemapped sky and
+    grass). This is the same brightness question as the particles (doom3-particles memory), not this code.
+- **Not done in X26:** the pull is still the fitted velocity; no `g_grabberRandomMotion`/shake; Doom 3 map movables, others
+  hearing it, and throw spin were not checked.
+
+#### Multiplayer checks (packaged, host + client + late joiner, flatgrass)
+- **BFG direct-hit splash on a third player:** the client hit the host directly with the ball.
+  - Host: 2 beam hits of 10 (5 × power 2) and the direct hit's 400 (200 × 2), with ~100 u/s knockback. No splash, as in the
+    game.
+  - Third player 70 units to the side: 285.2 splash and a 733 u/s kick.
+  - dhewm3's multiplayer third player (round 3): 1.31 × 100 at 52 units, kick 400.
+  - The mount's ~2× is the head's second hit, which the mount keeps with single-player defs (U7 a; round 1 measured that
+    rule in single player).
+- **BFG no-splash on a client:** the client's ball went off at the floor 13 units away. No damage and no push on any
+  machine.
+- **X16, grenade:** the client threw at the host 100 units away. The host took 150 (damage_grenadeDirect; the direct
+  target is left out of the splash); the thrower took 37.2 splash (× selfDamageScale). The grenade went off at the host's
+  body (285.45, −2012.02, 23.61) after ~0.35 s. The late joiner saw it go off at the same place (±0.02).
+  - Not compared with dhewm3: in that run (`r4\mpg`) the server's own teleport failed, so client2's grenade missed it and
+    no damage was recorded. The friction fit on other maps' floors wasn't checked.
+- **Nozzle glow on a client:** the light is on the client's view model only; the host and late joiner have none. That
+  matches the game's rule (view model joint `ventLight`; the world model has none).
+- **X18:** not changed; engine-bound.
+  - `BaseInventoryComponent.Switch` lets the owner call `SwitchInternal` "for instant feedback". But `ActiveItem` is
+    `[Sync(FromHost)]`, and `Component.__sync_SetValue` drops a write without control (Component.Network.cs).
+  - So a client's switch takes effect only when the host's value arrives: the one frame (or a round trip) the earlier
+    rounds measured, the dry run's 3–5 tics included.
+  - dhewm3's run docs say a client predicts its own input at once; the switch timing itself wasn't measured this round.
+  - Fixing it means predicting the raise in the mount against the engine's design, or an engine change. User decision.
+
+#### X28: done (no change needed)
+- dhewm3 `-game d3xp`, test room, double-barrel + machine gun, attack held 25 s (`nbw\d3b`):
+  - the double-barrel empties at tic 1198, lowers at 1224;
+  - the machine gun raises at 1240 and fires its 20 until 1394;
+  - the pistol raises at 1408.
+- Mount, same trace on the d3xp mount on Mars City 1 (a Doom 3 map; `nbw\mount_timeline.jsonl`): all 71 weapon states
+  identical, same tics.
+
+#### Visual list: not reached this round
+- Dependencies found while sorting (from the inventory's text, not worked):
+  - X32 (translucent view-model parts) waits for U13.
+  - X40's "PDA in MP" part waits for U11.
+  - X42's artifact HUD for a spectator waits for the artifact HUD decision.
+  - X23/X24/X31/X33 looks are tied to the open particle/additive brightness question.
+
+#### Regression
+- Mars City 1 and flatgrass, four weapons, two poses (`p2close3\shots4\r4_*` vs round 3's `shots\r3_*`): mean difference
+  0.01–1.25 of 255.
+- PDA: 29 scroll cases identical.
+- Build: 0 errors, 89 warnings (as committed).
+
+#### Tool notes
+- doom3-mp-run: an `angles` input sometimes doesn't take (seen on the first input after a teleport/give). Repeating it
+  (several `angles` 0.4 s apart) worked. The grabber needs pitch ~18° at 170 units from the test room's carton box; 23°
+  missed it.
+- doom3-mp-run: `teleport` for the server's own player needs `player=server` ("entity 'x' not found" otherwise).
+- Mount weapon trace: every new trace's Prepare takes the Doom 3 weapons away; give the weapon again in each trace.
+- s&box client `run_csharp`: the health of a client's own player is host-synced, so a client can't hold it up. Read
+  everyone's damage on the host (`r4\hall.cs`).
+- Full d3xp gamex86 listing: `p2close3\r4\d3xp_all.txt` (`dis.exe ... at 0x10001000 900000`).
+
 ### Phase 2 close-out, round 3 (2026-12-13; committed)
 
 Reviewed by the main session: built (0 errors, 0 warnings), read the BFG no-splash diff, checked no sbox/dhewm3 process left; the rest is the agent's. No multiplayer run and no package this round. The agent's notes:

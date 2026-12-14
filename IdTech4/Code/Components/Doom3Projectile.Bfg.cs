@@ -208,10 +208,16 @@ internal sealed class Doom3BeamDraw : SceneCustomObject
 	Vector3 origin;
 	float width;
 
-	public Doom3BeamDraw( SceneWorld world, IdTech4Mount mount, MaterialDecl declared ) : base( world )
+	/// <summary>Parms an idBeam's spawn keys set (the grabber's <c>_color</c> and parm 6); the BFG's beams have none.</summary>
+	readonly IReadOnlyList<(int Parm, float Value)> spawnParms;
+	readonly bool randomParm5;
+
+	public Doom3BeamDraw( SceneWorld world, IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<(int Parm, float Value)> spawnParms = null ) : base( world )
 	{
 		this.mount = mount;
 		this.declared = declared;
+		this.spawnParms = spawnParms;
+		randomParm5 = spawnParms is null;
 		Flags.IsTranslucent = true;
 		Flags.IsOpaque = false;
 		Flags.CastShadows = false;
@@ -234,7 +240,11 @@ internal sealed class Doom3BeamDraw : SceneCustomObject
 				var parms = new float[Expression.ParmCount];
 				for ( int p = 0; p < parms.Length; p++ )
 					parms[p] = Expression.DefaultParm( p );
-				parms[5] = System.Random.Shared.Float( -1, 1 ) * 0.75f;
+				if ( randomParm5 )
+					parms[5] = System.Random.Shared.Float( -1, 1 ) * 0.75f;
+				foreach ( var (parm, value) in spawnParms ?? [] )
+					if ( parm < parms.Length )
+						parms[parm] = value;
 				if ( parms.Length > 11 )
 					parms[11] = beamWidth;
 				beams.Add( (target, TakeMaterial( parms )) );
