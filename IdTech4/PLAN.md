@@ -2648,7 +2648,7 @@ Scratch `playtest1\`. Seven defects from the user's play-test. Every game fact s
   - Editor host: souls 0 → 5 → 5 (capped); artifact 0 → 1000 → 2000 → 3000; the first give of each variant adds the weapon only. The shotgun's +4 is unchanged.
   - Packaged client through `GameManager.Spawn`: souls 0 → 5, artifact 0 → 1000.
 - **Not verified:** a map-placed soul cube picked up while one is carried (read in the code only).
-- **User decision:** 5 souls is a full charge per click; 1 per click would match a kill.
+- **User decision (2026-12-14):** the soul cube gets 1 soul per repeat give, what a kill gives (changed after the tests above, which showed 5; the 1-soul give is built but not run). The fists icon stays drawn from the view model.
 
 #### 7. The artifact weapon has a bright point light
 - **Game:**

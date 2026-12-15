@@ -56,7 +56,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		ClipMaxSize = Math.Max( weapon.ClipSize, 0 );
 		PrimaryAmmoType = UsesAmmo ? ammo : null;
 		StartingAmmo = UsesAmmo ? weapon.StartingAmmo : 0;
-		RepeatAmmo = UsesAmmo && weapon.StartingAmmo <= 0 ? weapon.AmmoRequired : 0;
+		RepeatAmmo = !UsesAmmo || weapon.StartingAmmo > 0 ? 0
+			: string.Equals( weapon.AmmoType, "ammo_souls", StringComparison.OrdinalIgnoreCase ) ? 1
+			: weapon.AmmoRequired;
 		AutoReload = true;
 		CanCancelReload = false;
 
@@ -334,7 +336,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>
 	/// For one whose pickup gives none of its ammo (its def has no <c>inv_&lt;ammoType&gt;</c>), what another of it from
-	/// the spawn menu gives while one is carried: one use, its <c>ammoRequired</c>. Those are the soul cube (5 of
+	/// the spawn menu gives while one is carried: one use, its <c>ammoRequired</c>, except the soul cube's 1 soul, what a
+	/// kill gives (the user's choice, 2026-12-14). Those are the soul cube (5 of
 	/// ammo_souls, max_ammo_souls 5: base def/weapon_soulcube.def, def/player.def) and the artifact's four weapons (1000 of
 	/// ammo_bloodstone, max 3000: d3xp def/weapon_bloodstone_*.def, def/d3xp-player.def), where the game's own artifact
 	/// charge item, ammo_bloodstone_normal (d3xp def/d3xp-ammo.def), gives 1000 too. The game has no soul cube charge item:
