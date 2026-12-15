@@ -79,6 +79,9 @@ public sealed partial class Doom3Weapon
 
 	int Weapons.IWeaponWorld.GrabberState => grabberState;
 
+	/// <summary>Whether the crosshair is the grabber's spinner: something grabbable in its beam (1) or held (2), as RoE's DrawHUD has it (Doom3Crosshair).</summary>
+	internal bool GrabberShowsCursor => grabberState is 1 or 2;
+
 	void Weapons.IWeaponWorld.Grabber( bool on )
 	{
 		if ( !on && grabbing )

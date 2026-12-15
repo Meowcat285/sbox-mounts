@@ -136,15 +136,39 @@ public static class Ase
 		return builder.Build();
 	}
 
-	/// <summary>Images have the path that they had on an artist's machine.</summary>
+	static readonly string[] GameRoots = ["base/", "d3xp/"];
+
+	/// <summary>
+	/// Images have the path that they had on an artist's machine: what follows the first game folder in it, and any game
+	/// folders right after that. dhewm3 -game d3xp light dumps (play-test fixes round 1, playtest1 dh\grab_out, dh\ase_out)
+	/// named these materials: <c>\\cortex\nerveworx\D3XP\d3xp\models\weapons\grabber\grabber_world.tga</c> as
+	/// models/weapons/grabber/grabber_world (the first match alone gave d3xp/models/..., a material that isn't there, and
+	/// the grabber's world model came out empty), <c>Z:\D3XP\base\textures\caves\sbricks1.tga</c> as textures/caves/sbricks1,
+	/// and <c>W:\doom\base\models\mapobjects\base\chairs\chair3.tga</c> as models/mapobjects/base/chairs/chair3 (not the
+	/// last match). Of the 313 paths in the games' ASE files, 27 have a game folder more than once.
+	/// </summary>
 	static string ToMaterial( string path )
 	{
 		path = GameFiles.Normalize( path );
-		foreach ( var root in new[] { "/base/", "/d3xp/" } )
+		int first = -1;
+		foreach ( var root in GameRoots )
 		{
-			int at = path.IndexOf( root, StringComparison.Ordinal );
-			if ( at >= 0 )
-				return DeclName.Normalize( path[(at + root.Length)..] );
+			int at = path.IndexOf( "/" + root, StringComparison.Ordinal );
+			if ( at >= 0 && (first < 0 || at < first) )
+				first = at;
+		}
+		if ( first < 0 )
+			return DeclName.Normalize( path );
+		path = path[(first + 1)..];
+		for ( bool more = true; more; )
+		{
+			more = false;
+			foreach ( var root in GameRoots )
+				if ( path.StartsWith( root, StringComparison.Ordinal ) )
+				{
+					path = path[root.Length..];
+					more = true;
+				}
 		}
 		return DeclName.Normalize( path );
 	}

@@ -364,8 +364,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		droppedSinceUpdate = 0;
 		if ( !Scene.IsEditor )
 			UpdateDropShare( Time.Delta );
-		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null || Scene.IsEditor )
+		if ( Scene.IsEditor )
 			return;
+		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
+		{
+			CountIdleFrames( dropped );
+			return;
+		}
 		bool runs = Runs;
 		// Movers back where the last frame had them (they're drawn behind it, see DrawTime), for the frames' events and scripts.
 		foreach ( var item in physics )
@@ -862,6 +867,29 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( !animated.Contains( thing ) )
 			animated.Add( thing );
+	}
+
+	/// <summary>
+	/// With nothing to run (an s&amp;box map before anything of Doom 3's needs the frames), the frames are still counted, so
+	/// that the game time goes on as the game's always does. It used to stand still: on the host, a weapon's in-hand
+	/// explosion (env_grenade_explodeinhand, env_bfg_overcharge, spawned by its script with its parm 4 at minus the game
+	/// time) stood at age -0.016 s with no particle drawn; on a client, which takes the host's clock as running on from the
+	/// frame it last sent (<see cref="FollowHost"/>), the same explosion was 98 s old and drew nothing either (play-test
+	/// fixes round 1). A client keeps following the host's clock here too.
+	/// </summary>
+	void CountIdleFrames( double dropped )
+	{
+		accumulated += Math.Max( 0, Time.Delta - dropped );
+		if ( !Runs )
+			FollowHost();
+		long frames = (long)Math.Floor( accumulated / FrameTime );
+		if ( frames > 0 )
+		{
+			frame += frames;
+			accumulated -= frames * FrameTime;
+			time = frame * FrameTime;
+		}
+		frameAt = GameClock( Time.NowDouble ) - accumulated;
 	}
 
 	/// <summary>

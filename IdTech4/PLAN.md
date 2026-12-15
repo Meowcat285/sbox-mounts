@@ -2516,6 +2516,166 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Play-test fixes, round 1 (2026-12-14; committed, not finished)
+
+Scratch `playtest1\`. Seven defects from the user's play-test. Every game fact says where it came from: dhewm3 (a tool run, `playtest1\dh\*`), data (the games' `.pk4` defs, scripts, guis, materials), the disassembly (base `pdafix\gamex86_all.txt`, d3xp `p2close3\r4\d3xp_all.txt`), or inferred. Build 0 errors, 89 warnings, as before.
+
+#### Status when stopped for the night (2026-12-14, 21:20)
+- **1 BFG overcharge, 2 grenade in hand:** done.
+  - Verified in packaged MP: a client acting, with the host watching, and a late joiner watching the BFG.
+  - Verified in the editor host, but only before the idle-clock change.
+  - Not run on the final code: the host as the actor; a late joiner for the grenade.
+- **3 grabber tile:** done and verified in the editor.
+- **4 fists tile:** done and verified in the editor. A user decision is open.
+- **5 crosshair:** done.
+  - Verified: editor host and packaged client, pistol, fists, soul cube, artifact, grabber spinner.
+  - The hide branches haven't been executed: PDA open, GUI focus.
+- **6 repeat give:** done and verified (editor host, packaged client). A user decision is open.
+- **7 artifact light:** done and verified in the editor (before and after).
+- Nothing is in progress or unstarted. The build is 0 errors, 89 warnings. No process of mine is running. The dhewm3 configs are unchanged.
+
+#### Next steps (in order)
+1. One editor session on `scenes/sandbox.scene` (`ed.sh`, `playh.cs` with `scene.txt` set to that scene):
+   - fxwatch `act_gin` and `act_bfgo` with the host acting (delete `who.txt` and `actor.txt` first, `tag.txt` = final). Expect a non-zero frame at NEW, the age rising from about 0, and the fireball in the shot.
+   - Retake `baseline.sh pt2 sb "224 -256 382"` and compare with `ph_sb` (`review2\cmp.py`). The `pt_sb` set predates `CountIdleFrames`.
+2. Crosshair hide branches:
+   - Open the PDA (`Doom3Pda.Toggle(weapon)`) and focus a GUI on Mars City 1 (review2's `realfocus.cs` way), each with a UI shot.
+   - Check whether `DrawHud` still fires during a cinematic camera (`Doom3CameraTrack`). If it does, hide the crosshair there or list it.
+   - The game's other hide conditions aren't done: influence, private camera, `g_showHud`, zoom.
+3. The client NRE (`Doom3Weapon.Reserve` line 203):
+   - The stacks came both through `AmmoCount` and through `Doom3WeaponTrace.Sample`. Find the weapon and tic in `out_soul_client.jsonl`, and read what can be null. Its cause isn't known yet; don't call it test-only.
+4. `Ase.ToMaterial`: resolve all 27 multi-folder ASE paths offline under the old and new rules. Count how many change and how many still don't resolve. Check that no RoE material whose name starts with `d3xp/` gets eaten.
+5. Look at the other parm-reading particles drawn: `bfgtrail` (any BFG shot), `grabber_upper`, `tankexplosion`, `vp2` users.
+6. A late joiner for item 6 and for the grenade (packaged MP, `host.sh` / `client.sh`). Check for a user `sbox.exe` before packaging.
+7. Flatgrass on mounttestingmap against HEAD would need HEAD packaged on today's engine. The sandbox scene stood in for it this round.
+
+#### 1, 2. No explosion when the BFG overcharges or a grenade goes off in the hand
+- **Game (data):**
+  - `weapon_handgrenade.script` ExplodeInHand and `weapon_bfg.script` OverCharge `sys.spawn` `env_grenade_explodeinhand` / `env_bfg_overcharge`.
+  - These are idAnimatedEntity with a `.prt` model only (`grenadeExplosion.prt`, `bigexplosion.prt`). The scripts set their TIMEOFFSET to `-sys.getTime()` and delayRemove 2.
+- **Game (dhewm3, `dh\bfgo_out`, `dh\gin_out`, particle trace, test room):**
+  - The systems' shader parms are `1 1 1 1 -4.016 0 ...` at view time 4016 (BFG) and `-4.516` at 4516 (grenade).
+  - `bigexplosion` draws an orange fireball (stages 0 and 1, `models/weapons/rocketlauncher/boomboom`) and black puffs (stage 2) (`o45.png`).
+  - `grenadeexplosion` draws a red-orange flash, then a large black smoke cloud (`g45.png`, `g50.png`).
+- **Cause 1, the game clock (mount, editor):**
+  - On an s&box map `Doom3ScriptSystem.Update` returned early while it had nothing to run, so the frame count stood still.
+  - On the host the explosion entity stood at frame 0, parm 4 -0.016, age -0.016 for its whole 2 s: no particle (fxwatch, `fx_*_host.txt` before).
+  - On a client (packaged MP) the host's clock was taken as running on from the frame it last sent (`FollowHost`). The same explosion was 98 s old there and drew nothing either (`fx_gin_client_mp.txt`).
+- **Cause 2, the particle materials' parms (mount, editor):**
+  - `Doom3ParticleDraw`'s quads were drawn with `FindMaterial`'s material, which has the default parms folded in. Boomboom's `if ( time + parm4 ) * 1 < 1.0` became `time < 1`, with the scene's time. The fireball never drew, while the smoke did (`fx_bfgo_host_after_1.png`: a black puff only).
+- **Done:**
+  - `Doom3ScriptSystem.CountIdleFrames`: with nothing to run, the frames are still counted, and a client still follows the host. The game time goes on, as the game's always does.
+  - `Doom3ParticleDraw`: a stage whose declared material (`FindDeclaredMaterial`) reads parms is drawn with a `LiveMaterial` of its own. It gets the system's parms 0-11 and a time offset that makes the material's time the system's clock (`Doom3Particles.ClockOffset`: the game clock for an entity, `Clock` or `FixedTimeMs` when set, else the scene's).
+  - It is given again only when a parm changes or the offset drifts 0.02 s, and released with the draw.
+- **Scope (data, `tools\prtmtr.py`):** 7 of the 146 particle stage materials of the two games read `parmN`, in 14 decl uses:
+  - boomboom (bigexplosion, hugeexplosion, tankexplosion);
+  - duffybolt, duffyboltfade, grabber1, grabber2 (by parm 5);
+  - p_lightning6 (parms 0-2 and 4);
+  - vp2 (parm 3).
+
+  They now draw with their system's parms. Before, every one drew with the defaults.
+- **Verified:**
+  - Editor host: BFG overcharge age 0.117 s with 5 particles, a fireball like dhewm3's (`fx_bfgo_host_after3_1.png`). Grenade: a flash, then thick smoke (`fx_gin_host_after3_0.png`, against dhewm3's `g45`/`g50`).
+  - HEAD on the same engine: nothing in either (`fx_*_host_head_*.png`).
+  - Packaged MP (mounttestingmap, `scenes/main.scene`), a client overcooking a grenade: the client's system at age 0.050 with 22 particles (`fx_gin_client_mp2_0.png`); the host's at age 0 with 21.
+  - Packaged MP, a client overcharging the BFG with a late joiner present: client, host and late joiner each draw the fireball (`fx_bfgo_{client,host,late}_mp3_*.png`), age 0 to 0.47 s.
+- **Not verified:**
+  - The other 13 parm-reading uses (hugeexplosion, tankexplosion, the duffy bolts, p_lightning6, vp2, the grabber's beam) haven't been looked at drawn.
+  - Brightness against dhewm3 is the open P1 question, not looked at here.
+  - The host's own in-hand explosion after the idle-clock change: only the host watching a client's was run.
+
+#### 3. Grabber tile empty in the spawn menu
+- **Cause (mount):**
+  - The grabber's world model (ASE) names its bitmap `\\cortex\nerveworx\D3XP\d3xp\models\weapons\grabber\grabber_world.tga`.
+  - `Ase.ToMaterial` took what follows the first `/d3xp/` it found, which gave `d3xp/models/...`, a material that isn't there. Every surface was dropped, so the model was empty (bounds 0) and so was its thumbnail.
+  - Its HUD icon was fine. "GRABBER" is the game's own title.
+- **Game (dhewm3, `dh\grab_out`, `dh\ase_out`, light/material dumps):**
+  - grabber_world → `models/weapons/grabber/grabber_world`;
+  - `Z:\D3XP\base\textures\caves\sbricks1` → `textures/caves/sbricks1`;
+  - `W:\doom\base\models\mapobjects\base\chairs\chair3` → `models/mapobjects/base/chairs/chair3`.
+
+  The rule is what follows the first game folder, with any game folders right after it stripped too.
+- **Data (`tools\asebitmaps.py`):** 27 of the games' 313 ASE bitmap paths have a game folder more than once.
+- **Verified (editor):** model bounds 49.9 × 9.6 × 18.3; the thumbnail shows the grabber (`thumb_after_d3xp_weapon_grabber.png`).
+- **Trap:**
+  - The engine keeps a mount prefab's thumbnail under `prefab/{preview}/{framing}` for good.
+  - Sandbox's right-click "Re-render icon" (`ResourceLibrary.RebuildThumbnailAsync`) writes the entry it reads first. This was run once on this PC.
+  - A user whose cache holds the empty image may need it once.
+
+#### 4. Fists tile empty
+- **Cause:**
+  - Data: `def/weapon_fists.def` has `model_view` only, so the game has no fists item or world model.
+  - Mount: the prefab had no PreviewModel, so the engine's thumbnail drew nothing.
+- **Done (the mount's choice):** a weapon without a world model takes its view model's mesh as the PreviewModel (`WeaponPrefabLoader.IconModel`). The prefab itself still has no renderer.
+- **Verified (editor):** two fists and forearms (`thumb_after_doom3_weapon_fists.png`).
+- **User decision:** the alternative is the game's HUD icon for the tile.
+
+#### 5. No crosshair for Doom 3 weapons
+- **Sandbox (source):**
+  - `BaseCombatWeapon.OnUpdate` → `DrawHud(Painter, Vector2)` → `DrawCrosshair`, empty in the base. Doom3Weapon drew nothing.
+  - It isn't called when the camera excludes "ui"; in third person the point is the projected aim.
+- **Game:**
+  - Data: `guis/cursor.gui`, the HUD's crosshair GUI.
+  - Disassembly (base):
+    - spawn sets `combatcursor` "1" and the other cursors "0" (0x10085B92..BE3);
+    - DrawHUD 0x10078FA0 hides it during influence (+1838h, inferred), with a private camera (+184Ch, inferred), a camera view, `hud`/`g_showHud` off, and a focused GUI entity (+1C54h, set by UpdateFocus 0x10071BEC);
+    - ShowCrosshair 0x100A1620 is always true for the weapons' state strings (inferred).
+  - Disassembly (d3xp): DrawHUD shows `grabbercursor` instead of `combatcursor` while the grabber's state is 1 or 2.
+  - dhewm3 (`dh\xh_d3xp_out`): shown with the fists, the shotgun (during its raise too), the grabber idle and the artifact. The spinner shows over a box in the grabber's beam. 15 × 15 px at 960 × 540, at 4:3 scaled by height. `hud 0` removes it.
+- **Done:** `Doom3Crosshair` (new, a GameObjectSystem at FinishUpdate):
+  - The held Doom 3 weapon's `DrawHud` asks for it each frame.
+  - It shows the weapon game's `cursor.gui` (talk, item and GUI cursors "0"; combat or grabber per `GrabberShowsCursor`) at Sandbox's crosshair point.
+  - The 640 × 480 desktop is scaled by height (1080/480 on a 1080-high panel), so it matches dhewm3's size.
+  - It is hidden in the editor, while a GUI has focus (`Doom3GuiFocus.Focused`), while the PDA is open, and when nothing asks that frame (a Sandbox weapon, no "ui" tag).
+- **Verified:**
+  - Editor host: pistol, fists, soul cube, artifact, the grabber idle, and the spinner over a box (`xh_*.png`; the artifact in `art_after.png`).
+  - Packaged client: pistol (`xh_client_pistol_c.png`).
+  - HEAD: nothing (`xh_before_pistol_c.png`).
+- **Not done / not verified:** `hitTime` (the hit flash, sent from 0x10077160 after snd_hit_feedback); the talk and item cursors; third person; shots with a GUI focused or the PDA open.
+
+#### 6. A repeat spawn-menu give adds no soul cube or artifact charge
+- **Cause:**
+  - Data: neither `weapon_soulcube.def` nor the four `weapon_bloodstone_*.def` has an `inv_<ammo>` key, so StartingAmmo is 0.
+  - Mount: `OnAdding`'s repeat give added StartingAmmo only.
+- **Game (data):**
+  - Soul cube: ammo_souls, `ammoRequired` 5, `max_ammo_souls` 5 (`def/player.def`). The game has no soul cube charge item; a kill adds 1.
+  - Artifact: ammo_bloodstone, `ammoRequired` 1000, max 3000 (d3xp `def/d3xp-player.def`). `ammo_bloodstone_normal` gives 1000 (d3xp `def/d3xp-ammo.def`).
+- **Done (the mount's choice):**
+  - `RepeatAmmo` = `ammoRequired` for a weapon whose def gives no ammo, and 0 once carried.
+  - A spawn-menu duplicate gives it, within the type's max.
+  - A map's item still gives only its def's ammo.
+- **Verified:**
+  - Editor host: souls 0 → 5 → 5 (capped); artifact 0 → 1000 → 2000 → 3000; the first give of each variant adds the weapon only. The shotgun's +4 is unchanged.
+  - Packaged client through `GameManager.Spawn`: souls 0 → 5, artifact 0 → 1000.
+- **Not verified:** a map-placed soul cube picked up while one is carried (read in the code only).
+- **User decision:** 5 souls is a full charge per click; 1 per click would match a kill.
+
+#### 7. The artifact weapon has a bright point light
+- **Game:**
+  - Data: `weapon_bloodstone_passive`'s `mtr_flashShader` is `lights/d3xp/lights/bloodstonelight`, which is `spectrum 666` (d3xp `materials/bloodstone.mtr`). It reveals the spectrum-666 decals (`d3xp/bloodstone/spectrumdecal`).
+  - Data: the passive script turns the flashlight on at Raise's end and off at Lower. The active scripts never call it.
+  - dhewm3 (`dh\art_out`, `-game d3xp`, test room, light dumps): with the passive artifact raised, and with active1, only the map's 2 lights.
+- **Done:** `Doom3Weapon.LightFlash` makes no light for a flash material of a non-zero spectrum, as Doom3Fx already does for fx lights. All variants now match: no light.
+- **Verified (editor):** `art_before.png` (HEAD's light, radius 692.8, colour 4.59, forced by reflection) against `art_after.png` (no light).
+- **Not done:** the spectrum-666 decals the light would reveal (the mount has none).
+
+#### Regression
+- **Build:** `dotnet build IdTech4/Code/idtech4.csproj`: 0 errors, 89 warnings. Packaged twice (`pkg1.log`, `pkg2.log`), each after checking that no user s&box ran.
+- **Weapon cycle** (fists, chainsaw, pistol, shotgun, machinegun, chaingun, hand grenade, plasma gun, rocket launcher, BFG, flashlight; RoE double-barrel, grabber, artifact; soul cube): identical state sequences, projectiles and clips to round 2's.
+  - Editor host (before the idle-clock change).
+  - Packaged MP host and client (after it).
+- **PDA:** 29 scroll cases identical to round 2's (`2d3\pdah` → `playtest1\pda_scroll`).
+- **Mars City 1** (-3632, -3416, 192), four weapons × two poses, against HEAD in a scratch worktree on today's engine (s&box updated 19:03): 0.09-0.76 of 255. Plasma gun 1.45/2.17: the gun's idle frame only; the room is the same (`sbs_plasma_b.png`).
+- **Sandbox scene** (224, -256, 382), the same eight shots against HEAD: 0.02-0.64.
+- **Flatgrass:** not retaken. HEAD wasn't packaged on today's engine.
+- These map shots were taken before the idle-clock change. Mars City 1 always has runtimes, so the change doesn't touch it.
+
+#### Seen, not fixed
+- Packaged client: a `NullReferenceException` in `Doom3Weapon.Reserve` (line 203), once at the start of each client soul-cube trace run (21:06:13, 21:09:53).
+  - One stack came through `AmmoCount`, the other through `Doom3WeaponTrace.Sample`.
+  - Cause not found, not compared with HEAD.
+  - The spawn-menu repeat gives on the client logged no error.
+
 ### Code review fixes, round 2 (2026-12-14; committed)
 Scratch `review2\`. One defect left over from round 1 (G1), eight medium findings and part of the low list. Every game fact says where it came from: a dhewm3 tool run (`review2\probes\<name>`, `review2\g1dh`), the disassembly (base `pdafix\gamex86_all.txt`), or inferred. Build 0 errors, 89 warnings, as before.
 

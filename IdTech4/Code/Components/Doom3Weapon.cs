@@ -56,6 +56,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		ClipMaxSize = Math.Max( weapon.ClipSize, 0 );
 		PrimaryAmmoType = UsesAmmo ? ammo : null;
 		StartingAmmo = UsesAmmo ? weapon.StartingAmmo : 0;
+		RepeatAmmo = UsesAmmo && weapon.StartingAmmo <= 0 ? weapon.AmmoRequired : 0;
 		AutoReload = true;
 		CanCancelReload = false;
 
@@ -322,6 +323,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Clip1 = 0;
 		int given = UsesAmmo ? StartingAmmo : 0;
 		StartingAmmo = 0;
+		RepeatAmmo = 0;
 		base.OnAdded( inventory );
 		if ( given > 0 && PrimaryAmmoType is not null )
 			inventory.GiveAmmo( PrimaryAmmoType, given );
@@ -329,6 +331,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1Pool ) );
 		GivePersonalPda();
 	}
+
+	/// <summary>
+	/// For one whose pickup gives none of its ammo (its def has no <c>inv_&lt;ammoType&gt;</c>), what another of it from
+	/// the spawn menu gives while one is carried: one use, its <c>ammoRequired</c>. Those are the soul cube (5 of
+	/// ammo_souls, max_ammo_souls 5: base def/weapon_soulcube.def, def/player.def) and the artifact's four weapons (1000 of
+	/// ammo_bloodstone, max 3000: d3xp def/weapon_bloodstone_*.def, def/d3xp-player.def), where the game's own artifact
+	/// charge item, ammo_bloodstone_normal (d3xp def/d3xp-ammo.def), gives 1000 too. The game has no soul cube charge item:
+	/// a kill charges it by 1 (Doom3SoulCube). The mount's choice (play-test fixes round 1): Sandbox's repeat give adds a
+	/// weapon's ammo, and the user asked for the same here. Zeroed once it's been carried, as <c>StartingAmmo</c> is.
+	/// </summary>
+	[Property, Hide] public int RepeatAmmo { get; set; }
 
 	/// <summary>Picking up one that's carried already gives what ammo it comes with, as the game does.</summary>
 	protected override bool OnAdding( BaseInventoryComponent inventory )
@@ -341,7 +354,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			LeaveMap( true );
 			return true;
 		}
-		if ( existing.UsesAmmo && existing.PrimaryAmmoType is not null && StartingAmmo > 0 && inventory.GiveAmmo( existing.PrimaryAmmoType, StartingAmmo ) > 0 )
+		// A map's item gives what the game's does: nothing more than its def's ammo.
+		bool fromMap = Components.Get<Doom3Entity>() is { Number: >= 0 };
+		int amount = StartingAmmo > 0 ? StartingAmmo : fromMap ? 0 : RepeatAmmo;
+		if ( existing.UsesAmmo && existing.PrimaryAmmoType is not null && amount > 0 && inventory.GiveAmmo( existing.PrimaryAmmoType, amount ) > 0 )
 		{
 			LeaveMap( false );
 			GameObject.Destroy();
@@ -367,6 +383,13 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			body.MotionEnabled = true;
 		GameObject.NetworkMode = NetworkMode.Object;
 		GameObject.NetworkSpawn();
+	}
+
+	/// <summary>The HUD of this machine's player's weapon (BaseCombatWeapon calls it each frame it's held): the game's crosshair GUI, see <see cref="Doom3Crosshair"/>.</summary>
+	public override void DrawHud( Painter painter, Vector2 crosshair )
+	{
+		if ( IsActive && IsHeld )
+			Doom3Crosshair.Get( Scene )?.Want( this, crosshair );
 	}
 
 	// The script reloads, not the base.
@@ -1204,6 +1227,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( Application.IsDedicatedServer || Weapon is not { FlashRadius: > 0, FlashIsPointLight: true } weapon )
 			return;
+		if ( FlashLightsNothing( weapon.FlashShader ) )
+			return;
 		if ( Doom3ScriptSystem.Get( Scene ) is not { } system )
 			return;
 		if ( !flash.IsValid() )
@@ -1251,6 +1276,26 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		flashSteady = steady;
 		(flashParms[0], flashParms[1], flashParms[2], flashParms[3], flashParms[4]) = (weapon.FlashColor.r, weapon.FlashColor.g, weapon.FlashColor.b, 1, -flashStartMs * 0.001f);
 		DrawFlash( system );
+	}
+
+	string spectrumOf;
+	bool spectrumLightsNothing;
+
+	/// <summary>
+	/// Whether a flash material is of another spectrum than the surfaces (all 0 here), so its light lights nothing, as an
+	/// fx light's (Doom3Fx.MakeLight). Resurrection of Evil's artifact: its mtr_flashShader lights/d3xp/lights/bloodstonelight
+	/// is <c>spectrum 666</c> (d3xp materials/bloodstone.mtr), for its hidden spectrum-666 decals; dhewm3 -game d3xp with the
+	/// artifact raised in the test room (playtest1 art_out, lights=1) dumped the map's two lights and no light of the weapon
+	/// lighting anything. The mount drew it as a bright point light lighting everything (play-test fixes round 1).
+	/// </summary>
+	bool FlashLightsNothing( string shader )
+	{
+		if ( spectrumOf != shader && Game is { } mount )
+		{
+			spectrumOf = shader;
+			spectrumLightsNothing = shader is not null && mount.Decls.FindDeclaredMaterial( shader ) is { Spectrum: not 0 };
+		}
+		return spectrumLightsNothing;
 	}
 
 	/// <summary>The muzzle light's clock: the scene's time in milliseconds.</summary>

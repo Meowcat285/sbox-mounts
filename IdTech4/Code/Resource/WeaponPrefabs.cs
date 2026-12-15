@@ -28,13 +28,19 @@ abstract class ItemPrefabLoader : ResourceLoader<IdTech4Mount>
 	/// <summary>Add what it does.</summary>
 	protected abstract void Build( GameObject root );
 
+	/// <summary>For one without a model in the world: the path of a model its spawn menu icon is drawn from, or null.</summary>
+	protected virtual string IconModel() => null;
+
 	protected override object Load()
 	{
 		var (title, modelPath) = Describe();
 		var modelUrl = modelPath is null ? null : $"mount://{Host.Ident}/{modelPath}.vmdl";
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title ).WithMetadata( "Group", Host.Title );
-		if ( modelUrl is not null )
-			builder = builder.WithMetadata( "PreviewModel", modelUrl );
+		// The engine's thumbnail of a prefab draws its PreviewModel (in a renderer of its own when the prefab has none);
+		// without one, the prefab's own objects, which for one without a model is nothing.
+		var previewPath = modelPath ?? IconModel();
+		if ( previewPath is not null )
+			builder = builder.WithMetadata( "PreviewModel", $"mount://{Host.Ident}/{previewPath}.vmdl" );
 
 		using ( builder.Scope() )
 		{
@@ -80,6 +86,13 @@ sealed class WeaponPrefabLoader( WeaponDescription weapon ) : ItemPrefabLoader
 		(weapon.Title, weapon.PickupModel ?? (Host.Decls.Models.GetValueOrDefault( weapon.WorldModel ?? "" ) is { } decl ? Host.Decls.Resolve( decl ).Mesh : null));
 
 	protected override void Build( GameObject root ) => root.AddComponent<Doom3Weapon>().Configure( Host, weapon );
+
+	/// <summary>
+	/// The fists have no item and no model in the world in the game (def/weapon_fists.def: model_view only), so their icon
+	/// is drawn from their first-person model, the mount's choice (play-test fixes round 1: the tile was empty).
+	/// </summary>
+	protected override string IconModel() =>
+		Host.Decls.Models.GetValueOrDefault( weapon.ViewModel ?? "" ) is { } decl ? Host.Decls.Resolve( decl ).Mesh : null;
 }
 
 /// <summary>

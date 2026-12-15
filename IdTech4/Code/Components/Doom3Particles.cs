@@ -184,6 +184,7 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		int now = Now;
 		float timeOffset = TimeOffset, diversity = Diversity, stopTime = StopTime;
 		var color = EntityColor;
+		float[] parms = null;
 		if ( Entity is { } entity )
 		{
 			// A map entity's parms, which scripts, targets and activation change on the host and clients are sent
@@ -193,15 +194,26 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 					draw.Clear();
 				return;
 			}
-			var parms = Components.Get<Doom3ShaderParms>() is { } shaderParms ? shaderParms.ParmsAt( GameTime ) : spawnParms ??= Doom3ShaderParms.SpawnParms( entity );
+			parms = Components.Get<Doom3ShaderParms>() is { } shaderParms ? shaderParms.ParmsAt( GameTime ) : spawnParms ??= Doom3ShaderParms.SpawnParms( entity );
 			timeOffset = parms[4];
 			diversity = parms[5];
 			stopTime = parms[8];
 			color = new Color( parms[0], parms[1], parms[2], parms[3] );
 		}
+		else
+		{
+			parms = ownParms;
+			for ( int i = 0; i < parms.Length; i++ )
+				parms[i] = Expression.DefaultParm( i );
+			(parms[0], parms[1], parms[2], parms[3]) = (color.r, color.g, color.b, color.a);
+			parms[4] = timeOffset;
+			parms[5] = diversity;
+			parms[8] = stopTime;
+		}
 		MakeDraws();
 		var tx = WorldTransform.WithScale( 1 );
 		var context = Doom3ParticleSystem.Context( tx, color );
+		float clockOffset = ClockOffset();
 		for ( int i = 0; i < draws.Count; i++ )
 		{
 			var draw = draws[i];
@@ -210,8 +222,26 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 			if ( scratch.Count == 0 )
 				draw.Clear();
 			else
-				draw.Set( scratch, tx, context, decl.DepthHack );
+				draw.Set( scratch, tx, context, decl.DepthHack, parms, clockOffset );
 		}
+	}
+
+	/// <summary>Parms 0 to 11 of a system that isn't a map entity, from its properties (kept, not made every frame).</summary>
+	readonly float[] ownParms = new float[Expression.ParmCount];
+
+	/// <summary>
+	/// The clock it's drawn by less the scene's time, in seconds: what makes the time its materials read that clock, so that
+	/// <c>time + parm4</c> is the time since parm 4 was set (see <see cref="Doom3ParticleDraw"/>'s live materials).
+	/// </summary>
+	float ClockOffset()
+	{
+		if ( FixedTimeMs is { } fixedMs )
+			return (float)(fixedMs * 0.001 - Time.NowDouble);
+		if ( Clock is { } clock )
+			return (float)(clock() * 0.001 - Time.NowDouble);
+		if ( Entity is not null && Doom3ScriptSystem.Get( Scene ) is { } system )
+			return (float)(system.GameTimeAt( Time.NowDouble ) * 0.001 - Time.NowDouble);
+		return 0;
 	}
 
 	/// <summary>

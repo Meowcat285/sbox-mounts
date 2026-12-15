@@ -70,7 +70,60 @@ public sealed class Doom3ParticleDraw : IDisposable
 			// Added the same way as the sprites add (see AddExponent); anything else as the shader turns it
 			if ( OnlyAdds( decl ) )
 				mesh.AddExponent = AddExponent;
+			// The declaration as written: FindMaterial's has the default parms folded in (boomboom's condition read time < 1)
+			if ( mount.Decls.FindDeclaredMaterial( stage.Material ) is { HasParms: true } declared )
+				parmDecl = declared;
 		}
+	}
+
+	/// <summary>
+	/// The stage's material when it reads the parms of what it's drawn on, which its quads are then drawn with as a
+	/// <see cref="LiveMaterial"/> of this draw's own (<see cref="SetParms"/>). The game draws a <c>.prt</c> model's quads
+	/// with its render entity's parms and the view's time: dhewm3's particle trace of the BFG overcharge (play-test fixes
+	/// round 1) gives <c>bigexplosion</c>'s stages parms 1 1 1 1 -4.016 at view time 4016, so its fireball material
+	/// <c>models/weapons/rocketlauncher/boomboom</c>, shown while <c>( time + parm4 ) * 1 &lt; 1.0</c>, draws for the first
+	/// second. Drawn with the shared material (parm 4 at 0, the scene's time) the fireball never showed. Seven stage
+	/// materials of the two games' particles read parms (14 uses: boomboom in bigexplosion, hugeexplosion and
+	/// tankexplosion; duffybolt, duffyboltfade, grabber1, grabber2 by parm 5; p_lightning6 by parms 0-2 and 4; vp2 by 3).
+	/// </summary>
+	MaterialDecl parmDecl;
+	LiveMaterial live;
+	readonly float[] liveParms = new float[Expression.ParmCount];
+	float liveOffset;
+
+	/// <summary>
+	/// How far the time offset may drift before the live material is given it again, as <see cref="Doom3ModelParms"/>'s.
+	/// </summary>
+	const float TimeOffsetSlack = 0.02f;
+
+	/// <summary>
+	/// The parms of the system it belongs to and the offset that makes its material's time the system's clock (seconds,
+	/// the clock less the scene's time), for a stage whose material reads parms; does nothing for the others.
+	/// </summary>
+	void SetParms( float[] parms, float timeOffset )
+	{
+		if ( parmDecl is null || parms is null || mesh is null )
+			return;
+		bool changed = live is null || MathF.Abs( timeOffset - liveOffset ) >= TimeOffsetSlack;
+		for ( int i = 0; i < liveParms.Length; i++ )
+		{
+			float value = i < parms.Length ? parms[i] : Expression.DefaultParm( i );
+			if ( liveParms[i] != value )
+			{
+				liveParms[i] = value;
+				changed = true;
+			}
+		}
+		if ( !changed )
+			return;
+		liveOffset = timeOffset;
+		if ( live is null )
+		{
+			live = LiveMaterial.Build( mount, parmDecl, liveParms, timeOffset );
+			mesh.Material = live.Material;
+		}
+		else if ( live.Update( mount, parmDecl, liveParms, timeOffset ) )
+			mesh.Material = live.Material;
 	}
 
 	/// <summary>Whether every stage of the material that's drawn is added (<c>gl_one, gl_one</c>).</summary>
@@ -203,7 +256,9 @@ public sealed class Doom3ParticleDraw : IDisposable
 	/// <summary>Profiler scope for handing a stage's particles to its draw, per stage per frame.</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeSet = new( "Doom3ParticleDraw.Set" );
 
-	internal void Set( List<ParticleGen> particles, Transform entity, in ParticleContext context, float depthHack = 0 )
+	// parms: the system's parms 0 to 11, for a stage whose material reads them (null: the material's own); timeOffset with
+	// them: the system's clock less the scene's time, in seconds.
+	internal void Set( List<ParticleGen> particles, Transform entity, in ParticleContext context, float depthHack = 0, float[] parms = null, float timeOffset = 0 )
 	{
 		using var profile = ScopeSet.Start();
 		if ( mesh is not null )
@@ -211,7 +266,10 @@ public sealed class Doom3ParticleDraw : IDisposable
 			if ( DebugHide == 2 )
 				mesh.Clear();
 			else
+			{
+				SetParms( parms, timeOffset );
 				mesh.Set( particles, entity, context, depthHack, owner.Scene.Camera );
+			}
 			return;
 		}
 		if ( effect is null )
@@ -286,6 +344,8 @@ public sealed class Doom3ParticleDraw : IDisposable
 	{
 		mesh?.Delete();
 		mesh = null;
+		live?.Release();
+		live = null;
 		holder?.Destroy();
 		holder = null;
 		effect = null;
@@ -300,8 +360,14 @@ public sealed class Doom3ParticleDraw : IDisposable
 /// </summary>
 internal sealed class Doom3ParticleMesh : SceneCustomObject
 {
-	readonly Material material;
+	Material material;
 	readonly ParticleStage stage;
+
+	/// <summary>What its quads are drawn with: the stage's material, or a live one with its system's parms.</summary>
+	public Material Material
+	{
+		set => material = value;
+	}
 	ParticleGen[] particles = [];
 	int count;
 	Transform entity;
