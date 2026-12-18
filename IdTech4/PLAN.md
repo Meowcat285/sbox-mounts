@@ -4453,7 +4453,7 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 - **`idTarget_EndLevel`** (base `gamex86.dll` 0x1009a9f0; d3xp 0x100af848 to 0x100af8c5) reads `endOfGame`, `nextMap` and `devmap`.
   - `endOfGame`: sets `g_nightmare 1` (0x1009aa61) and asks the session for `disconnect` (0x1009aa69).
   - Otherwise it asks for `map <nextMap>`, or `devmap` with the `devmap` key (0x1009ab40 to 0x1009abb6). With no `nextMap` it prints a warning.
-  - `guiName` is only editor help in `def/target.def`. Neither dll contains the string and no map sets the key, so package 3b has nothing to draw for it.
+  - `guiName` is only editor help in `def/target.def`. Neither dll has the key (d3xp's one match for the text is the script event `guiNamedEvent`) and no map sets it, so package 3b has nothing to draw for it.
 - **What carries** (dhewm3, `doom3-player-state`, mostly with `maplogic 0`): health, armor, every ammo type, weapons, the weapon in hand, items such as keycards, PDAs, videos, emails and level triggers. Powerups are gone on arrival. Stamina isn't in what's saved.
   - Base saves no clips. The total counts the clip, and the weapon in hand arrives refilled from it: a machine gun with 56 in the clip and 91 in all arrived with 60 and 91.
   - Resurrection of Evil saves clips (`clip%i`, d3xp 0x1007aea5, restored at 0x10094332).
@@ -4573,7 +4573,7 @@ The stall after 3 to 4 loads is gone, but every map visited stays loaded, and th
 - On an ordinary map change Sandbox leaves players where they were, so they fall if the new map has no floor there. A failed change does the same to the host's player once it's let go.
 - The game raises the weapon again on arrival; here it just stays in hand. A soul cube or grabbed object in use during the change wasn't tested.
 - A late joiner on delta2b faced yaw 0 and not the start's -90. Sandbox spawns them, and the cause wasn't looked into.
-- The level trigger list is one per session, not per player, and fires once per map start, with the host's player as activator.
+- The level trigger list is one per session, not per player, and fires once per map start, with the host's player as activator. Nothing clears it: a host that starts the campaign over without leaving the session keeps the old entries, which go off again on recycling2. What the game does with its list on a fresh `map` command wasn't checked.
 - Assumed: level names compare without case; weapons that aren't in hand refill their clips as the one in hand does.
 - The game clock goes on across maps where the game's starts again at 0, and `doom_main` isn't run (both as before).
 - Not tested: a real artifact power (the test set the power's end time directly), removing a projectile in flight, whether the reset `global_flashlight_intensity` reaches a client's weapon scripts (the clients had none running), a player dead during the change, and a client joining while the map changes.
