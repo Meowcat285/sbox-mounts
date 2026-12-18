@@ -25,7 +25,18 @@ public sealed partial class Doom3Weapon
 	const int Helltime = 5;
 
 	/// <summary>Which powerups its holder has on, bit by number, as the host last set it (see <see cref="Doom3Powers.UpdateHost"/>).</summary>
-	[Sync( SyncFlags.FromHost )] public int PowerupsOn { get; set; }
+	[Sync( SyncFlags.FromHost ), Change( nameof( OnPowerupsOnChanged ) )] public int PowerupsOn { get; set; }
+
+	/// <summary>
+	/// Seen by every machine (<see cref="Doom3Powers.PowersOf"/> and its own player's effects read only the artifacts it
+	/// knows): a carried artifact never taken out on a client stays disabled there, so <see cref="OnEnabled"/> never added
+	/// it, and a client who dropped the one they fired lost their own power's effects while the host kept the power.
+	/// </summary>
+	void OnPowerupsOnChanged( int before, int now )
+	{
+		if ( now != 0 && IsArtifact )
+			Doom3Powers.Get( Scene )?.AddArtifact( this );
+	}
 
 	SoundHandle helltimeLoop;
 

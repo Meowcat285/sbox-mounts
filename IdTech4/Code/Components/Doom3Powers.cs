@@ -42,7 +42,12 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeLocal = new( "Doom3Powers.UpdateLocal" );
 
-	/// <summary>Artifacts that have been taken out at least once (powers are only given by firing one), on every machine.</summary>
+	/// <summary>
+	/// Artifacts that have been taken out at least once, or whose synced mask has been on here (one carried but never taken
+	/// out on a client stays disabled there), on every machine. A late joiner doesn't hear of masks already on when it
+	/// joined (no change callback while an object loads), which only leaves out other players' artifacts: nothing a client
+	/// reads (its own player's effects, its own melee) needs those.
+	/// </summary>
 	readonly HashSet<Doom3Weapon> artifacts = [];
 
 	PlayerController spedUp;
