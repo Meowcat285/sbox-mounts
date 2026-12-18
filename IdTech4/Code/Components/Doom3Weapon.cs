@@ -391,9 +391,37 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>The HUD of this machine's player's weapon (BaseCombatWeapon calls it each frame it's held): the game's crosshair GUI, see <see cref="Doom3Crosshair"/>.</summary>
 	public override void DrawHud( Painter painter, Vector2 crosshair )
 	{
-		if ( IsActive && IsHeld )
+		// Hidden whenever Sandbox hides its own (BaseSandboxWeapon.DrawHud): the crosshair setting off, photo mode, driving or
+		// a camera view. Sandbox keeps it in third person, so the mount does too (the user's choice, 2026-12-18; the game has
+		// none there).
+		if ( IsActive && IsHeld && GameShowsCrosshair() )
 			Doom3Crosshair.Get( Scene )?.Want( this, crosshair );
 	}
+
+	/// <summary>
+	/// The game's own <c>Hud.IsVisible( HudElement.Crosshair )</c> where it has one (Sandbox: game/addons/sandbox/Code/Utility/HUD.cs),
+	/// found through the type library as the mount can't name the game's types (as <see cref="Doom3Ammo.GiveAmmo"/>); a game
+	/// without it shows the crosshair.
+	/// </summary>
+	static bool GameShowsCrosshair()
+	{
+		if ( !crosshairQueryFound )
+		{
+			crosshairQueryFound = true;
+			var element = TypeLibrary.GetType( "HudElement" );
+			if ( element?.TargetType is { IsEnum: true } enumType && Enum.TryParse( enumType, "Crosshair", out var value ) )
+			{
+				crosshairElement = value;
+				crosshairQuery = TypeLibrary.GetType( "Hud" )?.Methods.FirstOrDefault( x => x.Name == "IsVisible" && x.IsStatic
+					&& x.ReturnType == typeof( bool ) && x.Parameters.Length == 1 && x.Parameters[0].ParameterType == enumType );
+			}
+		}
+		return crosshairQuery is null || crosshairQuery.InvokeWithReturn<bool>( null, [crosshairElement] );
+	}
+
+	static bool crosshairQueryFound;
+	static MethodDescription crosshairQuery;
+	static object crosshairElement;
 
 	// The script reloads, not the base.
 	public override bool CanReload() => false;

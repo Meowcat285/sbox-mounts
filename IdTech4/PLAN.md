@@ -2676,6 +2676,10 @@ Scratch `playtest2\`. The open items of round 1. Every game fact says where it c
 - No user process touched. Closed by PID: my editors (37040, 32224, 23388, 34424), the HEAD~2 editor 42224, packaged hosts 46496, 17368 and 33960, and clients 33112, 35028, 2916 and 38008. The scratch worktree `playtest2\headwt` was removed.
 - dhewm3 configs checked after every run; never changed.
 
+#### User decisions (2026-12-18)
+- The grabber spinner stays round (dhewm3 stretches it at 16:9).
+- The Doom 3 crosshair follows Sandbox: shown in third person as Sandbox shows its own, hidden whenever Sandbox hides its own (crosshair setting off, photo mode, driving, a camera view) through Sandbox's Hud.IsVisible(HudElement.Crosshair), found through the type library (Doom3Weapon.GameShowsCrosshair). Built, not run.
+
 ### Play-test fixes, round 1 (2026-12-14; committed, not finished)
 
 Scratch `playtest1\`. Seven defects from the user's play-test. Every game fact says where it came from: dhewm3 (a tool run, `playtest1\dh\*`), data (the games' `.pk4` defs, scripts, guis, materials), the disassembly (base `pdafix\gamex86_all.txt`, d3xp `p2close3\r4\d3xp_all.txt`), or inferred. Build 0 errors, 89 warnings, as before.
