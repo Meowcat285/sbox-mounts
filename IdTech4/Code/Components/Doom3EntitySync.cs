@@ -41,12 +41,13 @@ namespace IdTech4;
 /// runs (<see cref="Doom3Spawner"/>): its number, then how many keys it was made from (int) and each key and value (strings);
 /// a client builds it if it hasn't already. A client that joins gets these first. Removing one sends 3, after which nothing
 /// is kept of it. 13, the model <c>setModel</c> gave an entity: number, then the model's name (string). 14, the host's map:
-/// a number (0, unused), its worldspawn's map name and the path its MapInstance loads it by (strings), then that
-/// MapInstance's object id (a Guid, empty without one); first in a whole state, in the first message after the host's map
-/// started or went, and with every game clock. An empty name says the host holds no Doom 3 map now (it left it), the path
-/// being what its MapInstance loads instead. 15, a key set while the game runs (<see cref="SetKey"/>): number, key and
-/// value (strings); a joiner gets every such key's last value, after the entity's place. 16, an fx entity's state: number,
-/// then its state as bytes (see <see cref="Doom3Fx.Write(ref ByteStream)"/>), sent whole whenever the host starts or stops it.
+/// a number (1 when the load is a level change, see <see cref="Doom3LevelChange"/>, else 0), its worldspawn's map name and
+/// the path its MapInstance loads it by (strings), then that MapInstance's object id (a Guid, empty without one); first in
+/// a whole state, in the first message after the host's map started or went, and with every game clock. An empty name says
+/// the host holds no Doom 3 map now (it left it), the path being what its MapInstance loads instead. 15, a key set
+/// while the game runs (<see cref="SetKey"/>): number, key and value (strings); a joiner gets every such key's last value,
+/// after the entity's place. 16, an fx entity's state: number, then its state as bytes (see
+/// <see cref="Doom3Fx.Write(ref ByteStream)"/>), sent whole whenever the host starts or stops it.
 /// </para>
 /// <para>
 /// The host's map can change while clients are connected (its MapInstance given another map). The engine doesn't tell
@@ -58,7 +59,9 @@ namespace IdTech4;
 /// Doom 3 map yet (it joined while the host's MapInstance held another map or none) finds the MapInstance by the id in
 /// record 14. When the host's Doom 3 map goes, the clients' MapInstances are given what the host's loads now (nothing, or
 /// another map), so they drop theirs too. A client with no MapInstance (a mount scene played directly, see
-/// <see cref="Doom3MapSource"/>) can't follow; its host can't change maps without changing scenes either.
+/// <see cref="Doom3MapSource"/>) can't follow; its host can't change maps without changing scenes either. On a level
+/// change each machine holds its own players while the maps change and then puts them at the new map's start, a client
+/// once its map is matched with the host's load; a client that joins after the change isn't moved.
 /// </para>
 /// </remarks>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -251,6 +254,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	Doom3Entity hostWorld;
 
 	/// <summary>
+	/// On the host: whether the map load now is a level change (record 14's number is 1), and whether the next one will be
+	/// (<see cref="LevelChangeStarted"/>).
+	/// </summary>
+	bool mapIsLevelChange, levelChangeNext;
+
+	/// <summary>
 	/// On a client: the host's map load as its last message said, and that map's name and path once a record 14 said them
 	/// (null until then; the name empty when the host holds no Doom 3 map), and the host's MapInstance's object.
 	/// </summary>
@@ -267,6 +276,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// <summary>On a client: this machine's worldspawn, and whether its MapInstance was told to load the host's map.</summary>
 	Doom3Entity world;
 	bool switching, warnedNoInstance;
+
+	/// <summary>
+	/// On a client: whether the host's load changed since the last record 14 from a load this machine knew, so a record 14
+	/// that says level change moves this machine's players; and the load whose map they wait for (-1 none).
+	/// </summary>
+	bool loadChanged;
+	int levelChangeLoad = -1;
 
 	readonly Dictionary<int, Tracked> tracked = [];
 	readonly List<Change> changes = [];
@@ -442,6 +458,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		mapLoad++;
 		mapName = "";
 		mapPath = path;
+		mapIsLevelChange = levelChangeNext = false;
 		Queue( MapChange() );
 	}
 
@@ -451,7 +468,16 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			&& Sandbox.Mounting.Directory.Get( ident ) is IdTech4Mount;
 
 	/// <summary>On the host: record 14 for the map it's on (see the class).</summary>
-	Change MapChange() => new( MapTag, 0, false, 0 ) { Text = mapName, Path = mapPath, Instance = mapInstance };
+	Change MapChange() => new( MapTag, mapIsLevelChange ? 1 : 0, false, 0 ) { Text = mapName, Path = mapPath, Instance = mapInstance };
+
+	/// <summary>
+	/// On the host: its map is about to go for the next map of a level change (<see cref="Doom3LevelChange"/>), so the load
+	/// that the next map starts tells clients to move their players to its start.
+	/// </summary>
+	internal void LevelChangeStarted() => levelChangeNext = true;
+
+	/// <summary>On the host: the next map of a level change never came, so the next load is an ordinary one.</summary>
+	internal void LevelChangeFailed() => levelChangeNext = false;
 
 	/// <summary>Drops everything known of the map's entities.</summary>
 	void Forget()
@@ -473,6 +499,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( !IsAuthority || Scene.IsEditor )
 			return;
 		mapLoad++;
+		mapIsLevelChange = levelChangeNext;
+		levelChangeNext = false;
 		hostWorld = world;
 		mapName = world.MapName ?? "";
 		// The path that this machine's MapInstance loaded it by, which a client's MapInstance can load too; else the scene
@@ -491,6 +519,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	void HostMapChanged( int load )
 	{
+		loadChanged = hostLoad >= 0;
 		hostLoad = load;
 		hostMapName = hostMapPath = null;
 		if ( builtLoad >= 0 && builtLoad != load )
@@ -545,6 +574,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( hostHasMap && world.IsValid() && builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) && IsOfMount( hostMapPath, world.Mount ) )
 		{
 			builtLoad = hostLoad;
+			if ( levelChangeLoad == hostLoad )
+			{
+				levelChangeLoad = -1;
+				Doom3LevelChange.Get( Scene )?.Arrived( world );
+			}
 			return;
 		}
 		// The host has no Doom 3 map and neither has this machine: nothing to follow (other maps are the engine's business),
@@ -1270,7 +1304,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				}
 				if ( tag == MapTag )
 				{
-					stream.Read<int>();
+					// A level change that this machine saw happen: its own players wait for the next map and then go to its
+					// start. One that joins later is placed by Sandbox, as on any map.
+					bool levelChange = stream.Read<int>() != 0;
+					if ( levelChange && loadChanged && levelChangeLoad != load )
+					{
+						levelChangeLoad = load;
+						Doom3LevelChange.Get( Scene )?.Leaving();
+					}
+					loadChanged = false;
 					hostMapName = stream.Read<string>() ?? "";
 					hostMapPath = stream.Read<string>() ?? "";
 					hostInstance = stream.Read<Guid>();

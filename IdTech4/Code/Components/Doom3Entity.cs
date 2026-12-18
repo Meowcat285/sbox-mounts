@@ -234,6 +234,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				Doom3EntitySync.Get( Scene )?.SpawnTimeSet( this );
 			}
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
+			Doom3LevelChange.Get( Scene )?.MapStarted( this );
 		}
 	}
 

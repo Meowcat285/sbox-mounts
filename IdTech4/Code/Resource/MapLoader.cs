@@ -79,6 +79,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	int lightCount;
 
+	/// <summary>Whether the map's first info_player_start has been made (see AddEntity).</summary>
+	bool startPlaced;
+
 	Decls Decls => mount.Decls;
 
 	MapBatches batches;
@@ -654,7 +657,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var spawn = new GameObject( true, entity.ToString() );
 			spawn.WorldPosition = entity.Origin;
 			spawn.WorldRotation = Rotation.FromYaw( entity.Float( "angle" ) );
-			spawn.AddComponent<SpawnPoint>();
+			var point = spawn.AddComponent<SpawnPoint>();
+			// The game starts a single player at the map's first info_player_start (base gamex86.dll 0x100393df), so that one
+			// comes first for Sandbox's spawns and for a level change's, then the places that Doom3LevelChange adds around it
+			// (priority 1), then any other start. The multiplayer maps have one too, besides their info_player_deathmatch:
+			// there all stay equal, or Sandbox would use that one spot whenever it's free.
+			if ( !startPlaced && !map.Entities.Any( x => string.Equals( x.ClassName, "info_player_deathmatch", StringComparison.OrdinalIgnoreCase ) )
+				&& className.Equals( "info_player_start", StringComparison.OrdinalIgnoreCase ) )
+			{
+				startPlaced = true;
+				point.Priority = 2;
+			}
 			return spawn;
 		}
 
@@ -868,7 +881,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 			case "idTarget" or "idTarget_Remove" or "idTarget_Show" or "idTarget_LockDoor" or "idTarget_SetKeyVal" or "idTarget_CallObjectFunction"
 				or "idTarget_EnableLevelWeapons" or "idTarget_RemoveWeapons" or "idTarget_Tip" or "idTarget_GiveEmail" or "idTarget_GiveSecurity"
-				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idObjective" or "idObjectiveComplete"
+				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idTarget_EndLevel" or "idObjective" or "idObjectiveComplete"
 				or "idTarget_SetShaderParm" or "idTarget_SetShaderTime" or "idTarget_FadeEntity" or "idTarget_LightFadeIn" or "idTarget_LightFadeOut":
 				go ??= Place( entity, false );
 				behavior = go.AddComponent<Doom3Target>();

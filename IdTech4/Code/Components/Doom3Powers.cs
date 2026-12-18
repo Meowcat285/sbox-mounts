@@ -161,6 +161,21 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 		}
 	}
 
+	/// <summary>
+	/// On the host: every player's powers end now, with helltime's stop sound, as on a level change (the game carries no
+	/// powerup to the next map; dhewm3, erebus1 to erebus2 with berserk on).
+	/// </summary>
+	internal void EndAll()
+	{
+		if ( !Networking.IsHost )
+			return;
+		foreach ( var powers in owned.Values )
+			for ( int i = 0; i < powers.Ends.Length; i++ )
+				if ( powers.Ends[i] > 0 )
+					powers.Ends[i] = float.Epsilon;
+		UpdateHost();
+	}
+
 	/// <summary>The powers on for whoever <paramref name="actor"/> is (its artifacts' synced mask), as bits by number.</summary>
 	public static int PowersOf( GameObject actor )
 	{

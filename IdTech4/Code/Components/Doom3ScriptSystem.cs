@@ -1045,10 +1045,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>
 	/// A map's worldspawn is going (the map is unloaded or replaced): every thread its map started ends, along with the
-	/// threads those started. The game loads its scripts again for each map; the mount keeps one runtime per mount and scene,
-	/// so a second map or something outside any map keeps running. The scripts' global variables aren't reset (assumed
-	/// harmless: map scripts set theirs in main).
+	/// threads those started. When it was the last map of its mount here, the scripts' global variables go back to their
+	/// defaults too, as in the game. With another map of that mount still here they stay, as both maps use them.
 	/// </summary>
+	/// <remarks>
+	/// The game resets its program at map shutdown (base gamex86.dll 0x10041f05 calls 0x101406f0). dhewm3 showed it in base
+	/// and Resurrection of Evil (2026-12-18, a target_endLevel to the same map): a counter and a string were back to 0 and
+	/// "", global_flashlight_intensity to 1, and a looping thread was gone. The game ends every thread there; here those of
+	/// what's in no map go on, as what they belong to stays (see <see cref="WorldOf"/>).
+	/// </remarks>
 	internal void MapGone( Doom3Entity world )
 	{
 		worlds.Remove( world );
@@ -1058,8 +1063,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		// The mount's materials that read them go back to 0 for the next map.
 		globalsDirty = true;
 		int killed = 0;
-		foreach ( var runtime in runtimes.Values )
+		foreach ( var (ident, runtime) in runtimes )
+		{
 			killed += runtime.KillOwnedBy( world );
+			if ( string.Equals( world.Mount, ident, StringComparison.OrdinalIgnoreCase )
+				&& !worlds.Any( x => x.IsValid() && string.Equals( x.Mount, ident, StringComparison.OrdinalIgnoreCase ) ) )
+				runtime.ResetGlobals();
+		}
 		// What its entities posted goes with them: an event whose owner is gone is dropped when it comes due.
 		posted.RemoveAll( x => x.Owner is not null && !x.Owner.IsValid() );
 		if ( killed > 0 )

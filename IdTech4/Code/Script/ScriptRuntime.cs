@@ -192,6 +192,12 @@ public sealed partial class ScriptRuntime
 	bool inFrame;
 	int frameNow;
 
+	/// <summary>
+	/// Put every global variable back to its value from the compiler, as the game does when a map shuts down (base
+	/// gamex86.dll 0x101406f0, which copies each variable's default back at 0x101409c1).
+	/// </summary>
+	public void ResetGlobals() => Program.InitialGlobals.CopyTo( Globals, 0 );
+
 	/// <summary>End every thread that belongs to an owner (see <see cref="ScriptThread.Owner"/>), as when its map goes.</summary>
 	public int KillOwnedBy( object owner )
 	{

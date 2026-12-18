@@ -306,6 +306,22 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		}
 	}
 
+	/// <summary>
+	/// On the host, on a base game level change: the clip is filled from what's carried, which stays the same in all. Base
+	/// saves no clips for the next map, and what it saves of each ammo type counts the clip, so the weapon comes back with
+	/// as full a clip as that allows (dhewm3, alphalabs4 to enpro: a machine gun with 56 in the clip and 91 in all arrived
+	/// with 60 and 91). Only the weapon in hand was seen; the others are assumed to do the same.
+	/// </summary>
+	internal void FillClipFromCarried()
+	{
+		if ( !Networking.IsHost || !UsesPrimaryClip || PrimaryAmmoType is null )
+			return;
+		int clip = Math.Max( Clip1, 0 );
+		int moved = base.TakeReserveAmmo( PrimaryAmmoType, Math.Max( ClipMaxSize - clip, 0 ) );
+		if ( moved > 0 )
+			Clip1 = clip + moved;
+	}
+
 	/// <summary>What the owner moved into the clip (the reserve it came from is taken through the inventory's own RPC).</summary>
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostLoadClip( int amount )

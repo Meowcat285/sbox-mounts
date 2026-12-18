@@ -19,8 +19,9 @@ namespace IdTech4;
 /// <c>_LightFadeOut</c>: see each one's method.</item>
 /// <item><c>idTarget_CallObjectFunction</c> (0x10099d90): every target with a script object runs that object's
 /// function named by the <c>call</c> key on itself, at once (idThread::Start). Targets without an object are skipped.</item>
+/// <item><c>idTarget_EndLevel</c> and <c>idTarget_LevelTrigger</c>: see <see cref="Doom3LevelChange"/>.</item>
 /// <item>The player's (<c>idTarget_EnableLevelWeapons</c>, <c>_RemoveWeapons</c>, <c>_Tip</c>, <c>_GiveEmail</c>,
-/// <c>_GiveSecurity</c>, <c>_SetPrimaryObjective</c>, <c>_EnableStamina</c>, <c>_LevelTrigger</c>, <c>idObjective</c>,
+/// <c>_GiveSecurity</c>, <c>_SetPrimaryObjective</c>, <c>_EnableStamina</c>, <c>idObjective</c>,
 /// <c>idObjectiveComplete</c>): nothing, as the host game's player has none of that.</item>
 /// </list>
 /// They run on the host; what they change reaches clients through <see cref="Doom3EntitySync"/>.
@@ -70,6 +71,12 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 				break;
 			case "idTarget_CallObjectFunction":
 				CallObjectFunction( entity, scripts );
+				break;
+			case "idTarget_EndLevel":
+				Doom3LevelChange.Get( Scene )?.EndLevel( entity );
+				break;
+			case "idTarget_LevelTrigger":
+				Doom3LevelChange.Get( Scene )?.AddLevelTrigger( entity );
 				break;
 			case "idTarget_SetShaderParm":
 				SetShaderParm( entity );

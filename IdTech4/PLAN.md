@@ -4412,6 +4412,173 @@ the BFG radius damage/knockback against the game.
 - **Sandbox saves (user, 2026-12-08):** none of the mount's state is kept when the user saves in Sandbox's game mode. Not looked into. Likely why: the map is built at run time on each machine from the game's files, so a save has to record what changed, not the objects themselves. That means the Doom 3 map, the VM (threads, their stacks and waits, globals, entity variables), movers and doors mid-move, lights' state and parms, GUI state, items taken, entities spawned or removed at run time, and weapons and ammo. On load the save would rebuild the map, then apply all of that. To look at first: how Sandbox's save system stores a scene, and what GoldSrc's mount does (`SaveSystem`).
 - **Checkpoints later**, using GoldSrc's `SaveSystem` lookup by name. The VM state has to be saveable for this, which is why Phase 1 keeps it plain data.
 
+### Running Phase 3 (plan, 2026-12-18)
+
+Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package writes and tests the code, and multiplayer (host, client, late joiner) is a landing condition for each package.
+
+**One change from the plan above:** multiplayer level changes swap the map in place, the same as solo, instead of `Game.Load( Game.Ident, keepClients: true )`. Clients already follow a host's map change in place (record 14, verified 2026-12-05 with two clients and late joiners), and swapping in place keeps every player, their Sandbox inventory and `Doom3Progression`, which a reload would rebuild from nothing. `Game.Load` stays the fallback if package 3a finds a reason it's needed.
+
+**Packages, in order:**
+
+1. **3a, `target_endLevel` and what carries over.**
+   - Facts first, from base and d3xp `gamex86.dll`: what `idTarget_EndLevel` does on activation with `nextMap`, `guiName` and `endOfGame`; what the player keeps between maps; what `levelTriggers` (`idTarget_LevelTrigger`) is for; whether script globals reset on a map change (open since Phase 1, package 1). `doom3-player-state` gives the carried state per transition.
+   - The level change itself: solo and multiplayer, every player placed at the next map's start, mount-side per-player state kept or reset as the game does.
+   - The map order for all 40 maps from `nextMap` keys and mapDefs, with each map's exit checked.
+   - A chain of five or more map changes in one session, to see whether the "out of storage texture slots" stall (Phase 1, package 1) still happens. If it does, it's fixed here or in a package of its own before 3b.
+   - **Done 2026-12-18, section below.** The old stall is gone, but maps stay loaded after they're left; that's package 3a2.
+2. **3a2, unloading maps** (added 2026-12-18; not started, waits for the user): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
+3. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
+4. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
+5. **3d, checkpoints**, on top of 3c.
+
+### Package 3a: `target_endLevel` and what carries over (2026-12-18; committed)
+
+`target_endLevel` goes to its `nextMap`, in place, solo and in multiplayer. Nothing from `Game.Load` was needed. One part of the package is open: maps stay loaded after they're left, and the engine runs out of textures after 35 different maps in one session (see "The leak").
+
+#### Code
+
+- `Components/Doom3LevelChange.cs` (new): a `GameObjectSystem` that runs the change.
+  - The host checks `nextMap` against the mount's files, waits for the next update, ends powers, removes projectiles in flight, fills the clips (base only) and gives the MapInstance the next map. Further requests are ignored until that map has started, or for 180 s. After that the change counts as failed: players are let go, and the next map change is an ordinary one again.
+  - Every machine holds its own players where they are while there's no map (players are simulated by their owner), then puts them at the first `info_player_start`, facing its `angle`, with no velocity. The host does this when its worldspawn has started, a client when its map is matched with the host's load.
+  - Players get one spot each, numbered by connection id. The places are found by walking a standing player's hull outward from the start, 8 units a step, so every machine works out the same list. Where too few fit taking the nearest first, they're taken from a corner on. (Fixed rings were tried first: alphalabs2's small start room put two clients on one spot.)
+  - When a single-player map starts, the host adds spawn points at up to 15 more of these places. Sandbox spawns a joiner at the first spawn point with nobody on it, and at the first of all when none is free; with the one `info_player_start` of these maps, a third player joining delta2b was spawned inside the two already there.
+  - The session's level triggers are kept here and fired when a map of their name starts, with `Doom3ScriptSystem.LocalPlayer` as activator (on a dedicated host, the first player).
+- `Doom3EntitySync`: record 14's number, unused until now, is 1 for a level change. A client that was already on the host's previous load moves its players; a late joiner is spawned by Sandbox as before.
+- `Doom3ScriptSystem.MapGone`, `ScriptRuntime.ResetGlobals`: when the last map of a mount goes, its scripts' globals go back to their defaults. The map's threads already ended there; threads of things in no map go on, as before. This closes the assumption open since Phase 1, package 1.
+- `MapLoader`: `idTarget_EndLevel` gets a `Doom3Target`; the first `info_player_start` has spawn priority 2, the places added around it 1 and any other start 0. Not on maps with `info_player_deathmatch`: every multiplayer map also has an `info_player_start`, and Sandbox would use that one spot whenever it's free.
+- `Doom3Target` (EndLevel and LevelTrigger cases), `Doom3Powers.EndAll`, `Doom3Weapon.FillClipFromCarried`, one call in `Doom3Entity.OnStart`.
+
+#### Facts
+
+- **`idTarget_EndLevel`** (base `gamex86.dll` 0x1009a9f0; d3xp 0x100af848 to 0x100af8c5) reads `endOfGame`, `nextMap` and `devmap`.
+  - `endOfGame`: sets `g_nightmare 1` (0x1009aa61) and asks the session for `disconnect` (0x1009aa69).
+  - Otherwise it asks for `map <nextMap>`, or `devmap` with the `devmap` key (0x1009ab40 to 0x1009abb6). With no `nextMap` it prints a warning.
+  - `guiName` is only editor help in `def/target.def`. Neither dll contains the string and no map sets the key, so package 3b has nothing to draw for it.
+- **What carries** (dhewm3, `doom3-player-state`, mostly with `maplogic 0`): health, armor, every ammo type, weapons, the weapon in hand, items such as keycards, PDAs, videos, emails and level triggers. Powerups are gone on arrival. Stamina isn't in what's saved.
+  - Base saves no clips. The total counts the clip, and the weapon in hand arrives refilled from it: a machine gun with 56 in the clip and 91 in all arrived with 60 and 91.
+  - Resurrection of Evil saves clips (`clip%i`, d3xp 0x1007aea5, restored at 0x10094332).
+  - Health and current weapon: base 0x1006f918 and 0x1006f939, restored at 0x100857a6.
+- **Stripped inventory:** `idTarget_RemoveWeapons` (base 0x1009a440) takes the weapons it names and their ammo. After delta4's, only fists, soul cube and PDA were left, through hell1 and into delta5 (with map logic off delta5 gave nothing back).
+- **Start:** the first `info_player_start` in the map file (base 0x100393df). dhewm3 put the player at the first of enpro's two.
+- **`levelTriggers`:** `idTarget_LevelTrigger` (base 0x1009a580) adds its `levelName` and `triggerName` to every player's list (0x100843b0), skipping empty ones and keeping duplicates. When a player spawns, the entries for that map are activated from last to first, with the player as activator (0x10078410). They stay in the list. Only comm1 has any in base: two, both for recycling2.
+- **Script globals and threads** reset on every map change. Base's map shutdown (0x10041f05) calls 0x101406f0, which ends the threads (0x10141590) and copies the defaults back (0x101409c1). dhewm3 showed the same reset in both games; the d3xp address wasn't looked for.
+
+#### Map order
+
+From the maps' `nextMap` keys. The `devname` numbers of the mapDefs in `def/` run in the same order (base skips 21 and 25).
+
+| # | Base map | Exit fired by | Next |
+|---|---|---|---|
+| 1 | mars_city1 | trigger_relay | mc_underground |
+| 2 | mc_underground | trigger_relay | mars_city2 |
+| 3 | mars_city2 | func_elevator | admin |
+| 4 | admin | func_static (GUI) | alphalabs1 |
+| 5 | alphalabs1 | func_static (GUI) | alphalabs2 |
+| 6 | alphalabs2 | func_static (GUI) | alphalabs3 |
+| 7 | alphalabs3 | func_static (GUI) | alphalabs4 |
+| 8 | alphalabs4 | func_static (GUI) | enpro |
+| 9 | enpro | func_static (GUI) | commoutside |
+| 10 | commoutside | func_static (GUI) | comm1 |
+| 11 | comm1 | trigger_relay | recycling1 |
+| 12 | recycling1 | func_static (GUI) | recycling2 |
+| 13 | recycling2 | func_static (GUI) | monorail |
+| 14 | monorail | func_static (GUI) | delta1 |
+| 15 | delta1 | func_static (GUI) | delta2a |
+| 16 | delta2a | trigger_multiple, trigger_relay (two exits) | delta2b |
+| 17 | delta2b | func_elevator | delta3 |
+| 18 | delta3 | func_static (GUI) | delta4 |
+| 19 | delta4 | trigger_once | hell1 |
+| 20 | hell1 | trigger_relay | delta5 |
+| 21 | delta5 | func_static (GUI) | cpu |
+| 22 | cpu | trigger_relay | cpuboss |
+| 23 | cpuboss | func_static (GUI) | site3 |
+| 24 | site3 | func_static (GUI) | caverns1 |
+| 25 | caverns1 | func_elevator | caverns2 |
+| 26 | caverns2 | func_static (GUI) | hellhole |
+| 27 | hellhole | func_cameraview_3 | end of game |
+
+| # | RoE map | Exit fired by | Next |
+|---|---|---|---|
+| 1 | erebus1 | func_mover (start_elev) | erebus2 |
+| 2 | erebus2 | func_mover (transfer_elevator) | erebus3 |
+| 3 | erebus3 | func_static (GUI) | erebus4 |
+| 4 | erebus4 | func_elevator | erebus5 |
+| 5 | erebus5 | trigger_relay | erebus6 |
+| 6 | erebus6 | trigger_relay | phobos1 |
+| 7 | phobos1 | func_static (GUI) | phobos2 |
+| 8 | phobos2 | func_static (GUI) | phobos3 |
+| 9 | phobos3 | func_static (GUI) | phobos4 |
+| 10 | phobos4 | trigger_once | deltax |
+| 11 | deltax | trigger_relay | hell |
+| 12 | hell | nrv_ending_cameraview | end of game |
+
+Base's 28th map, `pdas`, is a test map with no exit and no mapDef. Two exits are leftovers that nothing targets: cpu's `endlevel` (to cpu1_boss, which doesn't exist) and hellhole's `target_endlevel_1` (to delta5).
+
+#### Verified (packaged mount, host editor on mounttestingmap, scripted)
+
+"One player" is a hosted session with nobody else in it, unless it says offline. "By its GUI" means that a script put the player in front of the screen with its view on it, the mount's own view focus took the GUI, and the script then sent the button press that the use key sends. The GUIs and elevators needed no earlier map state.
+
+Run with the final code:
+
+- A client in delta2a's `trigger_multiple_1` (put there by script): host and client arrived on delta2b 40 units apart. A third player who joined after that was spawned 48 units from the nearest. All three machines agreed on the places, and nobody overlapped or was pushed.
+- delta2b's elevator exit, by its GUI, pressed by the third player: all three arrived on delta3, at least 40 units apart.
+- admin's GUI exit, pressed by the host, and mars_city2's elevator exit, pressed by the client: both players arrived, 40 units apart.
+- A change that fails (a map that doesn't exist, and the 180 s wait shortened by script): the warning came and the host's level change flag was cleared. The host's next ordinary map change was sent as an ordinary one and the client's player wasn't moved to the start.
+- comm1's `target_leveltrigger_2` activated twice, then recycling1, then recycling2 (ends activated by script): `map_recycling2::change2` ran (`btrigger1`, `firstroom_on1` and `speaker_291` gone, `btrigger2` and `speaker_290` still there).
+- Spawn points: delta2a 7, delta2b 9 and recycling2 17, the start included; d3dm1 keeps its 13, all of one priority.
+- Build: 0 errors, 87 warnings, as before.
+
+Run before the spawn points were added, which is all that changed in between:
+
+- alphalabs1's GUI exit, pressed by the client: both arrived on alphalabs2, 40 units apart.
+
+Run before the review's fixes as well (the failed change, the level trigger's activator):
+
+- Three players, alphalabs1 to alphalabs2 and erebus1 to erebus2, positions sampled on each machine: everyone went straight to a place of their own, 40 units apart, and wasn't pushed. On erebus2 all three rode the start's lift up. A machine gun each at 20 in the clip and 90 in reserve arrived at 60 and 50, and powers set on each player were gone.
+- Start places: all 39 campaign maps have room for four players.
+
+Run before the last changes to the start places too:
+
+- One player, mc_underground to mars_city2 with health 73, a machine gun at 47 and 40, and a changed script global: health 73, machine gun in hand at 60 and 27, the global back to its default, yaw as the start's.
+- erebus1 to erebus2 with the machine gun at 47 and 37: the same on arrival, as Resurrection of Evil keeps clips.
+- Offline (`Networking.IsActive` false): erebus2 to erebus3.
+- A `nextMap` that names the map it's on (no shipped map has one): loaded again, player at the start.
+
+Run with the first version (fixed rings, and threads of things in no map ended too):
+
+- Eight level changes in a row from mars_city1 to enpro; enpro used the same start as dhewm3.
+- hellhole's `endOfGame`: one log line, the map stays.
+
+Read, not run: a player looking at a GUI when its map goes. `Doom3GuiFocus.Unregister` drops the focus when the GUI is disabled, and focus doesn't lock the player's input.
+
+#### The leak (open)
+
+The stall after 3 to 4 loads is gone, but every map visited stays loaded, and that ends a long session. Two runs through the campaign maps in order both stopped at phobos3, the 36th different map: "Texture manager out of space! Can't allocate new texture! 32746 live" (the engine's table was full, at 65536 slots), and the map never loaded. The editor then had 15.9 GB of private memory. Loading a map again adds nothing, so either game fits in one session (27 and 12 maps), both in a row don't. It isn't new with this package, but level changes make it reachable in play.
+
+- A map adds about 800 to 1,200 textures: 4,496 live after mars_city1, 9,355 four maps later. A forced garbage collection freed none of the mount's.
+- **First cause, confirmed:** `MapLoader.kept` holds what a map's scene finds by name (2,000 to 2,900 resources a map). It's cleared in `OnSceneUnloaded`, which the engine calls only when the mount shuts down. Clearing the lists of three maps by hand freed 1,648 textures of 8x1, their light records, and about 500 materials.
+- **Second cause, not found:** the materials' 64x3 stage textures and most image textures stayed after that. Something else holds them.
+- **Why it isn't fixed here:** the engine keeps the built scene file and loads from it again without calling the mount, so clearing `kept` alone would leave a map visited twice without its lights and models. `SceneLoader` gives a mount no public way to drop the scene file. Options: give what a map makes loaders of its own (as `WeakLoader` does for models and images), so it's made again when a scene asks for it by name; or ask upstream for a way to release a mounted scene. Suggested as a package of its own before 3b, starting with the second cause.
+
+#### Not done, and assumptions
+
+- **Armor** has nowhere to go in Sandbox yet (Phase 4).
+- **`idTarget_RemoveWeapons` and `idTarget_EnableLevelWeapons`** still do nothing, so players keep their weapons through hell1.
+- **The start's own targets** aren't fired. The game's player start has some (erebus2's: `trigger_relay_41`, `trigger_fade_2`, `target_primaryobjective_1`).
+- **`endOfGame`** leaves the map running where the game goes to its menu.
+- **Exits:** fired the way the game does only on admin, alphalabs1, mars_city2 and delta2b. The other GUI and elevator exits, and every mover, relay, trigger_once and script exit, need a playthrough.
+- **delta2a's exit in play** is its second one: the teleporter scene (`delta2a_teleporter_cam_2`, then `trigger_relay_6` and `trigger_relay_140`, 6.5 s). It wasn't run. `trigger_multiple_1` is a 16-unit cube 136 units above the floor below it, so a player walking there doesn't touch it.
+- The use key itself wasn't pressed in the GUI tests. A dedicated host wasn't run, so the level trigger's fallback to the first player is only read.
+- More players than a start has free places for (delta2a has the fewest seen, 7) still share one. The added places weren't counted on every map.
+- On an ordinary map change Sandbox leaves players where they were, so they fall if the new map has no floor there. A failed change does the same to the host's player once it's let go.
+- The game raises the weapon again on arrival; here it just stays in hand. A soul cube or grabbed object in use during the change wasn't tested.
+- A late joiner on delta2b faced yaw 0 and not the start's -90. Sandbox spawns them, and the cause wasn't looked into.
+- The level trigger list is one per session, not per player, and fires once per map start, with the host's player as activator.
+- Assumed: level names compare without case; weapons that aren't in hand refill their clips as the one in hand does.
+- The game clock goes on across maps where the game's starts again at 0, and `doom_main` isn't run (both as before).
+- Not tested: a real artifact power (the test set the power's end time directly), removing a projectile in flight, whether the reset `global_flashlight_intensity` reaches a client's weapon scripts (the clients had none running), a player dead during the change, and a client joining while the map changes.
+- A client that loads so slowly that erebus2's lift has left is put where the lift was. In the test the clients had about 3 s to spare.
+
 ## Phase 4: player vitals and items
 
 - **Health:** through `Component.IDamageable` on the host's player (GoldSrc's `PlayerVitals` pattern).
