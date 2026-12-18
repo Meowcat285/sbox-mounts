@@ -66,7 +66,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 			MakeNative( drawn, texture );
 		else if ( mount.FindMaterial( decl.Name ) is { } material )
 		{
-			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0, decl.ReadsScreen );
+			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0, decl.ReadsScreen, decl.Deform == DeformKind.Sprite );
 			// Added the same way as the sprites add (see AddExponent); anything else as the shader turns it
 			if ( OnlyAdds( decl ) )
 				mesh.AddExponent = AddExponent;
@@ -385,11 +385,24 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 	/// </summary>
 	readonly bool readsScreen;
 
-	public Doom3ParticleMesh( SceneWorld world, Material material, ParticleStage stage, bool translucent, bool readsScreen = false ) : base( world )
+	/// <summary>
+	/// Whether its material is <c>deform sprite</c> (53 stages of the games' particles: grabber_upper, the imp's and other
+	/// fireballs, monster spawn-ins, bubbles). The game turns every four vertices of a surface with such a material into a
+	/// sprite (<see cref="Formats.Deform.Sprites"/>, <c>Doom3.exe</c> 0x4C2460), a particle system's quads included; the
+	/// surface shader does that from what the vertices carry where the normal and tangent are. The quads were drawn with
+	/// the camera's normal and tangent (w 1), which the shader read as every vertex being the first corner: the quad moved
+	/// by one offset and all four of its corners took the first corner's texture coordinate, so it drew one texel of the
+	/// picture, which was next to nothing (grabber_upper, 2026-12-18: 6 pixels changed with it on or off; dhewm3 draws it,
+	/// <c>playtest2\dh\grabp_out\g35_particles.png</c>). They now carry the sprite's corners as a model's do.
+	/// </summary>
+	readonly bool sprites;
+
+	public Doom3ParticleMesh( SceneWorld world, Material material, ParticleStage stage, bool translucent, bool readsScreen = false, bool sprites = false ) : base( world )
 	{
 		this.material = material;
 		this.stage = stage;
 		this.readsScreen = readsScreen;
+		this.sprites = sprites;
 		localBounds = Doom3ParticleDraw.BoundsOf( stage );
 		Flags.IsTranslucent = translucent;
 		Flags.IsOpaque = !translucent;
@@ -486,6 +499,20 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 			var v1 = ToVertex( quads[q + 1], normal, tangent, eye, hack );
 			var v2 = ToVertex( quads[q + 2], normal, tangent, eye, hack );
 			var v3 = ToVertex( quads[q + 3], normal, tangent, eye, hack );
+			if ( sprites )
+			{
+				// As Formats.Deform.Sprites and SpriteIndices for a model: each corner in order (1 to 4) with the way to the
+				// middle, the way from the first corner to the middle (the size), and the game's triangles (0, 1, 2), (0, 2, 3)
+				var middle = (v0.Position + v1.Position + v2.Position + v3.Position) / 4;
+				var first = middle - v0.Position;
+				v0 = AsCorner( v0, middle, 1, first );
+				v1 = AsCorner( v1, middle, 2, first );
+				v2 = AsCorner( v2, middle, 3, first );
+				v3 = AsCorner( v3, middle, 4, first );
+				vertices.Add( v0 ); vertices.Add( v1 ); vertices.Add( v2 );
+				vertices.Add( v0 ); vertices.Add( v2 ); vertices.Add( v3 );
+				continue;
+			}
 			vertices.Add( v0 ); vertices.Add( v1 ); vertices.Add( v2 );
 			vertices.Add( v1 ); vertices.Add( v3 ); vertices.Add( v2 );
 		}
@@ -502,6 +529,13 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		// Back to the shader's own for anything else drawn with these attributes
 		Graphics.Attributes.Set( "Doom3AddExponent", 2.2f );
 		Graphics.Attributes.Set( "Doom3DepthScale", 1f );
+	}
+
+	static Vertex AsCorner( Vertex v, Vector3 middle, int corner, Vector3 first )
+	{
+		v.Tangent = new Vector4( middle - v.Position, corner );
+		v.Normal = first;
+		return v;
 	}
 
 	Vertex ToVertex( in ParticleVertex v, Vector3 normal, Vector4 tangent, Vector3 eye, float hack ) => new( eye + (entity.PointToWorld( v.Position ) - eye) * hack )

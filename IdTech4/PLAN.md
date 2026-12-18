@@ -2516,6 +2516,166 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Play-test fixes, round 2 (2026-12-18; committed)
+
+Scratch `playtest2\`. The open items of round 1. Every game fact says where it came from: dhewm3 (a tool run, `playtest2\dh\*`), data (the games' `.pk4` defs, scripts, guis, materials), the disassembly (base `pdafix\gamex86_all.txt`, d3xp `p2close3\r4\d3xp_all.txt`), or inferred. s&box was updated this morning (Sandbox.Engine.dll 10:58); every s&box run here is on that engine.
+
+#### 1. The host's own in-hand explosions, on the final code
+- **Packaged MP** (mounttestingmap `scenes/main.scene`, HEAD packaged as `pkg0.log`; the host acting, a client and a late joiner watching; `fxwatch_{host,client,late}.cs`, `fx_{gin,bfgo}_*_final2.txt`, `shots\fx_*_final2_*.png`):
+  - Grenade overcooked by the host: client and late joiner each see the system from age 0.017 with 21 particles, 17-18 to age ~1.5 s, then none. The host's shot 0.16 s in shows the red-orange flash and black cloud around its own (dead) body.
+  - BFG overcharged by the host: the client and late joiner from age 0 (3 particles), 16 at 0.57 s; the host 18 at 0.62 s, 25 at 0.95 s. The host's and client's shots show the fireball.
+  - The host's first sample is its spawn frame (age -0.017, no particles), as the scripts set TIMEOFFSET to `-sys.getTime()` a frame ahead. The host's samples between 0 and ~2.3 s were lost to the shots' renders (the editor is slow there); the shots stand for them.
+- **Trap (test tooling):** fxwatch read its label from a shared `who.txt`; machines started a second apart read the same label and wrote one file. The per-machine copies `fxwatch_<who>.cs` fix it.
+
+#### 2. Crosshair: when it hides, and the grabber's spinner
+- **Game (disassembly, base gamex86 `idPlayer::DrawHUD` 0x10078FA0 and its caller):**
+  - DrawHUD returns before the HUD and the cursor:
+    - with no valid weapon;
+    - during an influence (`+1838h`; its callers at 0x10098F0F push "influenceLevel");
+    - with a private camera (`+184Ch`, set at 0x100756F0; callers near "visualView"/"snd_teleport_enter"; inferred);
+    - with a game camera (`gameLocal.GetCamera`, 0x10036360 reads `[ecx+2518E4h]`, gameLocal at 0x101EDBA0);
+    - with no hud GUI;
+    - with `g_showHud` 0 (cvar object 0x101E6E08; the integer at its +24h).
+  - The cursor alone is skipped while a world GUI has the focus (`+1C54h`) or when the weapon's ShowCrosshair (0x100A1620) refuses. ShowCrosshair compares the weapon's state name with "4", "5" and "3", so it always agrees (inferred, as round 1).
+  - There's no zoom test anywhere in DrawHUD.
+  - The view render that calls it (0x100884B8) skips the whole HUD block (jump to 0x10088759, no DrawHUD):
+    - in third person (`pm_thirdPerson`, `[101E6D30h]`, object 0x101E6D04);
+    - with `g_skipViewEffects` (`[101E7008h]`, object 0x101E6FDC);
+    - with the player's byte `+1493h` set (set at 0x100869D3; meaning not found).
+- **Mount:** of those, only the PDA and the GUI focus exist here.
+  - There's no influence, private camera, `setCamera` cinematic or `g_showHud`. `Doom3CameraTrack` is a developer performance camera, not the game's.
+  - **Third person:** the game draws no crosshair there. The mount draws the GUI at Sandbox's aim point, as Sandbox's own crosshairs do. **User decision**, recommended: keep it (an s&box feature).
+- **Exercised (editor host, Mars City 1; `xhpda.cs`, `xhpda2.cs`, `xhtest.cs`; `IsShown` read each frame):**
+  - Pistol out: shown.
+  - Switch to the PDA: shown until the PDA opens (1.06 s), then hidden. Closing it with the pistol back: shown.
+  - Looking at review2's m17 GUI (`1166/gui 1`, focused): hidden. Looking away (focus none): shown.
+  - Not exercised on a client. The crosshair is local only.
+- **Grabber spinner (the user's question). Game data:** d3xp `guis/cursor.gui` `grabberCursor`: rect 32×32, `guis/assets/common/dataspin`, visible `gui::grabbercursor`, `rotate time*0.5`, matcolor 0.7 1 0.8 1.
+- **Game (dhewm3 -game d3xp, test room; `dh\spin_out` at 960×540, `dh\spin43_out` at 720×540; a carton box 150 ahead, HUD on):**
+  - Aiming at nothing: the crosshair.
+  - Aiming at the box without firing: the spinner, no crosshair (0.1 s apart: 2.6, 2.7, 2.8 s).
+  - Pulling (3.1, 3.2 s) and holding (4.0, 4.1 s): the spinner.
+  - 0.1 s and 0.4 s after the release (a throw): the crosshair.
+  - Aiming at nothing again: the crosshair.
+  - Spin: about 50° per 0.1 s, anticlockwise (the gap goes / → | → \), so 0.5° per ms, as `time*0.5` with time in ms.
+  - Release frame by frame (`dh\spinrel_out`, shots every 2 tics, attack 3.0-5.0 s): the spinner through tic 296, the crosshair from tic 300 (the release). The thrown box stays under the crosshair to tic 308 and the spinner doesn't come back.
+  - Size, read off 8× crops (±2 px, not a tool measure; the colour threshold catches only the bright half on the brown box):
+    - at 720×540 (4:3): about 24-25 px round;
+    - at 960×540 (16:9): about 33 px wide by 25 high, while the crosshair stays 15×15.
+    - So dhewm3 stretches the rotated window across at 16:9 (inferred: its widescreen correction skips rotated windows; Doom3.exe at 16:9 stretches every GUI).
+- **Game (disassembly, d3xp `idGrabber::Update` 0x1004D1D0):** its first test reads the time kept at +0x3B4, adds the float at 0x101CD49C (1000.0, read from the d3xp gamex86.dll), and returns 3 (nothing grabbable, no grab) while the game time is under that.
+  - StopDrag sets +0x3B4 to the time (0x1004C3D6), so after any let-go (throw, drop, time up) there's a second of state 3.
+  - Update's path at 0x1004DD04 (its first argument set; the grabber turned off, inferred) moves it a second back when its second argument is set, so no wait follows that.
+- **Mount before:** no such wait. After the throw the state went 3 for one frame, then 1 (spinner) for 0.13 s while the thrown box was in the beam, then 0 (`spinstate.cs`). It could also grab again at once.
+- **Fix (`Doom3Weapon.Grabber.cs`):** `GrabCooldownMs` 1000. Each let-go keeps the time; UpdateGrabber answers 3 and takes nothing until a second has passed. `Grabber(false)` clears it.
+- **Verified:**
+  - Editor host: `spinstate.cs`, state per frame. Attack 3.0-5.0: 1 (aimed) → 2 (held) → 3 from the release for 1.000 s → 0.
+  - Packaged client (`pkg2.log`, `spinstate_client.cs`, the box the host's): the same, 3 for 1.000 s.
+- **Mount (editor, sandbox scene, `spin.sh`, `spinrate.cs`, UI screenshots 1280×720 in `shots\mt_*.png`, before the cooldown fix):**
+  - Grabber state 1 (aimed) and 2 (held) give the spinner without the crosshair; otherwise the crosshair. Taken: nothing, aim ×3, hold, after release, nothing. The frames named `mt_pull_*` are holds: the screenshots are 1.1 s apart, and no pull frame was caught.
+  - The spinner is about 25 px round in 540-high terms (same 8× crops), as dhewm3 at 4:3. Its colour is pale green, as dhewm3's.
+  - The window's rotate tracks 0.5 × the GUI clock (176903.7 at 353819 ms).
+  - Direction is anticlockwise, from the panel transform as checked in round 2d against `cpu_two.gui`. Not re-checked on screen here.
+  - Side by side: `shots\spinner_side_by_side.png` (dhewm3 16:9, mount, dhewm3 4:3, ...) and `shots\dh_release.png` (dhewm3's release, tic by tic).
+- The 16:9 stretch is dhewm3's own behaviour and isn't copied. **User decision**, recommended: keep the round spinner.
+
+#### 3. The client NullReferenceException in `Doom3Weapon.Reserve`
+- **Cause (reproduced on a packaged client, `deadtrace.cs`):** the weapon trace's `AfterFrame` sampled `inventory.ActiveItem` without checking it was still valid. On a client that item can be a weapon whose GameObject is already gone: a client trace's start has the host take the weapons carried away (`Prepare`), and the destroy arrives before the host's change of active item. `Sample` → `AmmoCount` → `Reserve` then threw (its `Inventory` read on a destroyed component), each weapon frame until the active item changed. The stack is the same as round 1's (`Reserve` ← `Sample` ← `AfterFrame` ← `TickWeapons`; round 1's line 203 is the same `if` statement, line 205 now).
+  - Destroying the client's active pistol during a trace gave that stack five times and then "repeated", and `ActiveItem` still pointed at the destroyed weapon 1.5 s later (the client had destroyed it itself, so the host never changed it).
+  - The first stack that round 1 listed "through AmmoCount" is the same path with `Sample` inlined (inferred).
+  - Not round 1's code: `AfterFrame` is unchanged since before 5d1fdd86 (HEAD~2).
+  - Only the trace (a test tool) reads a weapon without checking it. Sandbox's HUD (`Vitals.razor`) checks `weapon.IsValid()` before `Ammo1`; the mount's script frames check `IsValid` (`TickWeapon`).
+- **Fix:** `Doom3WeaponTrace.AfterFrame` samples only a valid active weapon.
+- **Not reproduced by a plain run:** three soul-cube runs on a fresh client, then cycle → RoE → soul cube in one session, logged no exception (timing).
+- **Verified (packaged client, `pkg1.log`):** `deadtrace.cs` destroyed the active pistol during a trace. The active item stayed the destroyed one, and the trace ran to its end with no exception in the client's `sbox.log`. Before the fix the same run threw five times.
+
+#### 4. ASE texture paths with a game folder more than once
+- **Game (dhewm3, test room, light dumps; `dh\ase2_out`, `dh\ase2base_out`, `dh\alarm_out`, round 1's `playtest1\dh\ase_out`, `grab_out`):** 12 models carry all 27 such paths (`erebus_arcright`, `erebus_pipes1d` and `erebus_deb1` only repeat the bitmaps of `arcleft`, `pipes1a` and `deb2`; the grabber's world model is the one with `d3xp\d3xp`). Each model was spawned as a func_static and the materials of its lit surfaces read from the light dump. The four base models were run in the base game too, with the same result.
+- **Checked offline (`tools\aserule.py`, a Python copy of `Ase.ToMaterial`'s old and new rules over all 313 ASE bitmap paths of both games):**
+  - The new rule changes one path from the old: the grabber's, `d3xp/models/...` (no such material) → `models/weapons/grabber/grabber_world` (a material).
+  - All 12 models' names under the new rule match dhewm3's, but one: `firealarm.ASE`'s `firealarm2`. Its decl (base `materials/mapobjects.mtr`) is `translucent` with one additive stage, so no light lists it (unlit). It can't be seen in a light dump; it's the same path pattern as `firealarm`, which matches.
+  - 4 paths resolve to nothing under either rule: 3 `C:\Documents and Settings\...\Newguy\t*.jpg` (d3xp `models/materialeditor/*`) and `steve_temp/tempsoylent`. They were unchanged by the rule.
+  - No bitmap path holds `d3xp/d3xp/` or `base/base/` but the grabber's, so no `d3xp/...`-named RoE material (bloodstone decals) can be eaten.
+- **No change needed.**
+
+#### 5. Parm-reading particles; deform sprite particles drew nothing
+- **Which are drawn in play (data: `tools\prtusers.py` and a search of the defs, scripts, fx and maps in `alltext\`):**
+  - `bigexplosion`: the BFG overcharge (item 1) and the vulgar's detonate.
+  - `grabber_upper`: the grabber's `weapon_particle1 barrel_upper`, at joint `particle_upper`.
+  - Maps only, not compared: `delta2b_analyzer_` (delta2b, deltax func_emitter), `reactor_beam1` (phobos3 func_static), `soulharvest_blood` (fx/soulharvest via d3xp-env.def).
+  - Monster only, not compared: `berzerker_enrage2`.
+  - Cinematic only: `grabber_fx` (cinematic_gravgun).
+  - No user in any def, script, fx or map: `hugeexplosion`, `tankexplosion`, `lightningball`, `bfgtrail`, `helltime_teleport2/3` (`helltime_fireball.fx` has no user).
+  - Round 1's "bfgtrail for a normal BFG shot" was wrong: weapon_bfg.def's `smoke_fly` is "".
+- **grabber_upper's clock. Game (dhewm3 -game d3xp, `dh\grabp_out`):**
+  - The system is an idFuncEmitter-like model on the view weapon. Its parms are `1 1 1 1 -2.516 0 …` after an attack at 2.516 s: parm 4 is minus the start time, parm 5 is 0. The stage ages count from 0 at the attack.
+  - Materials (data, d3xp `materials/grabber.mtr`): grabber1 has `rotate parm5*time` and `rgb bathroom2table[time*3]*.4`; grabber2 has `rotate parm5`.
+- **Mount before:** TimeOffset 0 (the cycles ran on the scene clock from the scene's start).
+- **Fix (`Doom3Weapon.WeaponFx.cs`):** a weapon's model particle gets TimeOffset = minus its start time, on the clock it's drawn by (`Doom3ParticleSystem.SmokeNow`, the scene's).
+  - Verified in the editor (`grabp2.cs`): 0.076 s old 0.11 s after the attack began (2.5 s); 40/40 particles from ~1 s.
+- **Pose vs dhewm3 (tic 210, eye 0 0 68.25, pitch 19):**
+  - dhewm3's system in the eye's frame is (18.32 fwd, -4.57 left, -3.21 up); the mount's is (18.32, -4.04, -2.93). The axes agree to 0.02.
+  - The joint itself matches the md5anim (`tools\md5joint.py`, idleopen frame 13: 19.32 -3.51 -3.26 from the view model's root).
+  - The 0.5 left / 0.3 up difference is the mount's view-model placement: root at (-1, -0.89, 0), scaled 1, 0.894, 0.894. It's the whole gun, not this fix. Not looked into.
+- **New defect found and fixed: deform sprite particle materials drew nothing.**
+  - `grabber_upper` with its fix still changed 6 pixels when turned off (`grabvis.cs`), with the view model hidden too.
+  - Cause: stages whose material isn't a native sprite are drawn as quads with the stage's surface material. A `deform sprite` material sets the shader's `g_flDeform` 1, and the shader rebuilds each sprite from what the vertices carry where the normal and tangent are (`Formats.Deform.Sprites`, from Doom3.exe 0x4C2460). The quads carried the camera's normal and tangent (tangent w 1). The shader read every vertex as corner 1: the quad moved by one offset, and all four corners took corner 1's texture coordinate (0, 0). It drew one texel of the picture: next to nothing.
+  - The game turns every four vertices of a deform-sprite surface into a sprite (0x4C2460), particle quads included (inferred from it being per draw surface; dhewm3 draws grabber_upper, `dh\grabp_out\g35_particles.png`).
+  - 53 stages of the games' particles use such materials (`tools\prtdeform.py`, `prtdeform.txt`):
+    - 44 view, 8 aimed (bubbles, spawnring, spawnexplosion), 1 x (grabber_fx_flash);
+    - among them the imp's, hellknight's, caco's and other fireballs, the monster spawn-ins, soul cube damage, lostsoul_pop, berzerk_hands and grabber_upper.
+  - **Fix (`Doom3ParticleDraw.cs`):** a quad mesh whose material is deform sprite gives each quad's vertices the sprite data as a model's (way to the middle and corner 1-4 in the tangent; middle minus first corner in the normal) and the game's triangles (0,1,2), (0,2,3).
+  - For a view-oriented particle the sprite is the same square (radius = |middle-first|·0.707 = the half size). Aimed ones become view-facing squares, as the game's deform makes them (inferred).
+  - **Verified:**
+    - Editor host: `grabvis.cs` now changes 491 pixels; the particles show below the upper barrel, where dhewm3 draws them.
+    - Packaged client (`grabvis_client.cs`, `pkg2.log`): 692 pixels, the same place (`shots\crop_gvc_on.png`).
+    - Size: blobs 5-12 px across (`tools\blobs.py`). That fits size 0.2 at 18 units (about 14 px): the normal reaches the shader unscaled.
+  - **Not verified:**
+    - Brightness against dhewm3 (its frame has the beam over them).
+    - Any other of the 53 stages in play: monsters and map emitters aren't reachable on the test maps here.
+    - Aimed stages becoming squares is inferred, not compared. For these stages the difference is small: spawnexplosion's aimed quad is 3.15 × 4, its sprite about 3.6 square.
+    - A machine watching another player's grabber.
+
+#### 6. Repeat gives: the 1-soul give, late joiner, a map's soul cube
+- **Packaged MP** (`give2.cs`, `give3.cs`, `give2l.cs`, `ammoall.cs`; inventories reset first through the trace's start):
+  - Host: soul cube ×7: souls 0 (the weapon) → 1 → 2 → 3 → 4 → 5 → 5 (capped). Shotgun ×2: 0 → 4 shells. Artifact ×2: 0 → 1000.
+  - Client: the same souls sequence; artifact ×5: 0 → 1000 → 2000 → 3000 → 3000.
+  - Late joiner: on joining, it saw the host's and the client's weapons and ammo as the host did. Its own soul cube ×7 gave the same sequence, and the host and the client saw its 5 souls.
+- **Game (dhewm3 doom3-player-state, test room, `dh\soulmap_out`):** a `weapon_soulcube` spawned on the player while one is carried isn't picked up (no `pickup` record; the first one was). The souls don't change.
+- **Mount (host, `mapcube.cs`):** a soul cube in the world with a map entity number, taken through Sandbox's `PickupWorldItem` while one is carried: souls 2 → 2, the item stays in the world, as in the game. The same without a map number (dropped or spawned): 2 → 3, the item is taken (the mount's repeat-give rule).
+- No change.
+
+#### 7. Hit flash, talk and item cursors
+- Not done (time). The hit flash (`hitTime`, idPlayer 0x10077160 → cursor.gui's `hitOn` for 200 ms) and talkcursor/itemcursor are still open; see round 1.
+
+#### Regression (today's engine)
+- **Build:** `dotnet build IdTech4/Code/idtech4.csproj` 0 errors, 89 warnings. The first build gave 145 CS1069 errors (Texture, Material, Resource forwarded to Sandbox.Graphics). Cause: the generated csproj predated this morning's engine update. Starting the editor rewrote it (11:37), and the errors went. Not confirmed on HEAD with the old csproj (that build's count wasn't read), but none of the errors were in changed files.
+- **Packages:** `pkg1.log` (before the grabber wait) and `pkg2.log` (the final working tree). A separate step before each showed no sbox.exe, sboxbuild.exe or sbox-dev.exe running.
+- **Weapon cycle (act cycle, roe, soul; `review2\cyc.py` summaries vs round 1's):**
+  - Editor host on the final code: all three the same.
+  - Packaged host (`pkg1`): all three the same.
+  - Packaged client (`pkg1`): roe and soul the same.
+    - The cycle run straight after `deadtrace.cs` (which leaves the active item a destroyed weapon) differed: the handgrenade raised and lowered without the throw, and the chaingun raised again.
+    - A rerun was the same as round 1.
+  - Packaged client (`pkg2`), fresh, cycle twice:
+    - The first run differed in order only: it began with the shotgun, and the fists came after (same states per weapon).
+    - The second was the same as round 1.
+    - Both look like the state the client starts the trace in (a destroyed active item, an empty first inventory). Not looked into.
+  - No NullReferenceException in the client's log through the runs.
+- **PDA:** the 29 scroll cases (`pdafix\shots_scroll.txt` through the `2d3\pdah` harness built to `mhar_bin`) are identical to round 1's (`playtest1\pda_scroll`).
+- **Shots vs HEAD~2 (5d1fdd86, a scratch worktree editor, removed afterwards), 8 idle weapon shots each (`tools\imgdiff.py`):**
+  - Covered: the sandbox scene, flatgrass (both in the editor, not packaged) and Mars City 1.
+  - The sandbox and Mars City 1 shots were retaken on the final code. The flatgrass ones were taken before the particle and grabber edits, which don't touch idle weapons (inferred).
+  - Mean differences 0.00-1.46 of 255 after the retake (0.04-2.04 before). Every changed pixel is inside the view weapon's box: idle sway phase (e.g. `sbs_mc1_plasma_b.png`). The world is identical.
+  - HEAD~2 → HEAD changed nothing in these idle shots, so this also stands for "vs HEAD" (inferred).
+  - The HEAD~2 editor needed `Directory.Mount("doom3")` (`mnt.cs`) before Mars City 1 would load.
+
+#### Rule slips and housekeeping
+- Twice `python -I -` (reading stdin): once with an empty heredoc (the REPL waited; the task was stopped), once as a stray `python -I - </dev/null` before `pkcat.py` (that step hung 120 s and was stopped). Neither wrote anything, and no python process was left.
+- sed was used on scratch files only, never on repo files.
+- No user process touched. Closed by PID: my editors (37040, 32224, 23388, 34424), the HEAD~2 editor 42224, packaged hosts 46496, 17368 and 33960, and clients 33112, 35028, 2916 and 38008. The scratch worktree `playtest2\headwt` was removed.
+- dhewm3 configs checked after every run; never changed.
+
 ### Play-test fixes, round 1 (2026-12-14; committed, not finished)
 
 Scratch `playtest1\`. Seven defects from the user's play-test. Every game fact says where it came from: dhewm3 (a tool run, `playtest1\dh\*`), data (the games' `.pk4` defs, scripts, guis, materials), the disassembly (base `pdafix\gamex86_all.txt`, d3xp `p2close3\r4\d3xp_all.txt`), or inferred. Build 0 errors, 89 warnings, as before.

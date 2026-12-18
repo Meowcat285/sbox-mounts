@@ -16,7 +16,8 @@ namespace IdTech4;
 /// light's render struct is zeroed, 0x100BEB73).
 /// </para>
 /// <para>
-/// startWeaponParticle (0x100BC720) marks it on with its start time and shows a model particle; stop (0x100BC7F0) marks it
+/// startWeaponParticle (0x100BC720) marks it on with its start time and shows a model particle (dhewm3: its parm 4 minus
+/// that time, parm 5 0, so its cycles start then); stop (0x100BC7F0) marks it
 /// off and hides it. startWeaponLight (0x100BC8B0) marks it on with its start time; stop (0x100BC940) off and frees the light.
 /// Each frame (0x100B9FCC..0x100BA1FA) an on particle with smoke is let go at its joint until the smoke system is done with
 /// it, then it's off; a model particle and an on light are placed at the joint (GetGlobalJointTransform with the view flag).
@@ -187,6 +188,10 @@ public sealed partial class Doom3Weapon
 				particle.Model.Particle = particle.Particle;
 			}
 			particle.Model.GameObject.Enabled = placed;
+			// Its cycles start when it's turned on: parm 4 is minus the start time (dhewm3 -game d3xp, playtest2 dh\grabp_out:
+			// grabber_upper's parms 1 1 1 1 -2.516 0 ... from an attack at 2.516 s, stage ages from 0), on the clock the
+			// system is drawn by (the scene's: no Clock, no entity).
+			particle.Model.TimeOffset = -particle.StartMs * 0.001f;
 			if ( placed )
 				particle.Model.WorldTransform = at;
 		}

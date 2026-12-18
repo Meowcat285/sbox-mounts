@@ -60,6 +60,15 @@ public sealed partial class Doom3Weapon
 	const float GrabShake = 450, GrabShakeFrom = 0.8f, GrabStuckDistance = 64;
 	const int GrabHoldMs = 3000, GrabStuckMs = 500;
 
+	/// <summary>
+	/// After it lets go, a second when it answers 3 and takes nothing: StopDrag (0x1004BF70) keeps the time at +0x3B4
+	/// (0x1004C3D6), and Update's first test (0x1004D1D9) returns 3 while the time is under that + 1000 (the float at
+	/// 0x101CD49C, read from the dll). Update's own let-go when its first argument is set (0x1004DD04; the grabber turned
+	/// off, inferred) sets it to the time − 1000 when its second is too, so no wait follows that. dhewm3 -game d3xp (playtest2 dh\spinrel_out): the crosshair from the tic the
+	/// button was let go, with the thrown box still under it.
+	/// </summary>
+	const int GrabCooldownMs = 1000;
+
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrabber = new( "Doom3Weapon.UpdateGrabber" );
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrabberHold = new( "Doom3Weapon.HoldGrabbed" );
 
@@ -69,7 +78,7 @@ public sealed partial class Doom3Weapon
 	int grabberState = -1;
 	float grabDistance = 384;
 	bool grabbing, grabNeedsRelease;
-	int grabEndMs, grabNearMs;
+	int grabEndMs, grabNearMs, grabReleasedMs = int.MinValue / 2;
 	GameObject grabTarget, lastAimed;
 	// The host's side of a hold.
 	bool grabHadGravity = true, grabHadMotion = true, grabShakeUp;
@@ -86,6 +95,9 @@ public sealed partial class Doom3Weapon
 	{
 		if ( !on && grabbing )
 			EndGrab( false );
+		// Put away: no wait after it (0x1004DD18 sets the release time a second back)
+		if ( !on )
+			grabReleasedMs = int.MinValue / 2;
 		grabberState = on ? 0 : -1;
 	}
 
@@ -108,6 +120,7 @@ public sealed partial class Doom3Weapon
 			if ( !attack || reload || timeMs >= grabEndMs )
 			{
 				EndGrab( attack == false && !reload && timeMs < grabEndMs );
+				grabReleasedMs = timeMs;
 				grabberState = 3;
 				return;
 			}
@@ -119,6 +132,7 @@ public sealed partial class Doom3Weapon
 			if ( StandsOn( grabTarget ) || (away && timeMs - GrabStuckMs > grabNearMs) )
 			{
 				EndGrab( false );
+				grabReleasedMs = timeMs;
 				grabberState = 3;
 				return;
 			}
@@ -130,6 +144,11 @@ public sealed partial class Doom3Weapon
 		// held attack on through a 3 s drop and didn't take the box again.
 		if ( !attack )
 			grabNeedsRelease = false;
+		if ( timeMs < grabReleasedMs + GrabCooldownMs )
+		{
+			grabberState = 3;
+			return;
+		}
 		var target = GrabbableAhead();
 		if ( target is not null && attack && !grabNeedsRelease )
 		{

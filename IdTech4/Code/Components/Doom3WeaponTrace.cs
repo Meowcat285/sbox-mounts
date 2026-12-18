@@ -280,10 +280,15 @@ public sealed class Doom3WeaponTrace
 			weapon.DebugInput = (attack, reload && weapon.IsActive);
 	}
 
-	/// <summary>After a weapon frame: the active weapon's sample.</summary>
+	/// <summary>
+	/// After a weapon frame: the active weapon's sample. On a client the inventory's active item can still be a weapon the
+	/// host has destroyed (a client trace's start, which takes the weapons carried away on the host): its GameObject is gone
+	/// before the host's change of active item arrives, and reading its ammo threw (Reserve, through Sample). Nothing is
+	/// sampled until a live weapon is out.
+	/// </summary>
 	internal void AfterFrame( Doom3ScriptSystem system )
 	{
-		if ( tic >= 0 && inventory.IsValid() && inventory.ActiveItem is Doom3Weapon active )
+		if ( tic >= 0 && inventory.IsValid() && inventory.ActiveItem is Doom3Weapon active && active.IsValid() )
 		{
 			timeline.Weapon( active.Sample( system.WeaponTimeMs ) );
 			if ( active != currentActive )
