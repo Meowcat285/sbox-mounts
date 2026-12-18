@@ -383,8 +383,9 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 		var values = drawValues ??= new float[Stored.Length];
 		ParmsInto( time, values );
 		float offset = TimeOffset;
-		// The offset drifts by a little each frame; only a change of parms, or a frame's worth of drift, is drawn again.
-		if ( applied is not null && values.AsSpan().SequenceEqual( applied ) && MathF.Abs( offset - appliedOffset ) < 0.02f )
+		// The offset drifts by a little each frame; only a change of parms, a frame's worth of drift, or a renderer's new model
+		// (a light's broken model, whose parms on a client or a late joiner arrive before the light's state) is drawn again.
+		if ( applied is not null && values.AsSpan().SequenceEqual( applied ) && MathF.Abs( offset - appliedOffset ) < 0.02f && SameModels() )
 			return;
 		// A copy of its own when drawn: what it's drawn with may keep it
 		values = values.ToArray();
@@ -396,17 +397,31 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 			Draw( mount, renderer, values, offset );
 	}
 
+	/// <summary>
+	/// Whether each renderer it drew still has the model it drew into. Setting a renderer's model doesn't clear its
+	/// per-index overrides (ModelRenderer's MaterialAccessor keeps them; what the native scene object does with them wasn't
+	/// looked at), so a new model has the old one's live materials taken off by index and its own made (see the other Draw).
+	/// </summary>
+	bool SameModels()
+	{
+		foreach ( var (renderer, entry) in live )
+			if ( renderer.IsValid() && renderer.Model != entry.Model )
+				return false;
+		return true;
+	}
+
 	void Draw( IdTech4Mount mount, ModelRenderer renderer, float[] values, float offset )
 	{
 		var model = renderer.Model;
-		if ( model is null )
-			return;
 		if ( !live.TryGetValue( renderer, out var entry ) || entry.Model != model )
 		{
 			Release( renderer, entry.Materials );
-			entry = (model, new LiveMaterial[model.Materials.Length]);
+			// One without a model is kept too, so that a model given it later is seen (SameModels).
+			entry = (model, model is null ? [] : new LiveMaterial[model.Materials.Length]);
 			live[renderer] = entry;
 		}
+		if ( model is null )
+			return;
 		// A skin's materials are the group's, index for index.
 		var group = renderer.MaterialGroup;
 		var materials = string.IsNullOrEmpty( group ) || model.GetMaterialGroupIndex( group ) < 0 ? model.Materials.ToArray() : model.GetMaterials( group ).ToArray();

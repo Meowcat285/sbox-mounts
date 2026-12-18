@@ -460,12 +460,64 @@ sealed class LiveMaterial
 
 	void Make( IdTech4Mount mount, MaterialDecl decl, bool dynamic = false )
 	{
-		var builder = new MaterialBuilder( mount, decl );
-		Material = builder.Build( $"mount://{mount.Ident}/{decl.Name}@live{++count}.vmat", dynamic );
+		// With the global parms as they are now, as the shared materials are (IdTech4Mount.BuildMaterial); one that reads them
+		// has its numbers written again when they change (ApplyGlobals), so its texture has to be writable.
+		bool readsGlobals = decl.HasGlobals;
+		var builder = new MaterialBuilder( mount, decl ) { Globals = mount.Globals };
+		Material = builder.Build( $"mount://{mount.Ident}/{decl.Name}@live{++count}.vmat", dynamic || readsGlobals );
+		made = decl;
 		signature = builder.Signature;
 		values = builder.Values;
 		width = values.Width;
 		height = values.Height;
+		if ( readsGlobals && !watchesGlobals )
+		{
+			watchesGlobals = true;
+			mount.WatchGlobals( this );
+		}
+	}
+
+	/// <summary>What it was last made or written from: the declaration, bound to parms if it's bound.</summary>
+	MaterialDecl made;
+
+	/// <summary>Whether the mount writes its numbers again when the global parms change (see <see cref="ApplyGlobals"/>).</summary>
+	bool watchesGlobals;
+
+	/// <summary>
+	/// New global parms (<see cref="IdTech4Mount.ApplyGlobals"/>): its numbers are written again with them, as the shared
+	/// materials' are. Gives false once it's been released, so the mount lets it go.
+	/// </summary>
+	internal bool ApplyGlobals( IdTech4Mount mount )
+	{
+		if ( Material is null || !values.IsValid() || made is null )
+		{
+			watchesGlobals = false;
+			return false;
+		}
+		var plan = new MaterialBuilder( mount, made ) { Globals = mount.Globals }.Plan();
+		// Globals only change numbers, never what's planned; anything else is left as it is.
+		if ( plan.Signature == signature )
+			WriteValues( plan );
+		return true;
+	}
+
+	/// <summary>Writes a plan's numbers into its texture and material (the texture may be bigger than the plan: see <see cref="UpdateBound"/>).</summary>
+	bool WriteValues( (string Signature, float[] Texels, int Width, int Height, IReadOnlyList<(string Name, Vector4 Value)> Values) plan )
+	{
+		if ( plan.Width > width || plan.Height > height || !values.IsValid() )
+			return false;
+		// Into a texture of the size it has: the rest stays zero, which the shader never reads.
+		var texels = plan.Texels;
+		if ( plan.Width != width || plan.Height != height )
+		{
+			texels = new float[width * height * 4];
+			for ( int row = 0; row < plan.Height; row++ )
+				Array.Copy( plan.Texels, row * plan.Width * 4, texels, row * width * 4, plan.Width * 4 );
+		}
+		values.Update<float>( texels );
+		foreach ( var (name, value) in plan.Values )
+			MaterialBuilder.SetValue( Material, name, value );
+		return true;
 	}
 
 	void SetParms( IReadOnlyList<float> parms, float timeOffset )
@@ -540,20 +592,10 @@ sealed class LiveMaterial
 	bool UpdateBound( IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<float> parms, float timeOffset )
 	{
 		var boundDecl = declared.Bind( declared.Name, parms, timeOffset );
-		var plan = new MaterialBuilder( mount, boundDecl ).Plan();
-		if ( plan.Signature == signature && plan.Width <= width && plan.Height <= height && values.IsValid() )
+		var plan = new MaterialBuilder( mount, boundDecl ) { Globals = mount.Globals }.Plan();
+		if ( plan.Signature == signature && WriteValues( plan ) )
 		{
-			// Into a texture of the size it has: the rest stays zero, which the shader never reads.
-			var texels = plan.Texels;
-			if ( plan.Width != width || plan.Height != height )
-			{
-				texels = new float[width * height * 4];
-				for ( int row = 0; row < plan.Height; row++ )
-					Array.Copy( plan.Texels, row * plan.Width * 4, texels, row * width * 4, plan.Width * 4 );
-			}
-			values.Update<float>( texels );
-			foreach ( var (name, value) in plan.Values )
-				MaterialBuilder.SetValue( Material, name, value );
+			made = boundDecl;
 			return false;
 		}
 		Release();

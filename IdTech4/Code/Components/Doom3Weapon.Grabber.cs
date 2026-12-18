@@ -250,7 +250,7 @@ public sealed partial class Doom3Weapon
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostGrab( GameObject target )
 	{
-		if ( !target.IsValid() || target.Components.Get<Rigidbody>() is not { } body || !HostMayGrab( target, body ) )
+		if ( !target.IsValid() || target.Components.Get<Rigidbody>() is not { } body || !HostMayGrab( target, body ) || HeldByAnother( target ) )
 			return;
 		if ( GrabbedObject.IsValid() && GrabbedObject != target )
 			LetGoOnHost( false, default );
@@ -264,6 +264,21 @@ public sealed partial class Doom3Weapon
 		grabShakeUp = false;
 		grabPull = Vector3.Zero;
 		GrabbedObject = target;
+	}
+
+	/// <summary>
+	/// Whether another grabber holds it, or has its contents still changed (let go this frame, put back on its next update).
+	/// The game's StartDrag sets a held object's contents to none, so no other player's grabber trace can find it; here
+	/// a client's trace that raced the change would otherwise have a second grab take the first one's gravity off and
+	/// IgnoreTraces as how it was, and put those back on letting go: the object floated for good. Inferred from the
+	/// contents change; two grabbers on one object weren't tried in dhewm3.
+	/// </summary>
+	bool HeldByAnother( GameObject target )
+	{
+		foreach ( var weapon in Scene.GetAllComponents<Doom3Weapon>() )
+			if ( weapon != this && (weapon.GrabbedObject == target || weapon.heldContents == target) )
+				return true;
+		return false;
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]

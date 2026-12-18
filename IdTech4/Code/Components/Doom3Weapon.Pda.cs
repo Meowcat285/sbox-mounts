@@ -32,7 +32,7 @@ public sealed partial class Doom3Weapon
 	bool RemembersPrevious => IsPda || string.Equals( Definition, WeaponScript.SoulCube, StringComparison.OrdinalIgnoreCase ) || IsArtifact;
 
 	/// <summary>Resurrection of Evil's artifact, the passive one or a power (<c>weapon_bloodstone_*</c>).</summary>
-	bool IsArtifact => Definition?.StartsWith( "weapon_bloodstone_", StringComparison.OrdinalIgnoreCase ) == true;
+	internal bool IsArtifact => Definition?.StartsWith( "weapon_bloodstone_", StringComparison.OrdinalIgnoreCase ) == true;
 
 	/// <summary>The PDA and the soul cube watch their inventory's switches, on every machine, to know what was held before them.</summary>
 	void WatchSwitches()

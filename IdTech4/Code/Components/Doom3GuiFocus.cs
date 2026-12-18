@@ -178,8 +178,10 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.I
 
 		if ( focused.IsValid() )
 		{
+			// With where this player's cursor is: the host's GUI is shared, and its cursor is wherever the last player to
+			// send one pointed (one holding still stops sending after a few repeats), so the host puts it here first.
 			if ( down != buttonDown )
-				focused.Send( Doom3GuiEvent.Button, on: down );
+				focused.Send( Doom3GuiEvent.Button, focused.LocalCursor.x, focused.LocalCursor.y, on: down );
 			// Use clicks the GUI, so it doesn't also reach Sandbox's own use.
 			Input.Clear( "use" );
 		}

@@ -907,9 +907,22 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// <summary>The global parms the materials were last written with.</summary>
 	float[] globals;
 
+	/// <summary>The global parms the materials were last written with (null for all 0), which new ones are built with too.</summary>
+	internal IReadOnlyList<float> Globals => globals;
+
+	/// <summary>
+	/// The live materials (an entity's, a model's, or shared by a declaration: <see cref="LiveMaterial"/>) that read a
+	/// global parm, whose numbers follow <see cref="ApplyGlobals"/> as the shared ones' do. Held weakly: what draws with
+	/// one holds it.
+	/// </summary>
+	readonly List<WeakReference<LiveMaterial>> liveGlobalMaterials = [];
+
+	/// <summary>Has a live material that reads a global parm written again when they change.</summary>
+	internal void WatchGlobals( LiveMaterial live ) => liveGlobalMaterials.Add( new WeakReference<LiveMaterial>( live ) );
+
 	/// <summary>How many materials built and still alive read a global parm, and the globals they were last written with (for <c>doom3_shader_parms</c>).</summary>
 	internal string GlobalMaterialsInfo =>
-		$"{globalMaterials.Count( x => x.Material.TryGetTarget( out var m ) && m.IsValid() )} materials that read global parms, written with [{string.Join( " ", (globals ?? []).Take( 8 ).Select( x => x.ToString( "0.###" ) ) )}]";
+		$"{globalMaterials.Count( x => x.Material.TryGetTarget( out var m ) && m.IsValid() )} materials and {liveGlobalMaterials.Count( x => x.TryGetTarget( out var l ) && l.Material is not null )} live ones that read global parms, written with [{string.Join( " ", (globals ?? []).Take( 8 ).Select( x => x.ToString( "0.###" ) ) )}]";
 
 	/// <summary>
 	/// New global parms (<c>sys.setShaderParm</c>, see <see cref="Doom3ScriptSystem.GlobalParms"/>): every material built
@@ -936,6 +949,11 @@ public abstract class IdTech4Mount : BaseGameMount
 			texture.Update<float>( plan.Texels );
 			foreach ( var (name, value) in plan.Values )
 				MaterialBuilder.SetValue( material, name, value );
+		}
+		for ( int i = liveGlobalMaterials.Count - 1; i >= 0; i-- )
+		{
+			if ( !liveGlobalMaterials[i].TryGetTarget( out var live ) || !live.ApplyGlobals( this ) )
+				liveGlobalMaterials.RemoveAt( i );
 		}
 	}
 

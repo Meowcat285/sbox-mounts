@@ -70,7 +70,11 @@ public sealed class Doom3SoulCube : GameObjectSystem<Doom3SoulCube>, IDamageable
 			}
 			if ( Time.NowDouble <= pool.NextAt || player.Health <= 0 )
 				continue;
-			int amount = (int)MathF.Min( pool.Amount, 5 );
+			// The game's health is a whole number, so the cap leaves no part of one; here health and the cap (MaxHealth less
+			// Health) can have one, after splash damage or an enemy's fractional health. A last part below 1 is given whole,
+			// which reaches full health where the game's would: the whole part alone gave 0 every tick, so the pool never
+			// emptied and snd_healthpulse played every 333 ms for good.
+			float amount = pool.Amount >= 1 ? MathF.Floor( MathF.Min( pool.Amount, 5 ) ) : pool.Amount;
 			float health = player.Health + amount;
 			if ( health > player.MaxHealth )
 			{

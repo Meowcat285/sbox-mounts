@@ -110,7 +110,7 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 
 	bool waitingForFirst, started;
 	int nextTriggerTime;
-	readonly HashSet<PlayerController> touching = [];
+	readonly Doom3TouchingPlayers touching = new();
 
 	bool IsEntityName => EntityNameFilter is not null;
 
@@ -124,43 +124,24 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		waitingForFirst = TriggerFirst;
 	}
 
-	void ITriggerListener.OnTriggerEnter( Collider other )
-	{
-		if ( Doom3Entity.PlayerOf( other ) is { } player )
-			touching.Add( player );
-	}
+	void ITriggerListener.OnTriggerEnter( GameObject other ) => touching.Enter( other );
 
-	void ITriggerListener.OnTriggerExit( Collider other )
-	{
-		if ( Doom3Entity.PlayerOf( other ) is { } player )
-			touching.Remove( player );
-	}
+	void ITriggerListener.OnTriggerExit( GameObject other ) => touching.Exit( other );
 
 	protected override void OnFixedUpdate()
 	{
-		touching.RemoveWhere( x => !x.IsValid() );
 		// Only the host's triggers go off; what they do reaches clients from there. The game touches it for every entity
 		// in it each frame; all but the first are then before its next trigger time.
-		if ( !Touchable || !Doom3EntitySync.IsAuthority || touching.Count == 0 )
+		if ( !Touchable || !Doom3EntitySync.IsAuthority || touching.IsEmpty )
 			return;
-		// From a copy, as a touch can change the set (a player leaving through a teleport); one kept, not made each tick.
-		touchingNow.AddRange( touching );
-		try
+		// From a copy, as a touch can change the set (a player leaving through a teleport).
+		foreach ( var player in touching.Now() )
 		{
-			foreach ( var player in touchingNow )
-			{
-				// idEntity::TouchTriggers raises SIG_TOUCH on each trigger it's in (0x1001f323), before the touch is handled.
-				Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
-				Touch( player.GameObject, true );
-			}
-		}
-		finally
-		{
-			touchingNow.Clear();
+			// idEntity::TouchTriggers raises SIG_TOUCH on each trigger it's in (0x1001f323), before the touch is handled.
+			Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
+			Touch( player.GameObject, true );
 		}
 	}
-
-	readonly List<PlayerController> touchingNow = [];
 
 	/// <summary>Something touched it: a player, or (<paramref name="isPlayer"/> false) anything else.</summary>
 	public void Touch( GameObject other, bool isPlayer )
@@ -510,5 +491,52 @@ public sealed class Doom3Rotating : Component, IDoom3Activatable
 		if ( !on )
 			return;
 		LocalRotation = Rotation.From( placed + Speed * TurnedBy( frame ) );
+	}
+}
+
+/// <summary>
+/// The players in a trigger, kept by the game object that came in. The engine's enter and exit for a game object come with
+/// its first collider in and its last out; its per-collider ones don't, and a PlayerController has two colliders (body
+/// capsule and feet box), so a player whose capsule left while their feet stayed in used to be dropped and not come back
+/// until they walked out and in again. A player is in it while any object of theirs is.
+/// </summary>
+sealed class Doom3TouchingPlayers
+{
+	readonly Dictionary<GameObject, PlayerController> objects = [];
+	readonly List<PlayerController> now = [];
+
+	public bool IsEmpty => objects.Count == 0;
+
+	/// <summary>A game object came in. Gives whether that brought a player in who wasn't already.</summary>
+	public bool Enter( GameObject other )
+	{
+		if ( Doom3Entity.PlayerOf( other ) is not { } player )
+			return false;
+		bool isNew = !objects.ContainsValue( player );
+		objects[other] = player;
+		return isNew;
+	}
+
+	public void Exit( GameObject other ) => objects.Remove( other );
+
+	/// <summary>
+	/// The players in it, each once, after dropping objects and players that are gone. A list kept on it, valid until the
+	/// next call, so that a touch can change the set while it's gone through.
+	/// </summary>
+	public List<PlayerController> Now()
+	{
+		now.Clear();
+		foreach ( var (go, player) in objects )
+		{
+			if ( !go.IsValid() || !player.IsValid() )
+			{
+				// Removing while going through is allowed for a Dictionary.
+				objects.Remove( go );
+				continue;
+			}
+			if ( !now.Contains( player ) )
+				now.Add( player );
+		}
+		return now;
 	}
 }

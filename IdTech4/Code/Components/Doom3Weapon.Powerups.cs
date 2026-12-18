@@ -6,7 +6,8 @@ namespace IdTech4;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The host keeps when each ends and sets which are on in every artifact weapon its holder carries (they're the only ones
+/// The host keeps when each ends by player (<see cref="Doom3Powers"/>: the powers are the player's, whatever becomes of
+/// the artifact that gave them) and sets which are on in every artifact weapon its holder carries (they're the only ones
 /// that ask), synced from the host as a bit mask, so the owner's script, the host and late joiners read the same without
 /// comparing clocks. A powerup given again while on starts its time again from now (dhewm3 -game d3xp: helltime_start again).
 /// </para>
@@ -23,19 +24,14 @@ public sealed partial class Doom3Weapon
 	static readonly string[] PowerupNames = ["berserk", "invisibility", "megahealth", "adrenaline", "invulnerability", "helltime", "envirosuit", "envirotime"];
 	const int Helltime = 5;
 
-	static readonly Sandbox.Diagnostics.ProfileScope ScopePowerups = new( "Doom3Weapon.UpdatePowerups" );
-
-	/// <summary>Which powerups its holder has on, bit by number, as the host last set it.</summary>
+	/// <summary>Which powerups its holder has on, bit by number, as the host last set it (see <see cref="Doom3Powers.UpdateHost"/>).</summary>
 	[Sync( SyncFlags.FromHost )] public int PowerupsOn { get; set; }
-
-	/// <summary>On the host: when each powerup ends (scene time), for the weapon the host gave it through.</summary>
-	readonly float[] powerupEnds = new float[8];
 
 	SoundHandle helltimeLoop;
 
 	bool IsPowerupOn( int powerup ) => powerup is >= 0 and < 8 && (PowerupsOn & (1 << powerup)) != 0;
 
-	/// <summary>On the host: a powerup on for so many seconds, told to every artifact its holder carries.</summary>
+	/// <summary>On the host: a powerup on for its holder for so many seconds (the holder's, kept by <see cref="Doom3Powers"/>).</summary>
 	void GivePowerup( string name, float seconds )
 	{
 		int number = Array.FindIndex( PowerupNames, x => x.Equals( name?.Trim(), StringComparison.OrdinalIgnoreCase ) );
@@ -44,47 +40,15 @@ public sealed partial class Doom3Weapon
 			Log.Warning( $"Doom 3: unknown powerup '{name}'" );
 			return;
 		}
-		powerupEnds[number] = Time.Now + seconds;
-		SetPowerups( PowerupsOn | (1 << number) );
-		Doom3ScriptSystem.Get( Scene )?.PowerupGivers.Add( this );
+		if ( Holder?.GameObject is not { } holder || Doom3Powers.Get( Scene ) is not { } powers )
+			return;
+		powers.Give( holder, number, seconds, this );
 		if ( number == Helltime )
 			BroadcastHelltime( true );
 	}
 
-	/// <summary>On the host: which are on, and when they end, the same in every artifact its holder carries.</summary>
-	void SetPowerups( int mask )
-	{
-		PowerupsOn = mask;
-		foreach ( var other in Inventory?.Items.OfType<Doom3Weapon>() ?? [] )
-			if ( other != this && other.IsArtifact )
-			{
-				other.PowerupsOn = mask;
-				Array.Copy( powerupEnds, other.powerupEnds, powerupEnds.Length );
-			}
-	}
-
-	/// <summary>
-	/// On the host, each frame (from <see cref="Doom3ScriptSystem"/>, as the weapon's own update stops while it's put away):
-	/// those whose time is up go off. False when none it gave are left.
-	/// </summary>
-	internal bool UpdatePowerups()
-	{
-		if ( PowerupsOn == 0 || !Networking.IsHost )
-			return false;
-		using var _ = ScopePowerups.Start();
-		int mask = PowerupsOn;
-		for ( int i = 0; i < powerupEnds.Length; i++ )
-			if ( (mask & (1 << i)) != 0 && powerupEnds[i] > 0 && powerupEnds[i] <= Time.Now )
-			{
-				mask &= ~(1 << i);
-				powerupEnds[i] = 0;
-				if ( i == Helltime )
-					BroadcastHelltime( false );
-			}
-		if ( mask != PowerupsOn )
-			SetPowerups( mask );
-		return powerupEnds.Any( x => x > 0 );
-	}
+	/// <summary>On the host: the helltime it started ran out (<see cref="Doom3Powers.UpdateHost"/>): its loop stops, for everyone, with the stop sound.</summary>
+	internal void HelltimeEnded() => BroadcastHelltime( false );
 
 	/// <summary>The player's helltime sounds, for everyone: start and loop when it's given, stop when it ends.</summary>
 	[Rpc.Broadcast]

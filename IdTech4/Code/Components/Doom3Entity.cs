@@ -461,6 +461,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	public static PlayerController PlayerOf( Collider other ) =>
 		other.IsValid() ? other.GameObject.Components.GetInAncestorsOrSelf<PlayerController>() : null;
 
+	/// <summary>The player that a game object belongs to, if any.</summary>
+	public static PlayerController PlayerOf( GameObject other ) =>
+		other.IsValid() ? other.Components.GetInAncestorsOrSelf<PlayerController>() : null;
+
 	bool IScriptEventHandler.TryCall( ref ScriptCall call )
 	{
 		foreach ( var handler in Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ) )

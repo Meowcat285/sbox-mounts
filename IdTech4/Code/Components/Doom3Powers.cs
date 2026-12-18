@@ -58,6 +58,105 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 
 	internal void RemoveArtifact( Doom3Weapon weapon ) => artifacts.Remove( weapon );
 
+	/// <summary>On the host: a player's powers, when each ends (scene time, 0 for off), and the artifact that started helltime's sounds.</summary>
+	sealed class Owned
+	{
+		public readonly float[] Ends = new float[8];
+		public Doom3Weapon HelltimeBy;
+
+		public int Mask
+		{
+			get
+			{
+				int mask = 0;
+				for ( int i = 0; i < Ends.Length; i++ )
+					if ( Ends[i] > 0 )
+						mask |= 1 << i;
+				return mask;
+			}
+		}
+	}
+
+	/// <summary>
+	/// On the host: the powers by player. The game's powerups are the player's (idPlayer::GivePowerUp, d3xp 0x10092E80), so
+	/// they run out on time whatever becomes of the artifact that gave them. They used to be kept in that artifact, which
+	/// alone ran them out and copied the result to the others its holder carried: dropped mid-power, it had no inventory
+	/// to copy to, and the ones carried kept the power for good.
+	/// </summary>
+	readonly Dictionary<GameObject, Owned> owned = [];
+
+	/// <summary>On the host: whether an artifact's synced mask may still be on, so <see cref="UpdateHost"/> has to look at them.</summary>
+	bool anyOn;
+
+	/// <summary>
+	/// On the host: a power on for <paramref name="holder"/> for so many seconds, from <paramref name="by"/>'s launchPowerup.
+	/// Given again while on, its time starts again from now (dhewm3 -game d3xp: helltime_start again). Every artifact the
+	/// holder carries is watched from now, so each one's synced mask (<see cref="Doom3Weapon.PowerupsOn"/>) is the holder's
+	/// powers, which its script asks about (isPowerupActive) whether or not it has been taken out yet.
+	/// </summary>
+	internal void Give( GameObject holder, int number, float seconds, Doom3Weapon by )
+	{
+		if ( !holder.IsValid() || number is < 0 or >= 8 )
+			return;
+		if ( !owned.TryGetValue( holder, out var powers ) )
+			owned[holder] = powers = new Owned();
+		// Kept above 0, which reads as off.
+		powers.Ends[number] = Math.Max( Time.Now + seconds, float.Epsilon );
+		if ( number == Helltime )
+			powers.HelltimeBy = by;
+		artifacts.Add( by );
+		foreach ( var other in by.Inventory?.Items.OfType<Doom3Weapon>() ?? [] )
+			if ( other.IsArtifact )
+				artifacts.Add( other );
+		UpdateHost();
+	}
+
+	/// <summary>
+	/// On the host, each frame before the weapons' (from <see cref="Doom3ScriptSystem"/>): powers whose time is up go off,
+	/// with helltime's stop sound, and every artifact's synced mask becomes its holder's powers: 0 for one that's been
+	/// dropped or whose holder has none.
+	/// </summary>
+	internal void UpdateHost()
+	{
+		if ( !Networking.IsHost || owned.Count == 0 && !anyOn )
+			return;
+		using var _ = ScopeHost.Start();
+		float now = Time.Now;
+		foreach ( var (holder, powers) in owned )
+		{
+			for ( int i = 0; i < powers.Ends.Length; i++ )
+			{
+				if ( powers.Ends[i] <= 0 || powers.Ends[i] > now && holder.IsValid() )
+					continue;
+				powers.Ends[i] = 0;
+				if ( i == Helltime && powers.HelltimeBy.IsValid() )
+					powers.HelltimeBy.HelltimeEnded();
+			}
+			// Removing while going through is allowed for a Dictionary.
+			if ( powers.Mask == 0 )
+			{
+				owned.Remove( holder );
+				continue;
+			}
+			// An artifact picked up while a power is on carries it too.
+			if ( holder.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants ) is { } inventory )
+				foreach ( var item in inventory.Items )
+					if ( item is Doom3Weapon { IsArtifact: true } artifact )
+						artifacts.Add( artifact );
+		}
+		anyOn = false;
+		artifacts.RemoveWhere( x => !x.IsValid() );
+		foreach ( var weapon in artifacts )
+		{
+			int mask = weapon.Holder?.GameObject is { } holder && owned.TryGetValue( holder, out var powers ) ? powers.Mask : 0;
+			if ( weapon.PowerupsOn != mask )
+				weapon.PowerupsOn = mask;
+			anyOn |= mask != 0;
+		}
+	}
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeHost = new( "Doom3Powers.UpdateHost" );
+
 	/// <summary>The powers on for whoever <paramref name="actor"/> is (its artifacts' synced mask), as bits by number.</summary>
 	public static int PowersOf( GameObject actor )
 	{

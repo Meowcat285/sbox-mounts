@@ -553,51 +553,27 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 	/// <summary>It's the team's sound trigger, which plays the locked sound rather than opening the door.</summary>
 	[Property] public bool ForSound { get; set; }
 
-	readonly HashSet<PlayerController> touching = [];
+	readonly Doom3TouchingPlayers touching = new();
 
-	void ITriggerListener.OnTriggerEnter( Collider other )
+	void ITriggerListener.OnTriggerEnter( GameObject other )
 	{
-		if ( Doom3Entity.PlayerOf( other ) is not { } player )
-			return;
 		// The locked sound only when a player comes in: in a dhewm3 trace (Mars City 1, tim_func_door_97) a player standing in
 		// the sound trigger for 12 s heard it once, not again after the 10 s limit.
-		if ( ForSound )
-		{
-			if ( Door.IsValid() && Doom3EntitySync.IsAuthority && touching.Add( player ) )
-				Door.SoundTouched();
-			return;
-		}
-		touching.Add( player );
+		if ( touching.Enter( other ) && ForSound && Door.IsValid() && Doom3EntitySync.IsAuthority )
+			Door.SoundTouched();
 	}
 
-	void ITriggerListener.OnTriggerExit( Collider other )
-	{
-		if ( Doom3Entity.PlayerOf( other ) is { } player )
-			touching.Remove( player );
-	}
+	void ITriggerListener.OnTriggerExit( GameObject other ) => touching.Exit( other );
 
 	// The game touches triggers every frame that something is in them.
 	protected override void OnFixedUpdate()
 	{
-		touching.RemoveWhere( x => !x.IsValid() );
 		if ( !Door.IsValid() || !Doom3EntitySync.IsAuthority )
 			return;
-		if ( ForSound )
+		if ( ForSound || touching.IsEmpty )
 			return;
-		if ( touching.Count == 0 )
-			return;
-		// From a copy kept on it, as a touch can change the set; not one made each tick.
-		touchingNow.AddRange( touching );
-		try
-		{
-			foreach ( var player in touchingNow )
-				Door.Touched( player.GameObject );
-		}
-		finally
-		{
-			touchingNow.Clear();
-		}
+		// From a copy kept on it, as a touch can change the set.
+		foreach ( var player in touching.Now() )
+			Door.Touched( player.GameObject );
 	}
-
-	readonly List<PlayerController> touchingNow = [];
 }

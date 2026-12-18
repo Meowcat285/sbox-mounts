@@ -2516,6 +2516,72 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - The dhewm3 comparison curves line up.
   - The user signs off on the feel.
 
+### Code review 2026-12-18, group 1 fixes (2026-12-18; committed)
+
+An Opus agent made the eight fixes in section 1 of `Docs/code-review-2026-12-18.md`. The main session read the whole diff and rebuilt offline (`--no-incremental`: 0 errors, 89 warnings, the same 89 as HEAD before the change; the old 68 baseline is out of date). Nothing was run in s&box or dhewm3: each fix was checked by reading the mount's code, and sbox-public's engine and Sandbox code where it matters.
+
+**1. Trigger touch sets (Doom3Trigger.cs, Doom3Door.cs, Doom3Entity.cs).**
+- *Change:* Doom3Trigger and Doom3DoorTrigger now use the object-level `ITriggerListener.OnTriggerEnter/Exit(GameObject)` instead of the per-collider overloads. There is a new shared `Doom3TouchingPlayers` (end of Doom3Trigger.cs) that keeps the players by the game object that came in. A player counts as inside while any of their objects is. The class also drops invalid entries and returns each player once per tick from a kept list. The door's locked sound still plays only when a player first comes in (`Enter` returns whether the player is new). There is a new `Doom3Entity.PlayerOf(GameObject)`.
+- *Verified by reading:* in sbox-public `CollisionEventSystem`, the object-level events count collider pairs per `other.Body.GameObject`. They fire on the first pair in and the last pair out, and also on a disabled collider (`RemoveDeactivated`). PlayerController's capsule and feet box sit on one `Colliders` child under the player's Rigidbody, so `other.Body.GameObject` is the player root and `PlayerOf` resolves it.
+- *Other listeners:* Doom3Trigger and Doom3DoorTrigger are the only `ITriggerListener`s in the mount. Doom3Target's activator, items and ammo use touch checks, not trigger listeners.
+- *Not verified:* no play test of standing on stairs or jumping in a trigger.
+
+**2. Live materials and global parms (MaterialLoader.cs LiveMaterial, IdTech4Mount.cs).**
+- *Change:* `LiveMaterial.Make` builds with `Globals = mount.Globals` (the mount's last applied globals, as `BuildMaterial` uses). A declaration that reads globals is made dynamic and registered once with `IdTech4Mount.WatchGlobals`, which keeps a weak list of LiveMaterials. `ApplyGlobals` now also calls `LiveMaterial.ApplyGlobals`, which re-plans from what the material was last made or written from (`made`: the declaration, or the bound declaration for bound ones) and writes the numbers if the signature is unchanged. A released material returns false and is dropped from the list.
+- `UpdateBound` plans with the globals too and records the new bound declaration. Its padded-texture write moved into a shared `WriteValues`. The unbound `Update` path writes parms as attributes and doesn't depend on globals.
+- `doom3_shader_parms` now also lists the live materials that read globals.
+- *Per-scene caveat:* unchanged. Globals are the mount's last applied values, as the shared path already does.
+- *Not verified:* nothing was run. One check would be enough: delta1's striplight3_cave_group entities with the light group ramp.
+
+**3. Light record images (Doom3Light.cs).**
+- *Change:* `ApplyRecord` passes a list kept on the light (`recordImages`), cleared and refilled each time, as the weapon flashlight does. The textures are now held strongly while the record points at them.
+- *Not changed:* `LoadVolume`'s images were already held in fields. The MapLoader.cs ~1743 comment ("added to kept ... when a light's material changes at run time (Doom3Light)") now matches without an edit.
+- *Not verified:* whether the engine would have kept them anyway.
+
+**4. Soul cube pool (Doom3SoulCube.cs).**
+- *Change:* each tick still heals the pool's whole part up to 5. A last part below 1 is now healed whole, so the pool empties.
+- *Why this option:* the game's health is a whole number, so the cap leaves no fraction there. Here the fraction comes from s&box's float health and the cap of `MaxHealth - Health` (or from an enemy's fractional health). Healing the fraction reaches full health where the game would. Dropping it would leave the player a fraction short.
+- *Assumption:* the last tick plays one more `snd_healthpulse` for that fraction.
+- *Not verified:* no run.
+
+**5. Two grabbers on one body (Doom3Weapon.Grabber.cs).**
+- *Change:* `HostGrab` refuses a body that another Doom3Weapon has as its `GrabbedObject`, or whose contents are still changed by another weapon (`heldContents`: let go this frame and not yet restored on the host).
+- *Basis:* inferred from StartDrag setting the held object's contents to none, so no other grabber trace can find it. Two grabbers on one object were not tried in dhewm3.
+- *Behaviour on refusal:* a refused client acts as holding until its own timers end it (3 s, or a release), as with any other host refusal. Its release then reaches a host with nothing to let go.
+
+**6. GUI clicks at the clicker's cursor (Doom3GuiFocus.cs, Doom3Gui.cs).**
+- *Change:* the Button event now carries `focused.LocalCursor`. On the host, `OnHost` runs a Cursor event at that position first (on the host's GUI and broadcast to clients), then the button. `Remember` therefore records the clicker's position, and history replay and late joiners get it, since replay already moves the cursor before a Button.
+- `HostReceive` refuses client events with non-finite x/y and clamps client x/y to the GUI's 640×480. A huge finite value such as 1e30 would also have stuck, because the move to the corner (−2000) doesn't bring it back.
+- *Not verified:* no multiplayer run. Every click now also sends a Cursor event to everyone (one extra RPC per press or release).
+
+**7. Model swap and live materials (Doom3ShaderParms.cs).**
+- *Change:* `Draw`'s early return now also requires `SameModels()`: every renderer in `live` still has the model it was drawn into. A renderer with no model now gets an empty entry, so a model given to it later is noticed. On a model change, the old live materials are released by index with the new model in place, which clears the stale per-index overrides; the new model's are then made.
+- *Engine check:* the ModelRenderer `Model` setter doesn't clear MaterialAccessor overrides (managed code read). What the native scene object does with them wasn't checked.
+- *Paths checked:* Doom3Light's ShowBroken paths all call `ModelParms(...).Apply()` afterwards: Read, OnStart through `brokenBeforeStart`/`readBeforeStart`, and Break.
+- *Doom3ModelParms:* not the same pattern. Every `renderer.Model =` site (weapon view and world models, fx models, sprites, projectiles) makes a new renderer and Binds after, so no renderer is reused.
+- *Not verified:* no client or late-joiner run with a broken light.
+
+**8. Powers belong to the player (Doom3Powers.cs, Doom3Weapon.Powerups.cs, Doom3ScriptSystem.cs, Doom3Weapon.Pda.cs).**
+- *Change:* the host keeps power end times per holder GameObject in `Doom3Powers.owned`, along with the artifact that started helltime's sounds. `Doom3Weapon.GivePowerup` calls `Doom3Powers.Give`. `Doom3Powers.UpdateHost` runs from Doom3ScriptSystem's TickWeapons, where `PowerupGivers` used to be, and does three things:
+  - ends powers on time, playing helltime's stop sound through the artifact that started it if that artifact still exists;
+  - ends them all when the holder object is gone (Sandbox's `Player.Kill` destroys the player GameObject, so death ends powers);
+  - sets every known artifact's synced `PowerupsOn` to its current holder's mask, so a dropped artifact gets 0.
+- Artifacts carried by the holder are added to the host's `artifacts` set when a power is given, and each frame while a power is on. `PowerupsOn` stays the synced carrier, so clients and late joiners read it as before.
+- *Removed:* `powerupEnds`, `SetPowerups`, `UpdatePowerups`, `PowerupGivers`. `IsArtifact` is now internal.
+- *Gaps:*
+  - Whether the game clears powers on death wasn't checked; here they end because the player object is destroyed.
+  - A player who drops their only artifact mid-power keeps the power on the host's timer, but no artifact carries the mask, so `PowersOf` and the local effects (berserk speed, screen) read it as off until they carry one again. Moving the mask to a synced per-player component would fix that.
+  - Two different artifacts giving helltime while it's on still start a second loop, as before.
+- *Not verified:* no run, including no drop mid-power.
+
+**Regression risks on changed paths:**
+- Trigger sets now ignore per-collider events, so a trigger whose listener sits on a descendant still works: object events go to self and descendants, as the collider events did.
+- Live materials that read globals are now made dynamic, with a writable texture instead of static usage.
+- Powers expire from a different place: the same TickWeapons spot, now one call per frame.
+- GUI clicks now move the shared cursor.
+
+**Owed:** one cheap run of each: stairs/jumping in a trigger; delta1's `striplight3_cave_group*` lights following their group's globals; a client and a late joiner seeing a broken light's model; two clients clicking one GUI; dropping an artifact mid-power. Also: `IdTech4Mount.liveGlobalMaterials` is pruned only when globals change, so on a map that never sets them dead weak references accumulate (small).
+
 ### Play-test fixes, round 2 (2026-12-18; committed)
 
 Scratch `playtest2\`. The open items of round 1. Every game fact says where it came from: dhewm3 (a tool run, `playtest2\dh\*`), data (the games' `.pk4` defs, scripts, guis, materials), the disassembly (base `pdafix\gamex86_all.txt`, d3xp `p2close3\r4\d3xp_all.txt`), or inferred. s&box was updated this morning (Sandbox.Engine.dll 10:58); every s&box run here is on that engine.

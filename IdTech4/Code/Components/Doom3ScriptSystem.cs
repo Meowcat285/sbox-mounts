@@ -704,9 +704,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		addedWeapons.Remove( weapon );
 	}
 
-	/// <summary>On the host: artifact weapons that gave powerups still on, whose time runs out even while they're put away.</summary>
-	internal readonly HashSet<Doom3Weapon> PowerupGivers = [];
-
 	/// <summary>
 	/// The weapon frames due since the last update, after every component's update (so input that the inventory pumped this
 	/// render frame is in them): each weapon runtime's frame (threads that aren't a weapon's own, as <c>delayRemove</c>'s), then
@@ -717,8 +714,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( Scene.IsEditor )
 			return;
-		if ( PowerupGivers.Count > 0 )
-			PowerupGivers.RemoveWhere( x => !x.IsValid() || !x.UpdatePowerups() );
+		// Powers run out on the host, even while the artifact that gave them is put away, dropped or gone.
+		Doom3Powers.Get( Scene )?.UpdateHost();
 		weaponAccumulated = Math.Min( weaponAccumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
 		while ( weaponAccumulated >= FrameTime )
 		{

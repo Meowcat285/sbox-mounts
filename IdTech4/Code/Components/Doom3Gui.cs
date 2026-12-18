@@ -494,11 +494,19 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		var caller = connection?.Id ?? Guid.Empty;
 		if ( Game.ActiveScene is not { } scene || Doom3GuiFocus.Get( scene )?.Find( key ) is not { } gui )
 			return;
-		if ( connection is { IsHost: false } && !gui.TakesFromClient( (Doom3GuiEvent)kind, on, caller ) )
+		// A cursor that isn't a number would stay in the shared GUI's cursor for the session (MoveMouse keeps NaN); one far
+		// outside it (1e30, which the move to the corner, −2000, doesn't bring back) is clamped below.
+		if ( connection is { IsHost: false } && (!float.IsFinite( x ) || !float.IsFinite( y ) || !gui.TakesFromClient( (Doom3GuiEvent)kind, on, caller )) )
 		{
 			if ( refusedFrom.Add( $"{caller}/{kind}" ) )
 				Log.Warning( $"Doom 3: refused GUI event {(Doom3GuiEvent)kind} on {key} from {connection.DisplayName}: not something its player could do to that GUI (reported once per kind)" );
 			return;
+		}
+		if ( connection is { IsHost: false } )
+		{
+			// A client's cursor is where its view meets the GUI's rect (Doom3GuiFocus), so within it.
+			x = Math.Clamp( x, 0, Width );
+			y = Math.Clamp( y, 0, Height );
 		}
 		gui.OnHost( (Doom3GuiEvent)kind, x, y, on, name, value, caller );
 	}
@@ -584,6 +592,10 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// </summary>
 	void OnHost( Doom3GuiEvent kind, float x, float y, bool on, string name, string value, Guid by )
 	{
+		// A button comes with where its player's cursor is (see Doom3GuiFocus): the shared cursor goes there first, on the
+		// host and on everyone's copy, so the click lands where that player points and the history keeps that place.
+		if ( kind == Doom3GuiEvent.Button )
+			OnHost( Doom3GuiEvent.Cursor, x, y, false, "", "", by );
 		if ( kind == Doom3GuiEvent.Focus )
 		{
 			if ( on )

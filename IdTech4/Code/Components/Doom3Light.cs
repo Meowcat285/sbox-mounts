@@ -1005,6 +1005,9 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	/// <summary>A radius set by a script, if any (see <see cref="SetRadius"/>).</summary>
 	internal Vector3? RadiusOverride => radiusOverride;
 
+	/// <summary>The projected and falloff images of the record <see cref="ApplyRecord"/> last wrote.</summary>
+	readonly List<Resource> recordImages = [];
+
 	/// <summary>A new radius or material, here: the engine light's size and the record the mount's shader lights by.</summary>
 	void ApplyRecord()
 	{
@@ -1027,7 +1030,10 @@ public sealed class Doom3Light : Component, IDoom3Animated
 			if ( light is PointLight point )
 				point.Radius = size.Length + Center.Length;
 		}
-		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shaderOverride ?? Shader ?? "" ), IsProjected, null );
+		// The record holds only the images' bindless indices, and the mount keeps its textures weakly: the light holds the
+		// ones it draws with until its material changes again (what the map built is held by the map's list).
+		recordImages.Clear();
+		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shaderOverride ?? Shader ?? "" ), IsProjected, recordImages );
 		var record = Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf );
 		bool made = record is null;
 		if ( made )
