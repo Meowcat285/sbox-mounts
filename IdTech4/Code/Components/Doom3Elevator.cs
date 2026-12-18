@@ -6,8 +6,10 @@ namespace IdTech4;
 /// A <c>func_elevator</c> (idElevator, an idMover): goes between floors that its keys place, closing its doors before it
 /// sets off and opening those of the floor it arrives at. It sits beside the entity's <see cref="Doom3Mover"/>, which moves
 /// it, and runs on the host, in the mover's game frames; clients get where it and its doors are through
-/// <see cref="Doom3EntitySync"/> and its screens through its GUIs' state. From base gamex86.dll (type info 0x101a3000,
-/// event table 0x101e3470, vtable 0x101b91b4):
+/// <see cref="Doom3EntitySync"/> and its screens through its GUIs' state.
+/// </summary>
+/// <remarks>
+/// From base gamex86.dll (type info 0x101a3000, event table 0x101e3470, vtable 0x101b91b4):
 /// <list type="bullet">
 /// <item>Keys (Spawn, 0x10063130): <c>floorPos_N</c> (any case: the maps write <c>floorpos_</c> too) places floor N in the
 /// world, <c>floorDoor_N</c> names its outer door, <c>innerdoor</c> the door that rides with it, <c>floor</c> (1) the floor
@@ -26,7 +28,7 @@ namespace IdTech4;
 /// on to it (0x1005edcf, 0x10061bd1), and 0x1006293a forwards a team-blocked event to it after a call into the door code
 /// that wasn't identified; that it does nothing else (opening, closing) is assumed.</item>
 /// </list>
-/// </summary>
+/// </remarks>
 [Title( "Doom 3 Elevator" ), Category( "Doom 3" ), Icon( "elevator" )]
 public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3GuiCommands
 {

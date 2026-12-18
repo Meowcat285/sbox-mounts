@@ -48,6 +48,9 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	/// </summary>
 	internal static bool CullByDistance { get; set; } = true;
 
+	/// <summary>Profiler scope for an emitter's update while something plays (under Doom3Scripts.Animate per frame).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3SoundEmitter.Animate" );
+
 	readonly SoundEmitterState state = new();
 
 	/// <summary>The engine's sound for each slot that's heard here.</summary>
@@ -88,6 +91,9 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	/// <summary>On a client: the host's state has been read, so what the entity plays when it spawns isn't started here.</summary>
 	bool fromHost;
 
+	/// <summary>What the entity plays when it spawns is waiting for its map's spawn time (on a client, the host's).</summary>
+	bool spawnPending;
+
 	/// <summary>Whether the host changed what plays since the map spawned, so that clients that join are sent it.</summary>
 	internal bool Changed { get; private set; }
 
@@ -126,9 +132,6 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 		}
 		Watch();
 	}
-
-	/// <summary>What the entity plays when it spawns is waiting for its map's spawn time (on a client, the host's).</summary>
-	bool spawnPending;
 
 	protected override void OnEnabled()
 	{
@@ -381,9 +384,6 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	// ---- Playing it here
 
 	/// <summary>Each update while something plays: drops what ended and plays what's within earshot. Gives whether anything plays.</summary>
-	/// <summary>Profiler scope for an emitter's update while something plays (under Doom3Scripts.Animate per frame).</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3SoundEmitter.Animate" );
-
 	public bool Animate( int time )
 	{
 		if ( !this.IsValid() || !Active || Scene.IsEditor )
@@ -641,7 +641,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 		spawnPending = false;
 		var mount = Game;
 		// The slots it had are kept for those the host still has: what plays here is keyed by the slot (UpdatePlayback), so
-		// new slot objects for unchanged sounds started every one of them again whenever the host changed any channel.
+		// new slot objects for unchanged sounds would start every one of them again whenever the host changed any channel.
 		previousSlots.Clear();
 		previousSlots.AddRange( state.Slots );
 		state.Slots.Clear();

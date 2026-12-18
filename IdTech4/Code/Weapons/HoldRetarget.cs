@@ -193,8 +193,9 @@ public sealed class HoldRetarget
 
 		// The spine's lean: each segment follows its partner's direction, but the marine's waist-to-chest and chest-to-neck
 		// segments are split differently from spine_0 and spine_1 + spine_2 (8.7 / 14.1 in against 4.4 / 13), so where the
-		// chest bends over the waist the body leaned further than the marine (chaingun_fire: 16° against 11°). spine_1 is
-		// turned by the rest of the way, so the line from spine_0 to the neck lies along the marine's Waist to loneckcontrol.
+		// chest bends over the waist, following segment by segment leans the body further than the marine (chaingun_fire:
+		// 16° against 11°). spine_1 is turned by the rest of the way, so the line from spine_0 to the neck lies along the
+		// marine's Waist to loneckcontrol.
 		int s0 = IndexOf( "spine_0" ), s1 = IndexOf( "spine_1" ), neck = IndexOf( "neck_0" );
 		if ( s0 >= 0 && s1 >= 0 && neck >= 0 && source( "Waist" ) is { } waist && source( "loneckcontrol" ) is { } sourceNeck )
 		{

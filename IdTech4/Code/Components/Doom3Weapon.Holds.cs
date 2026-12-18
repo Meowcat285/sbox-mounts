@@ -28,6 +28,14 @@ public sealed partial class Doom3Weapon : ITorsoWorld
 	Doom3Holds.HoldSet holdSet;
 	bool holdSetLooked;
 
+	/// <summary>
+	/// The holder whose own first person shadow this weapon turned off, with what it was before, while the marine's holds
+	/// pose the body. A player's later weapon takes the claim over, so the one put away after it doesn't give it back early.
+	/// </summary>
+	static readonly Dictionary<PlayerController, (bool Was, Doom3Weapon By)> ownShadows = [];
+
+	PlayerController shadowHolder;
+
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeHold = new( "Doom3Weapon.Hold" );
 
 	/// <summary>This weapon's holds, made the first time they're needed (null without them).</summary>
@@ -109,14 +117,6 @@ public sealed partial class Doom3Weapon : ITorsoWorld
 			previousWeight );
 		ClaimOwnShadow();
 	}
-
-	/// <summary>
-	/// The holder whose own first person shadow this weapon turned off, with what it was before, while the marine's holds
-	/// pose the body. A player's later weapon takes the claim over, so the one put away after it doesn't give it back early.
-	/// </summary>
-	static readonly Dictionary<PlayerController, (bool Was, Doom3Weapon By)> ownShadows = [];
-
-	PlayerController shadowHolder;
 
 	/// <summary>
 	/// The holder's body casts no shadow in its own first person view while the weapon's held with the marine's holds. As the

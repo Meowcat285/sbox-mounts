@@ -43,8 +43,14 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 	/// <summary>How long (seconds) a light goes unseen before it's left out, so one at a portal's edge isn't switched every frame.</summary>
 	const float OffDelay = 0.5f;
 
+	/// <summary>The most points one face of a light's volume keeps (a square clipped by up to five planes has at most nine).</summary>
+	const int MaxFacePoints = 32;
+
 	static readonly ProfileScope ScopeCull = new( "Doom3LightCull.Cull" );
 	static readonly ProfileScope ScopeShape = new( "Doom3LightCull.Shape" );
+
+	/// <summary>Profiler scope for reading a light's keys for its shape (when it's first seen, and after setRadius or setShader).</summary>
+	static readonly ProfileScope ScopeKeys = new( "Doom3LightCull.Keys" );
 
 	public Doom3LightCull( Scene scene ) : base( scene )
 	{
@@ -102,6 +108,10 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 	}
 
 	readonly List<Entry> entries = [];
+
+	/// <summary>Lights whose volume couldn't be worked out: always kept.</summary>
+	readonly List<int> always = [];
+
 	bool[] lit = [];
 	bool[] connected;
 	List<int>[] areaLights = [];
@@ -230,9 +240,6 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 		Array.Fill( lit, true );
 	}
 
-	/// <summary>The most points one face of a light's volume keeps (a square clipped by up to five planes has at most nine).</summary>
-	const int MaxFacePoints = 32;
-
 	/// <summary>
 	/// Its volume, areas and what the game asks of it, from its keys and where it is now. What comes from its keys and
 	/// material is worked out again only when its shape version changed; a move only places it again, into buffers the entry
@@ -345,9 +352,6 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 		e.KeysValid = true;
 	}
 
-	/// <summary>Profiler scope for reading a light's keys for its shape (when it's first seen, and after setRadius or setShader).</summary>
-	static readonly ProfileScope ScopeKeys = new( "Doom3LightCull.Keys" );
-
 	/// <summary>Its volume's faces from its planes (each a big square on its plane clipped by the others), its middle and reach.</summary>
 	static bool Faces( Entry e, ReadOnlySpan<Plane> volume, Vector3 near )
 	{
@@ -435,9 +439,6 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 					(areaLights[area] ??= []).Add( i );
 		}
 	}
-
-	/// <summary>Lights whose volume couldn't be worked out: always kept.</summary>
-	readonly List<int> always = [];
 
 	void Doom3Areas.IVisitor.Begin( bool[] connectedAreas )
 	{

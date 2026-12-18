@@ -41,6 +41,20 @@ public sealed class Doom3WeaponScreen : Component
 	readonly List<GuiPanel> withText = [];
 	readonly List<GuiVideo> videos = [];
 
+	/// <summary>How long, in seconds, the screen must want other halvings before the text is drawn again with them.</summary>
+	const float HalvingsHoldTime = 0.5f;
+
+	/// <summary>How long, in seconds after it's placed, the screen's halvings follow it at once (its weapon's raise).</summary>
+	const float RaiseTime = 1;
+
+	bool hasHalvings;
+	float placedSince;
+	(int Across, int Down) pendingHalvings;
+	float pendingSince;
+
+	/// <summary>The skew last put on the root panel (see <see cref="Place"/>).</summary>
+	float skew = float.NaN;
+
 	static readonly ProfileScope ScopeUpdate = new( "Doom3WeaponScreen.Update" );
 	static readonly ProfileScope ScopePlace = new( "Doom3WeaponScreen.Place" );
 
@@ -152,8 +166,8 @@ public sealed class Doom3WeaponScreen : Component
 		var wanted = (GuiTextAtlas.HalvingsFor( left.Distance( right ) / Doom3Gui.Width, current.Across ),
 			GuiTextAtlas.HalvingsFor( top.Distance( bottom ) / Doom3Gui.Height, current.Down ));
 		// Changed only once the screen has been wanted at another size for a while: a fire or reload animation swings the
-		// screen through other sizes and slants for a fraction of a second and back, which drew the text again two or three
-		// times at other halvings within half a second (the plasma gun's screen seen to flicker from firing to idle).
+		// screen through other sizes and slants for a fraction of a second and back, which would draw the text again two or
+		// three times at other halvings within half a second (the plasma gun's screen seen to flicker from firing to idle).
 		// While the weapon's still coming up (the first second it's placed, longer than the raises' few tenths) it follows the
 		// screen at once, as the raise brings it from below the view to its idle size.
 		float now = RealTime.Now;
@@ -177,20 +191,6 @@ public sealed class Doom3WeaponScreen : Component
 		else if ( now - pendingSince >= HalvingsHoldTime )
 			atlas.Halvings = wanted;
 	}
-
-	/// <summary>How long, in seconds, the screen must want other halvings before the text is drawn again with them.</summary>
-	const float HalvingsHoldTime = 0.5f;
-
-	/// <summary>How long, in seconds after it's placed, the screen's halvings follow it at once (its weapon's raise).</summary>
-	const float RaiseTime = 1;
-
-	bool hasHalvings;
-	float placedSince;
-	(int Across, int Down) pendingHalvings;
-	float pendingSince;
-
-	/// <summary>The skew last put on the root panel (see <see cref="Place"/>).</summary>
-	float skew = float.NaN;
 
 	/// <summary>
 	/// Put it where its surface is drawn: <paramref name="joint"/> is the joint as posed this frame in the model's space,

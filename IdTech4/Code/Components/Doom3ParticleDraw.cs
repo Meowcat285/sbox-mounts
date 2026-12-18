@@ -29,11 +29,18 @@ public sealed class Doom3ParticleDraw : IDisposable
 	ParticleEffect effect;
 	ParticleSpriteRenderer sprite;
 	bool additive;
+	float addExponent = 2.2f;
 	Vector4 stageColor = Vector4.One;
 	bool usesVertexColor = true;
+	readonly List<ParticleBillboard> billboards = [];
 
 	// The mount's quads
 	Doom3ParticleMesh mesh;
+
+	static readonly Dictionary<ParticleStage, BBox> bounds = [];
+
+	/// <summary>Profiler scope for handing a stage's particles to its draw, per stage per frame.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSet = new( "Doom3ParticleDraw.Set" );
 
 	/// <summary>
 	/// Tests only (set by reflection from <c>run_csharp</c>): 0 as chosen, 1 every stage drawn by the mount's quads; draws
@@ -78,14 +85,17 @@ public sealed class Doom3ParticleDraw : IDisposable
 
 	/// <summary>
 	/// The stage's material when it reads the parms of what it's drawn on, which its quads are then drawn with as a
-	/// <see cref="LiveMaterial"/> of this draw's own (<see cref="SetParms"/>). The game draws a <c>.prt</c> model's quads
-	/// with its render entity's parms and the view's time: dhewm3's particle trace of the BFG overcharge (play-test fixes
-	/// round 1) gives <c>bigexplosion</c>'s stages parms 1 1 1 1 -4.016 at view time 4016, so its fireball material
-	/// <c>models/weapons/rocketlauncher/boomboom</c>, shown while <c>( time + parm4 ) * 1 &lt; 1.0</c>, draws for the first
-	/// second. Drawn with the shared material (parm 4 at 0, the scene's time) the fireball never showed. Seven stage
-	/// materials of the two games' particles read parms (14 uses: boomboom in bigexplosion, hugeexplosion and
-	/// tankexplosion; duffybolt, duffyboltfade, grabber1, grabber2 by parm 5; p_lightning6 by parms 0-2 and 4; vp2 by 3).
+	/// <see cref="LiveMaterial"/> of this draw's own (<see cref="SetParms"/>).
 	/// </summary>
+	/// <remarks>
+	/// The game draws a <c>.prt</c> model's quads with its render entity's parms and the view's time: dhewm3's particle trace
+	/// of the BFG overcharge (play-test fixes round 1) gives <c>bigexplosion</c>'s stages parms 1 1 1 1 -4.016 at view time
+	/// 4016, so its fireball material <c>models/weapons/rocketlauncher/boomboom</c>, shown while
+	/// <c>( time + parm4 ) * 1 &lt; 1.0</c>, draws for the first second. Drawn with the shared material (parm 4 at 0, the
+	/// scene's time) the fireball never shows. Seven stage materials of the two games' particles read parms (14 uses:
+	/// boomboom in bigexplosion, hugeexplosion and tankexplosion; duffybolt, duffyboltfade, grabber1, grabber2 by parm 5;
+	/// p_lightning6 by parms 0-2 and 4; vp2 by 3).
+	/// </remarks>
 	MaterialDecl parmDecl;
 	LiveMaterial live;
 	readonly float[] liveParms = new float[Expression.ParmCount];
@@ -156,8 +166,6 @@ public sealed class Doom3ParticleDraw : IDisposable
 		return add || blend ? s : null;
 	}
 
-	float addExponent = 2.2f;
-
 	void MakeNative( MaterialStage drawn, Texture texture )
 	{
 		additive = drawn.Source == BlendFactor.One;
@@ -175,8 +183,8 @@ public sealed class Doom3ParticleDraw : IDisposable
 		holder.NetworkMode = NetworkMode.Never;
 		// The engine batches every sprite renderer with the same flags and tags into one scene object, sorted among what's
 		// translucent by the box around all of them, and keeps each batch for good once made. A tag per stage and 1024-unit
-		// cell of the world keeps batches local enough to sort, and their number bounded (a tag per draw made a new batch per
-		// detonation, which never went away).
+		// cell of the world keeps batches local enough to sort, and their number bounded (a tag per draw would make a new batch
+		// per detonation, which never goes away).
 		var cell = owner.WorldPosition / 1024;
 		holder.Tags.Add( "particles", $"doom3prt_{(uint)HashCode.Combine( Stage.Material, mount.Decls.Particles.Count, (int)MathF.Floor( cell.x ), (int)MathF.Floor( cell.y ), (int)MathF.Floor( cell.z ), Stage.GetHashCode() ):x}" );
 		effect = holder.AddComponent<ParticleEffect>();
@@ -220,10 +228,6 @@ public sealed class Doom3ParticleDraw : IDisposable
 		return gamma <= 0.04045f ? gamma / 12.92f : MathF.Pow( (gamma + 0.055f) / 1.055f, 2.4f );
 	}
 
-	readonly List<ParticleBillboard> billboards = [];
-
-	static readonly Dictionary<ParticleStage, BBox> bounds = [];
-
 	/// <summary>A stage's box around its emitter (<see cref="ParticleSim.Bounds"/>), worked out once per stage.</summary>
 	internal static BBox BoundsOf( ParticleStage stage )
 	{
@@ -253,9 +257,6 @@ public sealed class Doom3ParticleDraw : IDisposable
 	}
 
 	/// <summary>Take this frame's particles, in the space of <paramref name="entity"/>; <paramref name="depthHack"/> is the decl's.</summary>
-	/// <summary>Profiler scope for handing a stage's particles to its draw, per stage per frame.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeSet = new( "Doom3ParticleDraw.Set" );
-
 	// parms: the system's parms 0 to 11, for a stage whose material reads them (null: the material's own); timeOffset with
 	// them: the system's clock less the scene's time, in seconds.
 	internal void Set( List<ParticleGen> particles, Transform entity, in ParticleContext context, float depthHack = 0, float[] parms = null, float timeOffset = 0 )
@@ -379,23 +380,34 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 	/// <summary>
 	/// Whether its material reads the screen (<c>_currentRender</c>: heat haze). The game copies the screen for such a surface
 	/// when it's drawn, after what came before it (the earlier stages of the same explosion included); the mount's camera copy
-	/// (<see cref="Doom3FrameCopy"/>) is taken before anything translucent and isn't bound for a custom object's draw, so the
-	/// haze drew nothing at all (rocketexplosion's <c>textures/sfx/vpring3</c>, seen 2026-12-10). It's copied here instead,
-	/// just before the quads are drawn.
+	/// (<see cref="Doom3FrameCopy"/>) is taken before anything translucent and isn't bound for a custom object's draw, so with
+	/// it alone the haze draws nothing at all (rocketexplosion's <c>textures/sfx/vpring3</c>, seen 2026-12-10). It's copied
+	/// here instead, just before the quads are drawn.
 	/// </summary>
 	readonly bool readsScreen;
 
 	/// <summary>
 	/// Whether its material is <c>deform sprite</c> (53 stages of the games' particles: grabber_upper, the imp's and other
-	/// fireballs, monster spawn-ins, bubbles). The game turns every four vertices of a surface with such a material into a
-	/// sprite (<see cref="Formats.Deform.Sprites"/>, <c>Doom3.exe</c> 0x4C2460), a particle system's quads included; the
-	/// surface shader does that from what the vertices carry where the normal and tangent are. The quads were drawn with
-	/// the camera's normal and tangent (w 1), which the shader read as every vertex being the first corner: the quad moved
-	/// by one offset and all four of its corners took the first corner's texture coordinate, so it drew one texel of the
-	/// picture, which was next to nothing (grabber_upper, 2026-12-18: 6 pixels changed with it on or off; dhewm3 draws it,
-	/// <c>playtest2\dh\grabp_out\g35_particles.png</c>). They now carry the sprite's corners as a model's do.
+	/// fireballs, monster spawn-ins, bubbles): its quads then carry the sprite's corners as a model's do.
 	/// </summary>
+	/// <remarks>
+	/// The game turns every four vertices of a surface with such a material into a sprite
+	/// (<see cref="Formats.Deform.Sprites"/>, <c>Doom3.exe</c> 0x4C2460), a particle system's quads included; the surface
+	/// shader does that from what the vertices carry where the normal and tangent are. Drawn with the camera's normal and
+	/// tangent (w 1), the shader reads every vertex as the first corner: the quad moves by one offset and all four of its
+	/// corners take the first corner's texture coordinate, so it draws one texel of the picture, which is next to nothing
+	/// (grabber_upper, 2026-12-18: 6 pixels changed with it on or off; dhewm3 draws it,
+	/// <c>playtest2\dh\grabp_out\g35_particles.png</c>).
+	/// </remarks>
 	readonly bool sprites;
+
+	float depthHack;
+
+	/// <summary>Profiler scope for building and drawing the quads, on the render thread.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeRender = new( "Doom3ParticleMesh.Render" );
+
+	/// <summary>Profiler scope for copying the screen for a stage that reads it (heat haze), on the render thread.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrab = new( "Doom3ParticleMesh.Grab" );
 
 	public Doom3ParticleMesh( SceneWorld world, Material material, ParticleStage stage, bool translucent, bool readsScreen = false, bool sprites = false ) : base( world )
 	{
@@ -409,8 +421,6 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		Flags.CastShadows = false;
 		RenderingEnabled = false;
 	}
-
-	float depthHack;
 
 	/// <summary>The power its colour is raised to on the way out (the shader's <c>Doom3AddExponent</c>); 2.2 is the shader's own.</summary>
 	public float AddExponent { get; set; } = 2.2f;
@@ -454,7 +464,7 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		}
 	}
 
-	// The box around the transformed corners, without BBox.Corners' iterator (it allocated every frame).
+	// The box around the transformed corners, without BBox.Corners' iterator (which allocates every frame).
 	static BBox Transformed( BBox box, Transform transform ) => box.Transform( transform );
 
 	public void Clear()
@@ -462,12 +472,6 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		count = 0;
 		RenderingEnabled = false;
 	}
-
-	/// <summary>Profiler scope for building and drawing the quads, on the render thread.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeRender = new( "Doom3ParticleMesh.Render" );
-
-	/// <summary>Profiler scope for copying the screen for a stage that reads it (heat haze), on the render thread.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrab = new( "Doom3ParticleMesh.Grab" );
 
 	public override void RenderSceneObject()
 	{

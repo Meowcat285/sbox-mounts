@@ -286,7 +286,7 @@ public sealed class ScriptProgram
 	/// compiled against the base's go to the base's. The game's compiler accepts such a script (dhewm3 compile probes
 	/// `review2\probes\m6`, `m6ret`, `m6ptype`: ok, no warning), and at run time the base's <c>act( 1 )</c> and
 	/// <c>val( 5 )</c> on a derived object ran the base's methods, the caller's locals untouched (`m6run6`). Keyed by name
-	/// alone, the derived method took the slot and ran with the base's arguments, which corrupted the stack.
+	/// alone, the derived method would take the slot and run with the base's arguments, which corrupts the stack.
 	/// </summary>
 	internal static string MethodKey( ScriptFunction method ) =>
 		$"{method.ShortName}({string.Join( ",", method.Parameters.Select( x => x.ToString() ) )}){method.ReturnType}";

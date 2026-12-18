@@ -62,6 +62,14 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	[Property] public int MapEntityCount { get; set; }
 
 	/// <summary>
+	/// For a worldspawn: the game time in milliseconds at which its map spawned on the host (when the worldspawn started there),
+	/// which what the map's entities play when they spawn starts from; null until it's known. The scene's game clock goes on
+	/// across maps, so a map loaded later spawns later. Clients are sent the host's (see <see cref="Doom3EntitySync"/>) and
+	/// never use their own load time. Not kept in the saved scene.
+	/// </summary>
+	public int? SpawnTime { get; internal set; }
+
+	/// <summary>
 	/// It was made while the game ran (<c>sys.spawn</c>), not by its map: it has a number past the map's that the host gave it,
 	/// and every machine built it from the host's record (see <see cref="Doom3Spawner"/>).
 	/// </summary>
@@ -120,11 +128,12 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	/// <summary>
 	/// The classes that don't make their script object when they spawn: idActor and what derives from it (idAI, idAI_Vagary,
-	/// idPlayer), idWeapon and idTestModel, whose vtable slot 45 (which idEntity::Spawn asks before constructing, 0x10023fe5)
-	/// is 0x1000e290, returning false, where every other entity class has idEntity's 0x1001c6c0, returning true (base
-	/// gamex86.dll). Their scripts are AI, player and weapon
-	/// business (later phases).
+	/// idPlayer), idWeapon and idTestModel. Their scripts are AI, player and weapon business (later phases).
 	/// </summary>
+	/// <remarks>
+	/// Their vtable slot 45 (which idEntity::Spawn asks before constructing, 0x10023fe5) is 0x1000e290, returning false,
+	/// where every other entity class has idEntity's 0x1001c6c0, returning true (base gamex86.dll).
+	/// </remarks>
 	static readonly HashSet<string> constructsLater = new( StringComparer.Ordinal ) { "idActor", "idAI", "idAI_Vagary", "idPlayer", "idWeapon", "idTestModel" };
 
 	bool constructed;
@@ -231,13 +240,15 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <summary>
 	/// For a worldspawn on the host: the map's network objects (loose props and pickups, see MapBuilder.SetNetworkModes)
 	/// went to the clients already connected with every component property at its default (no model, number or keys).
+	/// They're set by now, so each goes again whole.
+	/// </summary>
+	/// <remarks>
 	/// The engine's MapInstance network-spawns each straight after deserializing it inside a callback batch, which sets
 	/// the properties only when the batch ends, and the create message is written at once (sbox-public
-	/// MapInstance.LoadMapSceneGameObjects, GameObject.Deserialize, SceneNetworkSystem.NetworkSpawnBroadcast). They're set
-	/// by now, so each goes again whole. Clients that join later get them from the snapshot, which is right already. Only
-	/// under a MapInstance, whose object holds nothing but the map: a map played as the scene can't change while clients
-	/// are connected.
-	/// </summary>
+	/// MapInstance.LoadMapSceneGameObjects, GameObject.Deserialize, SceneNetworkSystem.NetworkSpawnBroadcast). Clients that
+	/// join later get them from the snapshot, which is right already. Only under a MapInstance, whose object holds nothing
+	/// but the map: a map played as the scene can't change while clients are connected.
+	/// </remarks>
 	void RefreshNetworkObjects()
 	{
 		if ( !Networking.IsHost || Doom3EntitySync.MapParentOf( GameObject ) is not { } parent || parent.Components.Get<MapInstance>() is null )
@@ -245,14 +256,6 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		foreach ( var go in parent.Children.Where( x => x.NetworkMode == NetworkMode.Object && x.Network.Active && !x.IsProxy ).ToArray() )
 			go.Network.Refresh();
 	}
-
-	/// <summary>
-	/// For a worldspawn: the game time in milliseconds at which its map spawned on the host (when the worldspawn started there),
-	/// which what the map's entities play when they spawn starts from; null until it's known. The scene's game clock goes on
-	/// across maps, so a map loaded later spawns later. Clients are sent the host's (see <see cref="Doom3EntitySync"/>) and
-	/// never use their own load time. Not kept in the saved scene.
-	/// </summary>
-	public int? SpawnTime { get; internal set; }
 
 	protected override void OnDestroy()
 	{

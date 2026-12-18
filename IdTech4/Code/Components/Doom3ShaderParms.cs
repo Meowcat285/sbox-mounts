@@ -26,10 +26,14 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 {
 	const int Count = Expression.ParmCount;
 
+	/// <summary>Profiler scope for redrawing an entity's parms at a game time (under Doom3Scripts.Animate per frame).</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3ShaderParms.Animate" );
+
 	float[] parms;
 	Vector4 fadeFrom, fadeTo;
 	int fadeStart, fadeEnd;
 	bool fading;
+	bool started;
 
 	/// <summary>idStaticEntity's "active", which its activation toggles (gamex86.dll 0x10052fd0).</summary>
 	internal bool StaticActive;
@@ -43,6 +47,12 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	readonly Dictionary<ModelRenderer, (Model Model, LiveMaterial[] Materials)> live = [];
 	float[] applied;
 	float appliedOffset;
+
+	/// <summary>Whether a live material of its reads the time.</summary>
+	bool readsTime;
+
+	/// <summary>The parms worked out for a frame, kept between frames (it's looked at every frame while it keeps changing).</summary>
+	float[] drawValues;
 
 	Doom3Entity Entity => Components.Get<Doom3Entity>();
 
@@ -313,17 +323,14 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	/// <summary>Puts its parms as they are now in its materials, and keeps them in step while they fade.</summary>
 	internal void Apply()
 	{
-		// Never in the scene a map is built in (MapLoader): live materials there would be saved as overrides.
-		// Not before it starts: the scene a map is built in never updates and is saved, overrides and all (see Doom3Light).
+		// Not before it starts: the scene a map is built in (MapLoader) never updates and is saved, overrides and all, so live
+		// materials made there would be saved as overrides (see Doom3Light).
 		if ( !this.IsValid() || !started )
 			return;
 		Draw( System( Scene )?.GameTime ?? 0 );
 		if ( KeepsChanging )
 			System( Scene )?.Animate( this );
 	}
-
-	/// <summary>Profiler scope for redrawing an entity's parms at a game time (under Doom3Scripts.Animate per frame).</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3ShaderParms.Animate" );
 
 	bool IDoom3Animated.Animate( int time )
 	{
@@ -339,9 +346,6 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	/// that reads the time, whose offset to the scene's clock has to follow the game's (see <see cref="TimeOffset"/>).
 	/// </summary>
 	bool KeepsChanging => fading || Light.IsValid() && Light.IsFading || readsTime;
-
-	/// <summary>Whether a live material of its reads the time.</summary>
-	bool readsTime;
 
 	/// <summary>
 	/// How far the time its live materials were last drawn with is from the game's now, in seconds (scene time plus the
@@ -374,9 +378,6 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 	/// than a fiftieth of a second.
 	/// </summary>
 	float TimeOffset => System( Scene ) is { } system ? (float)(system.GameTimeAt( Time.NowDouble ) * 0.001 - Time.Now) : 0;
-
-	/// <summary>The parms worked out for a frame, kept between frames (it's looked at every frame while it keeps changing).</summary>
-	float[] drawValues;
 
 	void Draw( int time )
 	{
@@ -475,8 +476,6 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 			foreach ( var renderer in Renderers( child, top ) )
 				yield return renderer;
 	}
-
-	bool started;
 
 	protected override void OnStart()
 	{

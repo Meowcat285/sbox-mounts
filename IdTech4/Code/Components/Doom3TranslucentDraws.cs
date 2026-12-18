@@ -18,10 +18,17 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 
 	/// <summary>
 	/// Scene objects already found to have no blended mount material, with the model that was looked at: they're passed over
-	/// until their model changes (looking again read each material's shader path, a new string each time, every half second).
+	/// until their model changes (looking again would read each material's shader path, a new string each time, every half
+	/// second).
 	/// </summary>
 	readonly Dictionary<SceneObject, Model> plain = [];
 	TimeSince sinceLook;
+
+	static readonly Predicate<SceneObject> IsGone = x => !x.IsValid();
+	readonly List<SceneObject> gone = [];
+
+	/// <summary>Profiler scope for the pass over every model renderer, every half second.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeLook = new( "Doom3TranslucentDraws.Look" );
 
 	protected override void OnStart() => Look();
 
@@ -30,9 +37,6 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 		if ( sinceLook > 0.5f )
 			Look();
 	}
-
-	/// <summary>Profiler scope for the pass over every model renderer, every half second.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeLook = new( "Doom3TranslucentDraws.Look" );
 
 	void Look()
 	{
@@ -63,9 +67,6 @@ public sealed class Doom3TranslucentDraws : Component, Component.ExecuteInEditor
 				plain[sceneObject] = model;
 		}
 	}
-
-	static readonly Predicate<SceneObject> IsGone = x => !x.IsValid();
-	readonly List<SceneObject> gone = [];
 
 	static bool HasTranslucent( Model model )
 	{

@@ -33,6 +33,23 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// <summary>Let the next holster through: the script has put it away.</summary>
 	bool allowHolster;
 
+	/// <summary>Whether it has been taken out on this machine (its owner's) before.</summary>
+	bool raisedBefore;
+
+	/// <summary>
+	/// <see cref="PutAway"/> has run since it was last taken out or enabled: the engine's inventory disables the old item
+	/// (OnDisabled) before it tells it it's holstered (OnHolstered), both for the same switch.
+	/// </summary>
+	bool putAway;
+
+	/// <summary>
+	/// Its script's <c>destroy</c> is running: the sounds it starts are traced but not played. The game frees the weapon's
+	/// sound emitter right after destroy, which stops them in the tic they start (see <see cref="PutAway"/>).
+	/// </summary>
+	bool destroying;
+
+	readonly HashSet<string> warned = [];
+
 	/// <summary>
 	/// Game frames since it was switched away from while holstered, until the inventory takes it out of the hands (on a
 	/// client the active item's change lands a frame or two later); -1 when it isn't. It does nothing meanwhile, so it isn't
@@ -117,9 +134,6 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		}
 	}
 
-	/// <summary>Whether it has been taken out on this machine (its owner's) before.</summary>
-	bool raisedBefore;
-
 	/// <summary>
 	/// A weapon taken out for the first time has its clip filled from what's carried: dhewm3 (base and -game d3xp) raises
 	/// a shotgun given with 4 + 4 shells with 8 in the clip, and the double-barrel given and then ammo with 2. The mount
@@ -134,12 +148,6 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		if ( fill > clip )
 			SetAmmo( AmmoCount, fill );
 	}
-
-	/// <summary>
-	/// <see cref="PutAway"/> has run since it was last taken out or enabled: the engine's inventory disables the old item
-	/// (OnDisabled) before it tells it it's holstered (OnHolstered), both for the same switch.
-	/// </summary>
-	bool putAway;
 
 	/// <summary>
 	/// Its script's end when it's put away or disabled, once per time out, in the game's order: OwnerDied first if its
@@ -244,12 +252,6 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			destroying = false;
 		}
 	}
-
-	/// <summary>
-	/// Its script's <c>destroy</c> is running: the sounds it starts are traced but not played. The game frees the weapon's
-	/// sound emitter right after destroy, which stops them in the tic they start (see <see cref="PutAway"/>).
-	/// </summary>
-	bool destroying;
 
 	/// <summary>
 	/// One game frame on the weapon clock (see <see cref="Doom3ScriptSystem"/>): the input since the last one, then the
@@ -455,8 +457,6 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	Doom3Weapon FindCarried( string definition ) =>
 		Inventory?.Items.OfType<Doom3Weapon>().FirstOrDefault( x => x.Definition?.Equals( definition, StringComparison.OrdinalIgnoreCase ) == true );
-
-	readonly HashSet<string> warned = [];
 
 	#region IWeaponWorld
 

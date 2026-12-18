@@ -264,6 +264,9 @@ public sealed class WeaponScript : IScriptEventHandler
 	ScriptEntity worldModel;
 	readonly List<string> joints = [];
 
+	/// <summary>Whether the owner may drop it when killed (<c>allowDrop</c>, idWeapon +0xACA).</summary>
+	public bool AllowDrop { get; private set; } = true;
+
 	/// <summary>
 	/// The game time (ms) a <c>sys.radiusDamage</c> went to the host whose answer the weapon's thread waits for, or -1. See
 	/// <see cref="AddSystemNatives"/>.
@@ -299,9 +302,6 @@ public sealed class WeaponScript : IScriptEventHandler
 			return damageAskedMs >= 0;
 		}
 	}
-
-	/// <summary>Whether the owner may drop it when killed (<c>allowDrop</c>, idWeapon +0xACA).</summary>
-	public bool AllowDrop { get; private set; } = true;
 
 	public WeaponScript( ScriptRuntime runtime, ScriptObjectType type, IWeaponWorld world, string name )
 	{
@@ -633,7 +633,7 @@ public sealed class WeaponScript : IScriptEventHandler
 
 	/// <summary>
 	/// The weapon's <c>snd_hum</c>, which plays while it's ready and not firing (0x100a4c66). Looked up once: it's read every
-	/// frame the weapon isn't ready, and the lookup made a new string each time.
+	/// frame the weapon isn't ready, and looking it up makes a new string each time.
 	/// </summary>
 	string HumSound => humLooked ? hum : LookUpHum();
 
@@ -1254,7 +1254,7 @@ public sealed class WeaponScript : IScriptEventHandler
 		// has killed the holder, and OwnerDied has run, before the script's next instruction (dhewm3 `review2\g1dh`: the
 		// server's player and a client's player that cooked a grenade 3 s both die on the explosion's tic with no other
 		// grenade). A client's weapon asks the host, so its thread waits for the answer: without the wait, the grenade's Fire
-		// went back to Idle and, the button still held, made a new grenade, which the death arriving 2 tics later dropped live.
+		// goes back to Idle and, the button still held, makes a new grenade, which the death arriving 2 tics later drops live.
 		runtime.SetSystemNative( "radiusDamage", static ( ref ScriptCall c ) =>
 		{
 			if ( c.Entity( 1 )?.Handler is WeaponScript weapon && weapon.World.RadiusDamage( c.String( 4 ) ) )

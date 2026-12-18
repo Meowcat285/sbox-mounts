@@ -48,9 +48,9 @@ public sealed class GuiTextAtlas : IDisposable
 
 	/// <summary>
 	/// How long text has to stay the same, in seconds, before it's drawn into the texture (<see cref="SteadyTime"/> unless
-	/// its host says otherwise). A weapon screen puts its counters in at once: drawn glyph by glyph they were sampled
-	/// without the halvings while the count changed, then drawn from the texture half a second after the last shot, a
-	/// visible change of the text each time firing stopped.
+	/// its host says otherwise). A weapon screen puts its counters in at once: drawn glyph by glyph while the count
+	/// changes, they'd be sampled without the halvings, then drawn from the texture half a second after the last shot, a
+	/// visible change of the text each time firing stops.
 	/// </summary>
 	public float SteadySeconds { get; set; } = SteadyTime;
 

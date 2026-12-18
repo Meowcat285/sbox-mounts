@@ -149,7 +149,7 @@ public sealed class GuiResources
 					continue;
 				// blend add is One, One: neither the stage's alpha nor the image's counts. The UI adds by alpha, so it's
 				// given the image with its alpha made 255 (the additive overlays of the game's screens have alpha that
-				// isn't, and drew too faintly next to dhewm3's).
+				// isn't, and added by it they draw too faintly next to dhewm3's).
 				bool ignoresAlpha = stage.Source == BlendFactor.One && stage.Dest == BlendFactor.One;
 				var image = ignoresAlpha ? Opaque( stage.Image ) : stage.Image;
 				if ( mount.FindTexture( image ) is not { } texture )

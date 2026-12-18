@@ -230,6 +230,8 @@ public sealed class Doom3Activator : Component, IDoom3Activatable
 
 	const float HalfSize = 4;
 
+	readonly List<Doom3Trigger> triggersNow = [];
+
 	public void Activate( GameObject activator ) => On = !On;
 
 	protected override void OnFixedUpdate()
@@ -258,6 +260,4 @@ public sealed class Doom3Activator : Component, IDoom3Activatable
 		if ( touched && !StayOn )
 			On = false;
 	}
-
-	readonly List<Doom3Trigger> triggersNow = [];
 }

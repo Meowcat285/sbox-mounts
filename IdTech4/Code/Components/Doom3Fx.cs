@@ -6,6 +6,8 @@ namespace IdTech4;
 /// An idEntityFx entity (<c>func_fx</c>, <c>func_teleporter</c>, and those <see cref="StartFx"/> spawns): runs its <c>fx</c>
 /// decl as the game does (<see cref="FxEntity"/> and <see cref="FxRun"/>, engine-free) and makes what its actions make: lights,
 /// particle and other models, sounds and view kicks.
+/// </summary>
+/// <remarks>
 /// <para>
 /// Who decides (the sync rule): the host spawns, activates, kills, restarts and removes it, rolling the random delays;
 /// <see cref="Doom3EntitySync"/> sends clients its state by entity number whenever it starts or stops (start time, kill time,
@@ -21,10 +23,11 @@ namespace IdTech4;
 /// shader with the engine's decals; not tried), the shake's push on physics objects (RadiusPush), shockwave (not in base
 /// gamex86.dll's switch), idTeleporter's teleport, binding to joints of a map's characters (the whole entity is taken, as
 /// elsewhere in the mount), and surfaces of a spectrum other than 0 (a light of another spectrum, such as the teleporter's
-/// <c>lights/spectrumlight</c>, lights nothing here, as on the game's maps). attachlight makes no light, as in the game; attachentity goes through the model case as in the game (its data names an
-/// entity, which is no model file, so nothing is drawn).
+/// <c>lights/spectrumlight</c>, lights nothing here, as on the game's maps). attachlight makes no light, as in the game;
+/// attachentity goes through the model case as in the game (its data names an entity, which is no model file, so nothing
+/// is drawn).
 /// </para>
-/// </summary>
+/// </remarks>
 [Title( "Doom 3 Fx" ), Category( "Doom 3" ), Icon( "auto_awesome" )]
 public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxWorld
 {
@@ -255,8 +258,8 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	/// Runs the game frames after <paramref name="from"/> up to <paramref name="to"/> at once, as a client that's late to an fx
 	/// (the host's message took a while, it joined while the fx ran, or its clock jumped) does: lights and models are made at
 	/// the frames the host made them (their parm 4 is that frame's time), one-time actions older than <see cref="StaleMs"/>
-	/// before <paramref name="now"/> aren't played. Seen before this ran at each think: a late joiner's sparks models had the
-	/// join time as parm 4 and their 0.5 s lights were never made.
+	/// before <paramref name="now"/> aren't played. Without this at each think, a late joiner's sparks models had the join
+	/// time as parm 4 and their 0.5 s lights were never made.
 	/// </summary>
 	void CatchUp( int from, int to, int now )
 	{
@@ -304,6 +307,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	}
 
 	Slot[] slots = [];
+
 	/// <summary>The light images its lights use, held while it's there (the light record's own texture goes with the record).</summary>
 	readonly HashSet<Resource> kept = [];
 
@@ -574,10 +578,10 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		slot.Renderer = null;
 	}
 
-	/// <summary>Each update: lights whose material reads the time or sound are worked out again; new models' blended draws sorted translucent.</summary>
 	/// <summary>Profiler scope for an fx's per-frame lights and draws (under Doom3Scripts.Animate per frame).</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3Fx.Animate" );
 
+	/// <summary>Each update: lights whose material reads the time or sound are worked out again; new models' blended draws sorted translucent.</summary>
 	bool IDoom3Animated.Animate( int time )
 	{
 		if ( !this.IsValid() )

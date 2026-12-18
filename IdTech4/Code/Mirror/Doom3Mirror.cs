@@ -430,7 +430,7 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 		socket = null;
 		connected = false;
 		old?.Dispose();
-		// Nothing is rendered while stopping (the scene may be closing): captures not yet saved are dropped, as the
+		// Nothing is rendered while stopping (the scene may be closing): captures not yet saved are dropped, as are the
 		// pictures still on their way, and pairs waiting for dhewm3's picture are recorded as cut off.
 		int dropped = incoming.Count( x => x.Type == "capture" );
 		if ( dropped > 0 )
@@ -646,7 +646,7 @@ public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>
 
 	/// <summary>
 	/// dhewm3's picture from its path. Game code has no path to the disk but its data folder (<see cref="FileSystem.Data"/>),
-	/// so it can only when dhewm3's <c>mirror_dir</c> is inside that folder; otherwise the record keeps the path only.
+	/// so it can read it only when dhewm3's <c>mirror_dir</c> is inside that folder; otherwise the record keeps the path only.
 	/// </summary>
 	static void TakeImageFromPath( string id, string path, string why )
 	{

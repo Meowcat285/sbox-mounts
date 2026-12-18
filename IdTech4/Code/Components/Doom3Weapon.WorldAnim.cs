@@ -56,6 +56,28 @@ public sealed partial class Doom3Weapon
 	int spinLastMs = -1;
 	bool spunThisFrame;
 
+	bool worldIdleAfter;
+
+	/// <summary>
+	/// The world model's sound frame commands for the animation playing on other players' copies, by when they're due
+	/// (seconds from its start), and the next one due.
+	/// </summary>
+	List<(float At, string Shader, int Channel)> worldSounds;
+	int worldSoundNext;
+	double worldSoundStart;
+
+	/// <summary>
+	/// The sounds the owner's view model doesn't send to the others for the animation playing, because their copies of the
+	/// world model play them (<see cref="PlaySound"/>).
+	/// </summary>
+	HashSet<string> worldSoundsReplaced;
+
+	/// <summary>When <see cref="PredictRaise"/> started the raise here (-1 if it didn't), so the owner's raise, when it arrives, isn't started again.</summary>
+	double raisePredictedAt = -1;
+
+	/// <summary>How long after a predicted raise the owner's is taken to be the same one.</summary>
+	const double RaisePredictionSeconds = 1;
+
 	static readonly ProfileScope ScopeWorldAnim = new( "Doom3Weapon.WorldAnim" );
 
 	Doom3WeaponWorldPose WorldPose => WorldModel.IsValid() ? WorldModel.GetComponent<Doom3WeaponWorldPose>() : null;
@@ -88,22 +110,6 @@ public sealed partial class Doom3Weapon
 			worldSoundStart = Time.NowDouble;
 		}
 	}
-
-	bool worldIdleAfter;
-
-	/// <summary>
-	/// The world model's sound frame commands for the animation playing on other players' copies, by when they're due
-	/// (seconds from its start), and the next one due.
-	/// </summary>
-	List<(float At, string Shader, int Channel)> worldSounds;
-	int worldSoundNext;
-	double worldSoundStart;
-
-	/// <summary>
-	/// The sounds the owner's view model doesn't send to the others for the animation playing, because their copies of the
-	/// world model play them (<see cref="PlaySound"/>).
-	/// </summary>
-	HashSet<string> worldSoundsReplaced;
 
 	/// <summary>The world declaration's sound frame commands of one of its animations, by time.</summary>
 	List<(float At, string Shader, int Channel)> WorldSoundCommands( string animation, float rate )
@@ -205,8 +211,8 @@ public sealed partial class Doom3Weapon
 			pose.Play( idle, 0, true, 0 );
 		pose.Spin = default;
 		// A new world model takes what's synced, without its sounds. A late joiner's weapon is disabled and holstered on its
-		// way in (which marks what's synced as seen), so a check for "never seen" left a late joiner's copy in its bind pose
-		// with the owner in idle (2d4 multiplayer run). On a weapon taken out again, what's synced is its lower, which no
+		// way in (which marks what's synced as seen), so a check for "never seen" would leave a late joiner's copy in its bind
+		// pose with the owner in idle (2d4 multiplayer run). On a weapon taken out again, what's synced is its lower, which no
 		// world model has but the plasma gun's (its idle file): nothing changes until the new raise arrives.
 		// The script's own machine starts it from its raise, as the game does.
 		if ( !RunsScript && !string.IsNullOrEmpty( WorldAnim ) && raisePredictedAt < 0 )
@@ -214,6 +220,10 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>
+	/// On other machines, starts the world model's <c>raise</c> when the weapon is taken out, before the owner's arrives, for
+	/// weapons whose raise can be predicted.
+	/// </summary>
+	/// <remarks>
 	/// On other machines, a weapon just taken out still has what was synced last time it was out (its <c>putaway</c>), or
 	/// nothing, until the owner's raise arrives, which took 130 to 280 ms on one machine (2026-12-13, host watching a client):
 	/// the pistol, plasma gun, BFG and soul cube were drawn in their bind pose meanwhile. The game plays <c>raise</c> on the
@@ -224,7 +234,7 @@ public sealed partial class Doom3Weapon
 	/// with other animations (<c>raise_petrified</c>, <c>passivetoone</c>...) that its world model hasn't, so it isn't
 	/// predicted. World model raise animations are idle files with no frame commands (the weapon defs), so nothing is lost by
 	/// not starting the owner's again.
-	/// </summary>
+	/// </remarks>
 	void PredictRaise( Doom3WeaponWorldPose pose, Model model )
 	{
 		raisePredictedAt = -1;
@@ -238,12 +248,6 @@ public sealed partial class Doom3Weapon
 		worldAnimApplied = WorldAnim;
 		raisePredictedAt = Time.NowDouble;
 	}
-
-	/// <summary>When <see cref="PredictRaise"/> started the raise here (-1 if it didn't), so the owner's raise, when it arrives, isn't started again.</summary>
-	double raisePredictedAt = -1;
-
-	/// <summary>How long after a predicted raise the owner's is taken to be the same one.</summary>
-	const double RaisePredictionSeconds = 1;
 
 	/// <summary>The world model let go of the script's animation when the weapon's put away.</summary>
 	void ReleaseWorldAnim()

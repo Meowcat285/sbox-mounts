@@ -36,6 +36,14 @@ public sealed class Doom3WeaponView : Component
 	/// <summary>Where the model was, unscaled, when this frame's bones were posed.</summary>
 	Transform animatedAt;
 
+	/// <summary>Every bone as it was last drawn, in the model's space, before the barrels' spin (one of the buffers below).</summary>
+	Transform[] lastPose;
+
+	// Kept from frame to frame, so that posing the bones allocates nothing (made new, they'd be a few arrays of the bone
+	// count every frame, package P2 close-out): the pose, the blended pose, the spun copy, and the pose a blend comes from.
+	Transform[] poseBuffer, blendBuffer, spinBuffer, blendFromBuffer;
+	bool[] doneBuffer;
+
 	protected override void OnUpdate()
 	{
 		if ( !Renderer.IsValid() || !Weapon.IsValid() )
@@ -72,14 +80,6 @@ public sealed class Doom3WeaponView : Component
 		}
 		Renderer.Sequence.Time = time;
 	}
-
-	/// <summary>Every bone as it was last drawn, in the model's space, before the barrels' spin (one of the buffers below).</summary>
-	Transform[] lastPose;
-
-	// Kept from frame to frame, so that posing the bones allocates nothing (it made a few arrays of the bone count every
-	// frame, package P2 close-out): the pose, the blended pose, the spun copy, and the pose a blend comes from.
-	Transform[] poseBuffer, blendBuffer, spinBuffer, blendFromBuffer;
-	bool[] doneBuffer;
 
 	static T[] Sized<T>( ref T[] buffer, int length )
 	{

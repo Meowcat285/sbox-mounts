@@ -33,8 +33,8 @@ public sealed class SplineMotion
 	readonly double[] times;
 
 	/// <summary>
-	/// The curve's length between each pair of knots, as <see cref="Start"/> works it out; <see cref="TimeForLength"/> walked
-	/// the pairs with a Romberg integral each, every time it was asked (several hundred times a second for a mover).
+	/// The curve's length between each pair of knots, as <see cref="Start"/> works it out, so that <see cref="TimeForLength"/>
+	/// doesn't take a Romberg integral of every pair each time it's asked (several hundred times a second for a mover).
 	/// </summary>
 	readonly double[] segmentLengths;
 

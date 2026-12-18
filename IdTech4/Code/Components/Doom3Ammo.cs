@@ -52,7 +52,7 @@ public sealed class Doom3Ammo : Component
 	/// <summary>
 	/// Gives ammo through the game's own inventory type when it declares a <c>GiveAmmo( BaseAmmoResource, int )</c> of its
 	/// own: Sandbox's PlayerInventory hides the base one with <c>new</c> to show its pickup notice (sbox-public
-	/// game/addons/sandbox/Code/Player/PlayerInventory.Pickups.cs), and a call through BaseInventoryComponent skipped it.
+	/// game/addons/sandbox/Code/Player/PlayerInventory.Pickups.cs), and a call through BaseInventoryComponent would skip it.
 	/// The mount can't name the game's type, so it's found through the type library, once per type.
 	/// </summary>
 	internal static int GiveAmmo( BaseInventoryComponent inventory, BaseAmmoResource type, int amount )
@@ -77,8 +77,8 @@ public sealed class Doom3Ammo : Component
 	static readonly Dictionary<Type, MethodDescription> gameGiveAmmo = [];
 
 	/// <summary>
-	/// The scene's players, looked up once per fixed update for every ammo item (each item asking the scene every fixed update
-	/// made a query object per item per tick: ~0.2 MiB per 2 s idle on Alpha Labs 1).
+	/// The scene's players, looked up once per fixed update for every ammo item (each item asking the scene itself makes a
+	/// query object per item per tick: ~0.2 MiB per 2 s idle on Alpha Labs 1).
 	/// </summary>
 	static List<PlayerController> PlayersNow( Scene scene )
 	{

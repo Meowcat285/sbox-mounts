@@ -25,6 +25,18 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>How it's turned in a holder's hand, from the way that its model faces.</summary>
 	[Property, Group( "Doom 3" )] public Angles WorldModelAngles { get; set; } = new( 0, 0, 0 );
 
+	/// <summary>
+	/// For one whose pickup gives none of its ammo (its def has no <c>inv_&lt;ammoType&gt;</c>), what another of it from
+	/// the spawn menu gives while one is carried: one use, its <c>ammoRequired</c>, except the soul cube's 1 soul, what a
+	/// kill gives (the user's choice, 2026-12-14). Those are the soul cube (5 of ammo_souls, max_ammo_souls 5: base
+	/// def/weapon_soulcube.def, def/player.def) and the artifact's four weapons (1000 of ammo_bloodstone, max 3000: d3xp
+	/// def/weapon_bloodstone_*.def, def/d3xp-player.def), where the game's own artifact charge item, ammo_bloodstone_normal
+	/// (d3xp def/d3xp-ammo.def), gives 1000 too. The game has no soul cube charge item: a kill charges it by 1
+	/// (Doom3SoulCube). The mount's choice (play-test fixes round 1): Sandbox's repeat give adds a weapon's ammo, and the
+	/// user asked for the same here. Zeroed once it's been carried, as <c>StartingAmmo</c> is.
+	/// </summary>
+	[Property, Hide] public int RepeatAmmo { get; set; }
+
 	internal IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 	internal WeaponDescription Weapon => Game?.FindWeapon( Definition );
 
@@ -152,8 +164,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>
 	/// What the owner's own script last made the clip, until the host's copy says the same (or a second passes). Clip1 is
-	/// synced from the host and a client's write to it is dropped, so without this a client's script saw its reload's
-	/// addToClip a tic or more late and took the empty branch (the double-barrel went out of ammo with a full clip).
+	/// synced from the host and a client's write to it is dropped, so without this a client's script would see its reload's
+	/// addToClip a tic or more late and take the empty branch (the double-barrel would go out of ammo with a full clip).
 	/// </summary>
 	int ownerClip = -1;
 	RealTimeSince ownerClipSince;
@@ -176,10 +188,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>
 	/// The owner's own reserve spends, per inventory and ammo type, until the host's pool moves from what it was at the
 	/// spend (or a second passes), as <see cref="ClipSeen"/> does for the clip: the inventory's ammo is synced from the host,
-	/// so a client's script saw its reload take from what's carried a tic or two after the clip filled. Shared by every Doom
-	/// 3 weapon of the inventory, as the pool is. A move of the host's pool up (a pickup), or to or past the prediction, ends
-	/// it; a pickup on the host meanwhile was hidden for up to the second before, as only reaching the predicted value
-	/// ended it. A move down that stops short is an earlier of several spends in flight, and the prediction stays.
+	/// so a client's script would see its reload take from what's carried a tic or two after the clip filled. Shared by every
+	/// Doom 3 weapon of the inventory, as the pool is. A move of the host's pool up (a pickup), or to or past the prediction,
+	/// ends it; ended only by reaching the predicted value, it would hide a pickup on the host meanwhile for up to the second.
+	/// A move down that stops short is an earlier of several spends in flight, and the prediction stays.
 	/// </summary>
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseInventoryComponent, Dictionary<BaseAmmoResource, (int Value, int HostAtSpend, RealTimeSince Since)>> ownerReserve = new();
 
@@ -333,18 +345,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1Pool ) );
 		GivePersonalPda();
 	}
-
-	/// <summary>
-	/// For one whose pickup gives none of its ammo (its def has no <c>inv_&lt;ammoType&gt;</c>), what another of it from
-	/// the spawn menu gives while one is carried: one use, its <c>ammoRequired</c>, except the soul cube's 1 soul, what a
-	/// kill gives (the user's choice, 2026-12-14). Those are the soul cube (5 of
-	/// ammo_souls, max_ammo_souls 5: base def/weapon_soulcube.def, def/player.def) and the artifact's four weapons (1000 of
-	/// ammo_bloodstone, max 3000: d3xp def/weapon_bloodstone_*.def, def/d3xp-player.def), where the game's own artifact
-	/// charge item, ammo_bloodstone_normal (d3xp def/d3xp-ammo.def), gives 1000 too. The game has no soul cube charge item:
-	/// a kill charges it by 1 (Doom3SoulCube). The mount's choice (play-test fixes round 1): Sandbox's repeat give adds a
-	/// weapon's ammo, and the user asked for the same here. Zeroed once it's been carried, as <c>StartingAmmo</c> is.
-	/// </summary>
-	[Property, Hide] public int RepeatAmmo { get; set; }
 
 	/// <summary>Picking up one that's carried already gives what ammo it comes with, as the game does.</summary>
 	protected override bool OnAdding( BaseInventoryComponent inventory )
@@ -508,9 +508,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 				renderer.SceneModel.Update( 0 );
 		}
 		// From then on it plays what the script plays (Doom3Weapon.WorldAnim.cs); a player's in the marine's holds starts in
-		// its bind pose, as the game's does. Set as the world model first: the setup starts what's synced through it, which
-		// (set after) left a late joiner's copy of a weapon already out in its bind pose until its next animation (the plasma
-		// gun held by a client, 2026-12-13).
+		// its bind pose, as the game's does. Set as the world model first: the setup starts what's synced through it, so set
+		// after, it would leave a late joiner's copy of a weapon already out in its bind pose until its next animation (the
+		// plasma gun held by a client, 2026-12-13).
 		WorldModel = go;
 		SetUpWorldPose( renderer, idle, held && Holder is PlayerController );
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
@@ -620,6 +620,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	Playing playing;
 	int playSerial;
 
+	/// <summary>Parsed view model animations, by mount and file, for <see cref="TryPendingViewJoint"/>.</summary>
+	static readonly Dictionary<(string Mount, string Path), Md5Anim> pendingAnims = [];
+
 	/// <summary>
 	/// The sequence of the view model, how far into it it is, which time it's been played and how long it blends in
 	/// over, for <see cref="Doom3WeaponView"/>. How far in is from the weapon clock between its frames, so the drawn
@@ -712,18 +715,15 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		return null;
 	}
 
-	/// <summary>Parsed view model animations, by mount and file, for <see cref="TryPendingViewJoint"/>.</summary>
-	static readonly Dictionary<(string Mount, string Path), Md5Anim> pendingAnims = [];
-
 	/// <summary>
 	/// A view model joint, in the model's space, when the script has just started an animation without a blend that the
 	/// model hasn't been posed with yet: then from the animation's file at how far in it is. The game poses the joints of a
 	/// new animation as soon as they're asked for: dhewm3 (view joint <c>barrel</c>, <c>record smoke</c>) has the BFG's
 	/// barrel smoke and its ball's launch at the <c>fire</c> animation's first frame on the tic its script plays it, right
 	/// before <c>launchProjectiles</c>, 5.8 units higher and 2.7 back from where the idle pose had it a tic before. Here the
-	/// bones are posed with the frame, after the script, so a launch in the same script frame read last frame's pose (the
-	/// ball and its smoke left 5.6 units low). Weapons that launch before playing their fire animation (pistol, plasma gun)
-	/// aren't touched by this.
+	/// bones are posed with the frame, after the script, so a launch in the same script frame would read last frame's pose
+	/// (the ball and its smoke would leave 5.6 units low). Weapons that launch before playing their fire animation (pistol,
+	/// plasma gun) aren't touched by this.
 	/// </summary>
 	internal bool TryPendingViewJoint( string joint, out Transform local )
 	{
@@ -769,6 +769,11 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	#region Sounds
 
 	readonly Dictionary<string, SoundHandle> channels = [];
+	readonly Dictionary<string, (IdTech4Mount Game, SoundEvent Sound)> foundSounds = [];
+	readonly List<SoundHandle> anyLoops = [];
+
+	/// <summary>Profiler scope for starting a weapon sound on a machine (the broadcast's handler), per sound.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSound = new( "Doom3Weapon.Sound" );
 
 	/// <summary>A sound shader that it names by a key, such as <c>snd_lowammo</c>, or by itself.</summary>
 	SoundEvent FindSound( string shaderOrKey )
@@ -783,11 +788,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		foundSounds[shaderOrKey] = (game, sound);
 		return sound;
 	}
-
-	readonly Dictionary<string, (IdTech4Mount Game, SoundEvent Sound)> foundSounds = [];
-
-	/// <summary>Profiler scope for starting a weapon sound on a machine (the broadcast's handler), per sound.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeSound = new( "Doom3Weapon.Sound" );
 
 	/// <summary>The sound shader a key of the weapon names, or the shader itself; null if a key names none.</summary>
 	string SoundShader( string shaderOrKey ) =>
@@ -840,8 +840,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		}
 	}
 
-	readonly List<SoundHandle> anyLoops = [];
-
 	bool IsLoopingShader( string shaderOrKey )
 	{
 		var name = shaderOrKey.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) ? Weapon?.Sounds.GetValueOrDefault( shaderOrKey ) : shaderOrKey;
@@ -850,7 +848,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>
 	/// The script's <c>stopSound</c>: traced always, sent to every machine only if something plays on that channel here.
-	/// The plasma gun stops its hum every frame it isn't ready (WeaponScript, PresentWeapon 0x100a685d), which sent
+	/// The plasma gun stops its hum every frame it isn't ready (WeaponScript, PresentWeapon 0x100a685d), which would send
 	/// 60 stops a second to everyone. A sound on a channel is started on every machine by the owner (or, for those its
 	/// world model plays, also here), so nothing playing here means there's nothing for the others to stop either.
 	/// </summary>
@@ -960,8 +958,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// ray misses), so the clip model starts in front of the owner and never in a wall behind it. Here the same from the
 	/// player's body box (<see cref="LaunchFrom"/>), with its clip model (<see cref="Doom3Projectile.Sweep"/>, turned as
 	/// the shot), and a unit back from where it stops, so the projectile's first sweep starts clear of the wall and hits
-	/// it rather than starting inside. A sweep from the eye started inside a wall 8 units behind a player who fired away
-	/// from it (the BFG's clip model is 20 units wide), so the projectile started at the eye inside that wall and blew up
+	/// it rather than starting inside. A sweep from the eye would start inside a wall 8 units behind a player who fired away
+	/// from it (the BFG's clip model is 20 units wide), so the projectile would start at the eye inside that wall and blow up
 	/// on its first step; dhewm3 can't get its eye that close (the game's player box is 32 wide, s&box's 16).
 	/// </summary>
 	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, ProjectileDescription projectile )
@@ -1016,9 +1014,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>
 	/// Launch so many projectiles, as the game does (gamex86.dll), once the ammo's been spent. Bullets are projectiles too.
-	/// They start at the eye, or at the barrel if they're <c>launchFromBarrel</c> (see <see cref="LaunchOrigin"/>), with the speed of whoever holds it added
-	/// to theirs. Each is off from where the eye looks by an angle of up to <paramref name="spread"/> degrees, chosen
-	/// evenly, in a direction chosen evenly around it.
+	/// They start at the eye, or at the barrel if they're <c>launchFromBarrel</c> (see <see cref="LaunchOrigin"/>), with the
+	/// speed of whoever holds it added to theirs. Each is off from where the eye looks by an angle of up to
+	/// <paramref name="spread"/> degrees, chosen evenly, in a direction chosen evenly around it.
 	/// </summary>
 	/// <param name="fuseOffset">How much of a projectile's fuse has burnt already.</param>
 	/// <param name="launchPower">What its speed is multiplied by.</param>
@@ -1165,7 +1163,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	void HostRadiusDamage( string damage )
 	{
 		// Who asked, read before the damage: what the damage sets off (its RPCs to everyone) leaves Rpc.Caller naming the host
-		// afterwards, and a surviving client's script then waited for an answer that never came (seen: 2 s, then the timeout).
+		// afterwards, so read after it, a surviving client's script would wait for an answer that never comes (seen: 2 s, then
+		// the timeout).
 		bool fromClient = Rpc.Caller is { IsHost: false };
 		if ( Game is not { } game || WeaponDecls.ReadDamage( game.Decls, damage ) is not { } description )
 		{
@@ -1208,8 +1207,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlashLight = new( "Doom3Weapon.FlashLight" );
 
-	/// <summary>What the lights' placing traces pass through, as one array (a <c>params</c> list was a new one every frame).</summary>
+	/// <summary>What the lights' placing traces pass through, as one array (a <c>params</c> list would be a new one every frame).</summary>
 	static readonly string[] LightPassesTags = ["trigger", "playerclip"];
+
+	/// <summary>When the light of the last shot goes out, on the weapon clock (for traces).</summary>
+	int flashUntilMs = -1;
+
+	string spectrumOf;
+	bool spectrumLightsNothing;
 
 	/// <summary>The light of a shot, at the muzzle, for <c>flashTime</c>.</summary>
 	void ShowFlash()
@@ -1219,13 +1224,11 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		BroadcastFlash();
 	}
 
-	/// <summary>When the light of the last shot goes out, on the weapon clock (for traces).</summary>
-	int flashUntilMs = -1;
-
 	/// <summary>
 	/// Where the light of a shot is: as in the game (gamex86.dll), at the view model's <c>flash</c> bone, brought back
-	/// toward the eye by 8 units, and short of whatever's between. Without a view model, at the barrel. Turned as the bone is (dhewm3's light dump: the pistol's muzzle light's axes are its flash joint's, forward along the
-	/// view); without one, as the weapon is.
+	/// toward the eye by 8 units, and short of whatever's between. Without a view model, at the barrel. Turned as the bone
+	/// is (dhewm3's light dump: the pistol's muzzle light's axes are its flash joint's, forward along the view); without a
+	/// view model, as the weapon is.
 	/// </summary>
 	Transform FlashTransform
 	{
@@ -1309,15 +1312,13 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		DrawFlash( system );
 	}
 
-	string spectrumOf;
-	bool spectrumLightsNothing;
-
 	/// <summary>
 	/// Whether a flash material is of another spectrum than the surfaces (all 0 here), so its light lights nothing, as an
 	/// fx light's (Doom3Fx.MakeLight). Resurrection of Evil's artifact: its mtr_flashShader lights/d3xp/lights/bloodstonelight
 	/// is <c>spectrum 666</c> (d3xp materials/bloodstone.mtr), for its hidden spectrum-666 decals; dhewm3 -game d3xp with the
 	/// artifact raised in the test room (playtest1 art_out, lights=1) dumped the map's two lights and no light of the weapon
-	/// lighting anything. The mount drew it as a bright point light lighting everything (play-test fixes round 1).
+	/// lighting anything. Without this the mount would draw it as a bright point light lighting everything (play-test fixes
+	/// round 1).
 	/// </summary>
 	bool FlashLightsNothing( string shader )
 	{
@@ -1360,16 +1361,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>How far in front of the eye the flashlight's light is, to be clear of the holder's head.</summary>
 	const float FlashlightAhead = 16;
 
-	/// <summary><c>flashlight</c>: turn the light of the flashlight on or off, for everyone.</summary>
-	void SetFlashlight( bool on ) => BroadcastFlashlight( on, flashlightIntensity );
-
-	[Rpc.Broadcast]
-	void BroadcastFlashlight( bool on, float intensity )
-	{
-		flashlightOn = on;
-		flashlightIntensity = intensity;
-	}
-
 	/// <summary>The flashlight's record (its material's projected and falloff images over its frustum), light stage and parms.</summary>
 	Doom3LightRecord flashlightRecord;
 	MaterialStage flashlightStage;
@@ -1380,6 +1371,16 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	int flashlightOnMs = -1;
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlashlight = new( "Doom3Weapon.Flashlight" );
+
+	/// <summary><c>flashlight</c>: turn the light of the flashlight on or off, for everyone.</summary>
+	void SetFlashlight( bool on ) => BroadcastFlashlight( on, flashlightIntensity );
+
+	[Rpc.Broadcast]
+	void BroadcastFlashlight( bool on, float intensity )
+	{
+		flashlightOn = on;
+		flashlightIntensity = intensity;
+	}
 
 	/// <summary>
 	/// The flashlight's light: the weapon's muzzle light held on, a projected light (dhewm3's light dumps of weapon_flashlight,

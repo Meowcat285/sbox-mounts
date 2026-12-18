@@ -45,15 +45,17 @@ public sealed class GuiWindowDecl
 	public Dictionary<string, int> Declared { get; } = [];
 	/// <summary>
 	/// The window's variables that Doom3.exe sets to 0 as it reads an expression naming them, each with how many of
-	/// <see cref="Properties"/> come before that; what the file gives them after that still counts. Checked with
-	/// dhewm3 on test GUIs: an expression's name (in an <c>if</c> of any script, a declaration's or a property's value,
-	/// quoted or not) does it when it's a bare name of the window's own (<c>"runonce"</c>; a child's bare name makes
-	/// the child its own variable), or names another window (<c>"T::x"</c>, any case) that is already read whole and
-	/// is a child of the desktop or inside one that is. It doesn't when the window comes later in the file or is
-	/// still being read (its own name, a parent's, the desktop's), nor for <c>"$x"</c>, <c>gui::</c> or a
+	/// <see cref="Properties"/> come before that; what the file gives them after that still counts.
+	/// </summary>
+	/// <remarks>
+	/// Checked with dhewm3 on test GUIs: an expression's name (in an <c>if</c> of any script, a declaration's or a
+	/// property's value, quoted or not) does it when it's a bare name of the window's own (<c>"runonce"</c>; a child's
+	/// bare name makes the child its own variable), or names another window (<c>"T::x"</c>, any case) that is already
+	/// read whole and is a child of the desktop or inside one that is. It doesn't when the window comes later in the
+	/// file or is still being read (its own name, a parent's, the desktop's), nor for <c>"$x"</c>, <c>gui::</c> or a
 	/// <c>set</c>'s target. A variable bound to an expression is worked out again each frame, so it isn't seen.
 	/// Checked on test windows that were both simple and not (<see cref="Gui.GuiInstance.Find"/>).
-	/// </summary>
+	/// </remarks>
 	public List<(int Before, string Name)> Resets { get; } = [];
 	public List<GuiWindowDecl> Children { get; } = [];
 	/// <summary><c>onTime</c> scripts, in the order they're given.</summary>

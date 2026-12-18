@@ -7,22 +7,27 @@ namespace IdTech4.Gui;
 /// Draws <see cref="GuiMasked"/> layers: stages that the game blends by the destination's alpha a <c>maskcolor</c>
 /// stage wrote. A UI draw has one picture, and the painter's per-fill mask isn't public, so the stage can't be
 /// multiplied by the mask's picture in one draw.
+/// </summary>
+/// <remarks>
 /// <list type="bullet">
 /// <item>One masked stage blended over what's there (33 of the 48 such GUI materials, among them <c>gui/static</c>
 /// and <c>gui/mainmenu/star3</c>): the stage is drawn opaque in a painter layer the size of the
 /// window, masked by the mask stage's picture where that stage puts it, at the mask stage's alpha. That's
 /// src·m + dst·(1 − m), the game's blend. Measured (F4b, Mars City 1, 8 such GUIs in view): about +0.15 ms of GPU and
 /// nothing on the CPU or in allocations that the noise shows. A texture painted once a frame and shared by every
-/// window (all GUIs share the scene's time) was tried first and cost more: +0.3 to 0.4 ms of CPU and 30 to 85 KiB
-/// allocated a frame, as each <c>Painter.Begin( texture )</c> makes a new context whose layers allocate.</item>
+/// window (all GUIs share the scene's time) measured costlier: +0.3 to 0.4 ms of CPU and 30 to 85 KiB allocated a
+/// frame, as each <c>Painter.Begin( texture )</c> makes a new context whose layers allocate.</item>
 /// <item>Several masked stages, or added ones (the other 15): each changes the alpha the next is drawn by, which the
 /// painter can't do, so they're worked out on the CPU as the game blends (in gamma space), at most 128 texels each way,
 /// for each set of colours, skipping texels the mask leaves out. Of these only <c>gui/alphalabs/fragbgmask</c> is on
 /// a GUI in the maps (the frag chamber consoles): that GUI's drawing measured about 1.7 ms of CPU a frame.</item>
 /// </list>
-/// </summary>
+/// </remarks>
 public sealed class GuiMaskBaker
 {
+	// Profiler scopes, under GuiPanel.DrawMaterial: the painter-layer path and the CPU path.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSimple = new( "GuiMaskBaker.DrawLayer" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWorkedOut = new( "GuiMaskBaker.DrawWorkedOut" );
 
 	/// <summary>
 	/// Draws a masked layer over <paramref name="bounds"/>. <paramref name="maskAlpha"/> is the mask stage's alpha; the
@@ -41,10 +46,6 @@ public sealed class GuiMaskBaker
 				DrawWorkedOut( painter, masked, bounds, time, parms, maskAlpha, scaleX, scaleY );
 		}
 	}
-
-	// Profiler scopes, under GuiPanel.DrawMaterial: the painter-layer path and the CPU path.
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeSimple = new( "GuiMaskBaker.DrawLayer" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeWorkedOut = new( "GuiMaskBaker.DrawWorkedOut" );
 
 	// ---- One masked stage, through a layer.
 

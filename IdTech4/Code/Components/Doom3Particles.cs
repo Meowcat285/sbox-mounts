@@ -43,6 +43,15 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	string builtFor;
 	readonly List<Doom3ParticleDraw> draws = [];
 	BBox localBounds;
+	float[] spawnParms;
+
+	/// <summary>Parms 0 to 11 of a system that isn't a map entity, from its properties (kept, not made every frame).</summary>
+	readonly float[] ownParms = new float[Expression.ParmCount];
+
+	readonly List<ParticleGen> scratch = [];
+
+	/// <summary><c>scratch.Add</c> as a delegate, made once (a method group passed on makes a new one every time: per stage, per frame).</summary>
+	Action<ParticleGen> addScratch;
 
 	public ParticleDecl Decl => decl;
 
@@ -102,8 +111,6 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// <summary>The map entity it's the model of, if it is one.</summary>
 	Doom3Entity Entity => Components.Get<Doom3Entity>();
 
-	float[] spawnParms;
-
 	/// <summary>The game time a map's entities are drawn at (the view's time, gameLocal.time), the host's on every machine.</summary>
 	int GameTime => Doom3ScriptSystem.Get( Scene )?.GameTime ?? 0;
 
@@ -153,14 +160,9 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// <summary>Where it can draw, in the world.</summary>
 	internal BBox WorldBounds
 	{
-		// The box around the transformed corners, without BBox.Corners' iterator (it allocated every frame).
+		// The box around the transformed corners, without BBox.Corners' iterator (which allocates every frame).
 		get => localBounds.Transform( WorldTransform );
 	}
-
-	readonly List<ParticleGen> scratch = [];
-
-	/// <summary><c>scratch.Add</c> as a delegate, made once (a method group passed on makes a new one every time: per stage, per frame).</summary>
-	Action<ParticleGen> addScratch;
 
 	/// <summary>The scene time at which its object is destroyed (a detonation's effect), or below 0 for never.</summary>
 	public double DestroyAt { get; set; } = -1;
@@ -226,9 +228,6 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		}
 	}
 
-	/// <summary>Parms 0 to 11 of a system that isn't a map entity, from its properties (kept, not made every frame).</summary>
-	readonly float[] ownParms = new float[Expression.ParmCount];
-
 	/// <summary>
 	/// The clock it's drawn by less the scene's time, in seconds: what makes the time its materials read that clock, so that
 	/// <c>time + parm4</c> is the time since parm 4 was set (see <see cref="Doom3ParticleDraw"/>'s live materials).
@@ -246,7 +245,7 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 
 	/// <summary>
 	/// Whether it has a box to test against the view: its decl and box read now if they weren't, so that a system is drawn
-	/// on the frame it's made. A detonation drew nothing on its first frame while its decl was read then (round 9, editor:
+	/// on the frame it's made. With its decl read only then, a detonation draws nothing on its first frame (round 9, editor:
 	/// the rocket's first particles one update late, where dhewm3's particle trace draws stage 0's first boomboom at age 0).
 	/// </summary>
 	internal bool HasBounds => Build();
@@ -273,6 +272,23 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	}
 
 	readonly Dictionary<(string Mount, string Decl), SmokeEntry> smokes = [];
+
+	/// <summary>The same entries as <c>smokes</c>, by the names they were asked for by.</summary>
+	readonly Dictionary<(string, string), SmokeEntry> smokesByName = [];
+
+	/// <summary>Keys of smoke entries whose holder is gone, found this frame.</summary>
+	readonly List<(string Mount, string Decl)> deadSmokes = [];
+
+	/// <summary>A smoke decl's particles by stage this frame, as many lists as the most stages seen.</summary>
+	readonly List<List<ParticleGen>> perStage = [];
+
+	/// <summary>Sorts a smoke system's particles into <see cref="perStage"/>: made once (a lambda here would be a new delegate per system per frame).</summary>
+	Action<int, ParticleGen> addToStage;
+
+	// Profiler scopes, under the engine's System.Doom3ParticleSystem.Doom3Particles.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSystems = new( "Doom3Particles.Systems" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWounds = new( "Doom3Particles.Wounds" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSmoke = new( "Doom3Particles.Smoke" );
 
 	public Doom3ParticleSystem( Scene scene ) : base( scene )
 	{
@@ -342,7 +358,7 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// call to now in <see cref="ParticleSmoke.TicMs"/> steps, as the game's code that lets smoke go runs once a tic on its
 	/// steady 16 ms clock (gamex86.dll 0x1004333b; EmitSmoke looks back exactly one tic, 0x10095835): a frame here isn't a
 	/// tic, and a system that restarts or ends between two tics lets go only what the game's tics would. After a longer gap
-	/// (the weapon put away and taken out again) there's one call for now, as there was before the tics.
+	/// (the weapon put away and taken out again) there's one call for now.
 	/// </summary>
 	internal const int MaxSmokeCatchUpMs = 250;
 
@@ -350,8 +366,8 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// A wound's smoke (gamex86.dll idEntity::AddDamageEffect 0x10023523 keeps the damage's <c>smoke_wound_*</c> system,
 	/// its place on the joint and the time; idEntity::UpdateDamageEffects 0x1001ff90 lets go what's due of it every frame
 	/// while <c>g_bloodEffects</c> is on (its default, 0x1001ffc6), from where that place is now and with a new random
-	/// diversity, until EmitSmoke says it's done, then drops it). Here
-	/// the place follows <paramref name="target"/> (the object that was hit) rather than a joint; with none it stays put.
+	/// diversity, until EmitSmoke says it's done, then drops it). Here the place follows <paramref name="target"/> (the object
+	/// that was hit) rather than a joint; with none it stays put.
 	/// </summary>
 	internal void AddWound( IdTech4Mount mount, string particle, GameObject target, Vector3 position, Rotation axis )
 	{
@@ -401,12 +417,12 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 
 	SmokeEntry FindSmoke( IdTech4Mount mount, string particle )
 	{
-		// By the name as asked for first: normalising it made two strings on every call (each tic of every trail).
+		// By the name as asked for first: normalising it makes two strings on every call (each tic of every trail).
 		if ( smokesByName.TryGetValue( (mount.Ident, particle), out var named ) && named.Holder.IsValid() )
 			return named;
 		var key = (mount.Ident, GameFiles.WithoutExtension( GameFiles.Normalize( particle ) ));
 		// A scene loaded into this one (DeleteEverything, as a map change does) takes the holders with everything else while
-		// this system stays: an entry whose holder is gone is made again, or that decl's smoke was never drawn again (seen:
+		// this system stays: an entry whose holder is gone is made again, or that decl's smoke is never drawn again (seen:
 		// muzzle smoke gone on flatgrass after Alpha Labs 1)
 		if ( smokes.TryGetValue( key, out var stale ) && !stale.Holder.IsValid() )
 		{
@@ -431,28 +447,14 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 		return entry;
 	}
 
-	/// <summary>The same entries as <c>smokes</c>, by the names they were asked for by.</summary>
-	readonly Dictionary<(string, string), SmokeEntry> smokesByName = [];
-
 	/// <summary>How many smoke particles are alive or waiting (tests).</summary>
 	internal int SmokeCount => smokes.Values.Sum( x => x.Smoke.Singles.Count );
-
-	/// <summary>A smoke decl's particles by stage this frame, as many lists as the most stages seen.</summary>
-	readonly List<List<ParticleGen>> perStage = [];
-
-	/// <summary>Sorts a smoke system's particles into <see cref="perStage"/>: made once (a lambda here was a new delegate per system per frame).</summary>
-	Action<int, ParticleGen> addToStage;
 
 	/// <summary>Tests only (frame time with and without, set by reflection): nothing is worked out or drawn while set.</summary>
 	internal static bool Disabled { get; set; }
 
 	/// <summary>How long this update took on the main thread, smoothed over about 100 frames, in milliseconds (tests, read by reflection).</summary>
 	internal static double UpdateMs { get; private set; }
-
-	// Profiler scopes, under the engine's System.Doom3ParticleSystem.Doom3Particles.
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeSystems = new( "Doom3Particles.Systems" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeWounds = new( "Doom3Particles.Wounds" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeSmoke = new( "Doom3Particles.Smoke" );
 
 	void Update()
 	{
@@ -533,9 +535,6 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 		if ( deadSmokes.Count > 0 )
 			DropSmokes();
 	}
-
-	/// <summary>Keys of smoke entries whose holder is gone, found this frame.</summary>
-	readonly List<(string Mount, string Decl)> deadSmokes = [];
 
 	void DropSmokes()
 	{

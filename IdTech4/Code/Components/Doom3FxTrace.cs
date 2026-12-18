@@ -4,13 +4,15 @@ namespace IdTech4;
 
 /// <summary>
 /// Debugging only: plays a <c>doom3-fx-trace</c> trace file's fx lines in the scene and writes the mount's fx timeline in
-/// the skill's schema (<see cref="FxTimeline"/>), so that it can be diffed with dhewm3's. Tic 0 is the first game frame
-/// after <see cref="Begin"/>; each tic's actions run at the start of its frame, before the fx think, as dhewm3 runs a
-/// trace's input before entities think. Understood: <c>set duration</c>, <c>at T spawn func_fx x y z yaw key=value ...</c>
-/// (through <see cref="Doom3Spawner.SpawnKeys"/>, so it's a networked spawn like StartFx's), <c>at T trigger name</c>
-/// (activate), <c>at T event name startFx fx</c> (the script event). Started from <c>run_csharp</c> by reflection; only one
-/// at a time.
+/// the skill's schema (<see cref="FxTimeline"/>), so that it can be diffed with dhewm3's. Started from <c>run_csharp</c>
+/// by reflection; only one at a time.
 /// </summary>
+/// <remarks>
+/// Tic 0 is the first game frame after <see cref="Begin"/>; each tic's actions run at the start of its frame, before the
+/// fx think, as dhewm3 runs a trace's input before entities think. Understood: <c>set duration</c>,
+/// <c>at T spawn func_fx x y z yaw key=value ...</c> (through <see cref="Doom3Spawner.SpawnKeys"/>, so it's a networked
+/// spawn like StartFx's), <c>at T trigger name</c> (activate), <c>at T event name startFx fx</c> (the script event).
+/// </remarks>
 internal static class Doom3FxTrace
 {
 	sealed class Session

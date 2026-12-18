@@ -5,7 +5,10 @@ namespace IdTech4;
 
 /// <summary>
 /// Which of a Doom 3 map's areas a camera can see, through the portals between them in the map's <c>.proc</c>
-/// (<see cref="Proc.Portals"/>), as the game's renderer floods its view (Doom3.exe 0x4b8c90 on):
+/// (<see cref="Proc.Portals"/>).
+/// </summary>
+/// <remarks>
+/// It floods the view as the game's renderer does (Doom3.exe 0x4b8c90 on):
 /// <list type="bullet">
 /// <item>The flood starts in the camera's area with its view's four sides, and goes through each portal of an area that
 /// isn't shut to sight (<c>blockingBits &amp; 1</c>, PS_BLOCK_VIEW, 0x4b8cb4) and isn't already on the way it came.</item>
@@ -22,7 +25,7 @@ namespace IdTech4;
 /// <c>func_portal</c>s, which are left open (their state is the host's alone).
 /// Worked out per camera again only when its place, rotation, field of view or the screen size changed, or a door's portal
 /// did (doors are looked at when first asked in a frame, and again once they're placed for drawing).
-/// </summary>
+/// </remarks>
 public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 {
 	/// <summary>A portal more than this far behind the eye is skipped (Doom3.exe 0x4b8cd7: -0.1).</summary>
@@ -458,6 +461,14 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 	// The flood's working space: the view's planes at each depth and the portal being clipped, kept between floods.
 	readonly List<Plane[]> planeStack = [];
 	readonly List<int> planeCounts = [];
+
+	/// <summary>
+	/// How many of the planes at each depth are the view's sides, for a visitor (the first ones: the portal's own plane after
+	/// them isn't one, as the game's light test leaves the last plane of its stack out, 0x4b7ecb; the camera's own frustum
+	/// isn't given either).
+	/// </summary>
+	readonly List<int> sideCounts = [];
+
 	bool[] onWay = [];
 	Vector3[] winding = new Vector3[MaxPlanes], clipped = new Vector3[MaxPlanes];
 	int steps;
@@ -504,13 +515,6 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		}
 		return planeStack[depth];
 	}
-
-	/// <summary>
-	/// How many of the planes at each depth are the view's sides, for a visitor (the first ones: the portal's own plane after
-	/// them isn't one, as the game's light test leaves the last plane of its stack out, 0x4b7ecb; the camera's own frustum
-	/// isn't given either).
-	/// </summary>
-	readonly List<int> sideCounts = [];
 
 	/// <summary>An area is seen with the view's planes at a depth; on through its portals.</summary>
 	void Through( Map current, View view, int area, int depth )
@@ -592,13 +596,16 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 
 	/// <summary>
 	/// The areas a light lights, flooded from its area through the portals as the game does for a light with a shadow model
-	/// (FlowLightThroughPortals 0x4b89c0 → 0x4b82b0): the flood starts in <paramref name="start"/> with the light's six planes
-	/// (<paramref name="volume"/>, facing in); a portal is skipped when the light's point is more than 0.1 behind it or it's
-	/// already on the way, gone through unclipped within 1 of it, else clipped to the planes so far, which become those through
-	/// the light's point and the clipped portal's edges and the portal's own. Doors don't stop it: the game's flood never reads
-	/// a portal's state (a light's areas are worked out once, when it's made or moved). Gives false if it gave up (too many
-	/// steps), when the caller should take a looser answer.
+	/// (FlowLightThroughPortals 0x4b89c0 → 0x4b82b0). Gives false if it gave up (too many steps), when the caller should
+	/// take a looser answer.
 	/// </summary>
+	/// <remarks>
+	/// The flood starts in <paramref name="start"/> with the light's six planes (<paramref name="volume"/>, facing in). A
+	/// portal is skipped when the light's point is more than 0.1 behind it or it's already on the way, and gone through
+	/// unclipped within 1 of it. Otherwise it's clipped to the planes so far, which become the planes through the light's
+	/// point and the clipped portal's edges, plus the portal's own. Doors don't stop it: the game's flood never reads a
+	/// portal's state (a light's areas are worked out once, when it's made or moved).
+	/// </remarks>
 	internal bool LightAreas( Vector3 point, int start, ReadOnlySpan<Plane> volume, List<int> areas )
 	{
 		areas.Clear();

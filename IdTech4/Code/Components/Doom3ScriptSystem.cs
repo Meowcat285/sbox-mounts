@@ -71,9 +71,9 @@ internal struct SteppedClock
 /// Runs Doom 3 scripts in a scene: one <see cref="ScriptRuntime"/> per mount, made when something first needs it (a
 /// map starting its script, later a monster), so that scripted things work in any scene, not only in a Doom 3 map.
 /// Players' weapons have runtimes of their own, which run on whichever machine controls the weapon, on a clock of their
-/// own (see "Weapons" below). Map scripts run on the host only, at the game's 60 frames a second. Clients count the frames too and run
-/// what moves by game time alone (bobbers, pendulums and rotaters), following the host's frame count, which it sends
-/// about once a second.
+/// own (see "Weapons" below). Map scripts run on the host only, at the game's 60 frames a second. Clients count the frames
+/// too and run what moves by game time alone (bobbers, pendulums and rotaters), following the host's frame count, which it
+/// sends about once a second.
 /// </summary>
 public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, IScriptHost
 {
@@ -89,6 +89,17 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>How much of its difference from the host's frame count a client takes up a second.</summary>
 	const double SteerRate = 5;
 
+	// Profiler scopes, under the engine's System.Doom3ScriptSystem.Doom3Scripts (and .Doom3Weapons for the weapon ones).
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFrame = new( "Doom3Scripts.Frame" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFx = new( "Doom3Scripts.RunFx" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePosted = new( "Doom3Scripts.ServicePosted" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePhysics = new( "Doom3Scripts.MoverPhysics" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeThreads = new( "Doom3Scripts.Run" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePlaceMovers = new( "Doom3Scripts.PlaceMoversForDrawing" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3Scripts.Animate" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponRuntimes = new( "Doom3Weapons.RunRuntimes" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponTick = new( "Doom3Weapons.Tick" );
+
 	readonly Dictionary<string, ScriptRuntime> runtimes = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>The runtimes being run this frame (see Update), kept to be reused.</summary>
@@ -96,14 +107,25 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	readonly Dictionary<string, List<Doom3Entity>> entities = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
 
+	/// <summary>What has failed in <see cref="Update"/>, each warned of once (it would fail again every frame).</summary>
+	readonly HashSet<string> failures = [];
+
 	/// <summary>Every entity name that was ever registered in this scene, removed ones too (see <see cref="WasSpawned"/>).</summary>
 	readonly HashSet<string> spawned = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The worldspawns of the maps in this scene, which own the threads their maps start.</summary>
+	readonly List<Doom3Entity> worlds = [];
+
 	readonly List<IDoom3Physics> physics = [];
 	readonly List<Doom3Rotating> rotaters = [];
 
 	/// <summary>Copies of <see cref="physics"/> and <see cref="rotaters"/> for running a frame over, kept between frames.</summary>
 	readonly List<IDoom3Physics> physicsNow = [];
 	readonly List<Doom3Rotating> rotatersNow = [];
+
+	/// <summary>Fx entities, which run their fx in every game frame on every machine (see <see cref="Doom3Fx"/>).</summary>
+	readonly List<Doom3Fx> fxs = [];
+	readonly List<Doom3Fx> fxsNow = [];
 
 	/// <summary>What changes its look over game time (fades, lights whose material reads the time), brought up to date each update.</summary>
 	readonly List<IDoom3Animated> animated = [];
@@ -131,14 +153,20 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	double hostFrameAt;
 	bool hasHostClock;
 
+	/// <summary>On a client: the host's game time per its scene time, from its last two clock records (see <see cref="SetFrame"/>).</summary>
+	double hostRate = 1;
+
 	/// <summary>
 	/// Game time in milliseconds, which movers, events and scripts run on: frames at 60 a second, rounded down to whole
-	/// milliseconds as dhewm3 does (16, 33, 50, 66, 83: steps of 16, 17, 17). dhewm3 (`review2\probes\clock`): sys.getTime
-	/// gave 33, 50, 66, 83, 100 ms on consecutive tics, and a mover's steps were 17, 16, 17, 17, 16 ms of its motion, the
-	/// same clock. It was rounded up here (17, 34, 50), so movers and events ran 1 ms ahead of sys.wait on two frames in
-	/// three. The script runtime's time is the same (frame / 60 s, see <see cref="ScriptRuntime.TimeMs"/>). The original game
-	/// adds 16 ms a frame (gamex86.dll 0x1003c0aa), so it runs 4% slower than real time; the mount keeps to real time.
+	/// milliseconds as dhewm3 does (16, 33, 50, 66, 83: steps of 16, 17, 17).
 	/// </summary>
+	/// <remarks>
+	/// dhewm3 (`review2\probes\clock`): sys.getTime gave 33, 50, 66, 83, 100 ms on consecutive tics, and a mover's steps
+	/// were 17, 16, 17, 17, 16 ms of its motion, the same clock. Rounded up (17, 34, 50), movers and events would run 1 ms
+	/// ahead of sys.wait on two frames in three. The script runtime's time is the same (frame / 60 s, see
+	/// <see cref="ScriptRuntime.TimeMs"/>). The original game adds 16 ms a frame (gamex86.dll 0x1003c0aa), so it runs 4%
+	/// slower than real time; the mount keeps to real time.
+	/// </remarks>
 	public int GameTime => FrameMs( frame );
 
 	/// <summary>The game time of a frame, in milliseconds (see <see cref="GameTime"/>).</summary>
@@ -184,9 +212,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// (Sandbox's Physics.config: 2 at 50 Hz) and drops the rest (FixedUpdate.Run clamps its step count), so below about
 	/// 25 frames a second, and over a hitch, physics time falls behind scene time. Game time leaves it out too
 	/// (user, 2026-12-05): game frames are counted from the scene time less this, so game time never goes faster than
-	/// physics and a lift's motion in physics time is what it is in game time (at 5 to 12 frames a second it was twice as
-	/// fast, with a deceleration four times as strong, and threw its riders off). At normal frame rates nothing is dropped
-	/// and this stays 0.
+	/// physics and a lift's motion in physics time is what it is in game time (counted from the scene time itself, at 5 to
+	/// 12 frames a second it's twice as fast, with a deceleration four times as strong, and throws its riders off). At
+	/// normal frame rates nothing is dropped and this stays 0.
 	/// </summary>
 	double droppedTime;
 
@@ -198,6 +226,12 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>The scene time of the last physics step, or below 0 before the first.</summary>
 	double lastStepAt = -1;
+
+	/// <summary>Scene time dropped by the engine since the last update, whether game time leaves it out or not.</summary>
+	double rawDropped;
+
+	/// <summary>The share of scene time the engine dropped lately (over about half a second).</summary>
+	double dropShare;
 
 	/// <summary>A physics step: scene time between it and the last step beyond one step's time was dropped by the engine.</summary>
 	void CountPhysicsStep()
@@ -219,16 +253,10 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		lastStepAt = at;
 	}
 
-	/// <summary>Scene time dropped by the engine since the last update, whether game time leaves it out or not.</summary>
-	double rawDropped;
-
-	/// <summary>The share of scene time the engine dropped lately (over about half a second).</summary>
-	double dropShare;
-
 	/// <summary>
 	/// Whether the physics has been dropping time for a while (over a fifth of it lately), so game time leaves it out. A
 	/// single slow frame (any over 40 ms) isn't: the movers' physics clock catches up with it smoothly
-	/// (<see cref="SteppedClock"/>, riders carried through 200 ms hitches), and taking it out of game time stamped the
+	/// (<see cref="SteppedClock"/>, riders carried through 200 ms hitches), and taking it out of game time would stamp the
 	/// host's messages unevenly against its scene time, which clients play movers back by (a lift played back at half
 	/// speed for two steps threw a client's rider).
 	/// </summary>
@@ -299,7 +327,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// physics has it at the frame's time. The mover's collider got to its place for a step by that step's end, so it's
 	/// drawn the same way: between the times of the last two steps, by how far the frame is past the last step. That's
 	/// about a step behind the game frames, but it goes on evenly every render frame (drawn at the game frames alone, it
-	/// stood still in two of three frames at 200 frames a second and jumped in the third), and the rider stays put on it.
+	/// stands still in two of three frames at 200 frames a second and jumps in the third), and the rider stays put on it.
 	/// </summary>
 	double DrawTime()
 	{
@@ -334,8 +362,11 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>The game frames counted so far, which clients take from the host.</summary>
 	internal long Frame => frame;
 
-	/// <summary>The game frames counted so far and the scene time the last of them was reached at, which the host sends clients.</summary>
-	/// The time is scene time (with the dropped physics time added back, see <see cref="droppedTime"/>), which clients compare with the host's scene time.
+	/// <summary>
+	/// The game frames counted so far and the scene time the last of them was reached at, which the host sends clients. The
+	/// time is scene time (with the dropped physics time added back, see <see cref="droppedTime"/>), which clients compare
+	/// with the host's scene time.
+	/// </summary>
 	internal (long Frame, double At) Clock => (frame, frameAt + droppedTime);
 
 	/// <summary>
@@ -344,17 +375,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// Scene time the physics never ran doesn't count (see <see cref="droppedTime"/>).
 	/// </summary>
 	internal float GameTimeAt( double at ) => (float)((frame + Math.Clamp( (GameClock( at ) - frameAt) / FrameTime, -1, MaxFramesPerUpdate )) * 1000.0 / 60);
-
-	// Profiler scopes, under the engine's System.Doom3ScriptSystem.Doom3Scripts (and .Doom3Weapons for the weapon ones).
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeFrame = new( "Doom3Scripts.Frame" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeFx = new( "Doom3Scripts.RunFx" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopePosted = new( "Doom3Scripts.ServicePosted" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopePhysics = new( "Doom3Scripts.MoverPhysics" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeThreads = new( "Doom3Scripts.Run" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopePlaceMovers = new( "Doom3Scripts.PlaceMoversForDrawing" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3Scripts.Animate" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponRuntimes = new( "Doom3Weapons.RunRuntimes" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponTick = new( "Doom3Weapons.Tick" );
 
 	void Update()
 	{
@@ -430,8 +450,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				}
 				using ( ScopePhysics.Start() )
 				{
-					// Copied first (a mover may come or go as one runs), into lists kept for it: a new array every game frame
-					// before (Doom3Scripts.MoverPhysics was ~0.3 MiB per 2 s idle on Alpha Labs 1).
+					// Copied first (a mover may come or go as one runs), into lists kept for it rather than a new array every
+					// game frame (which made Doom3Scripts.MoverPhysics ~0.3 MiB per 2 s idle on Alpha Labs 1).
 					physicsNow.Clear();
 					physicsNow.AddRange( physics );
 					foreach ( var mover in physicsNow )
@@ -544,9 +564,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		}
 	}
 
-	/// <summary>What has failed in <see cref="Update"/>, each warned of once (it would fail again every frame).</summary>
-	readonly HashSet<string> failures = [];
-
 	/// <summary>A step of the update threw: warned once per step, and the update goes on with the next.</summary>
 	void Failed( string what, Exception ex )
 	{
@@ -577,6 +594,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>On the host, what was last sent of each shared global; on a client, what the host sent.</summary>
 	readonly Dictionary<(string Mount, int Index), float> sentGlobals = [], receivedGlobals = [];
+
+	/// <summary>On the host, the clients that have been sent every shared global (see <see cref="SendSharedGlobals"/>).</summary>
+	readonly HashSet<Guid> globalsSentTo = [];
 
 	int[] SharedGlobalIndices( string mount, ScriptProgram program )
 	{
@@ -636,9 +656,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			}
 		}
 	}
-
-	/// <summary>On the host, the clients that have been sent every shared global (see <see cref="SendSharedGlobals"/>).</summary>
-	readonly HashSet<Guid> globalsSentTo = [];
 
 	/// <summary>A shared global as the host sent it (see <see cref="SendSharedGlobals"/>).</summary>
 	internal void ReceiveSharedGlobal( string mount, int index, float value ) => receivedGlobals[(mount, index)] = value;
@@ -781,6 +798,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	readonly float[] globalParms = new float[Formats.Expression.ParmCount];
 	readonly HashSet<Doom3Light> globalReaders = [];
+	bool globalsDirty;
 
 	/// <summary>
 	/// The global shader parms (gameLocal's globalShaderParms, base gamex86.dll 0x101f6b50, 12 floats) that
@@ -815,8 +833,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		// Once per update, after its frames: a ramp sets three of them each frame.
 		globalsDirty = true;
 	}
-
-	bool globalsDirty;
 
 	/// <summary>On a client: the host's global parms.</summary>
 	internal void SetGlobals( IReadOnlyList<float> values )
@@ -868,11 +884,11 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>
 	/// With nothing to run (an s&amp;box map before anything of Doom 3's needs the frames), the frames are still counted, so
-	/// that the game time goes on as the game's always does. It used to stand still: on the host, a weapon's in-hand
+	/// that the game time goes on as the game's always does. With the game time standing still, a weapon's in-hand
 	/// explosion (env_grenade_explodeinhand, env_bfg_overcharge, spawned by its script with its parm 4 at minus the game
-	/// time) stood at age -0.016 s with no particle drawn; on a client, which takes the host's clock as running on from the
-	/// frame it last sent (<see cref="FollowHost"/>), the same explosion was 98 s old and drew nothing either (play-test
-	/// fixes round 1). A client keeps following the host's clock here too.
+	/// time) stood on the host at age -0.016 s with no particle drawn; on a client, which takes the host's clock as running
+	/// on from the frame it last sent (<see cref="FollowHost"/>), the same explosion was 98 s old and drew nothing either
+	/// (play-test fixes round 1). A client keeps following the host's clock here too.
 	/// </summary>
 	void CountIdleFrames( double dropped )
 	{
@@ -899,7 +915,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( Runs )
 			return;
 		// How fast the host's game time went against its scene time since the last record: below 1 while it's too slow
-		// for its physics to keep up (see droppedTime). Taken as 1 from 0.97 up, so a normal host is followed as before.
+		// for its physics to keep up (see droppedTime). Taken as 1 from 0.97 up, so a normal host's clock is followed unscaled.
 		if ( hasHostClock && hostAt - hostFrameAt > 0.2 && hostFrame >= this.hostFrame )
 		{
 			double rate = (hostFrame - this.hostFrame) * FrameTime / (hostAt - hostFrameAt);
@@ -909,9 +925,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		hostFrameAt = hostAt;
 		hasHostClock = true;
 	}
-
-	/// <summary>On a client: the host's game time per its scene time, from its last two clock records (see <see cref="SetFrame"/>).</summary>
-	double hostRate = 1;
 
 	/// <summary>
 	/// On a client, before running this update's frames: where the host's frame count is now is the last one it sent,
@@ -1012,9 +1025,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	internal bool WasSpawned( string name ) => !string.IsNullOrEmpty( name ) && spawned.Contains( name );
 
-	/// <summary>The worldspawns of the maps in this scene, which own the threads their maps start.</summary>
-	readonly List<Doom3Entity> worlds = [];
-
 	/// <summary>
 	/// The worldspawn of the map that an object is in: the only map's, or with several, the one under the same root; null
 	/// for what's in no map (a weapon, say), whose threads then belong to nothing and outlive maps.
@@ -1035,9 +1045,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>
 	/// A map's worldspawn is going (the map is unloaded or replaced): every thread its map started ends, along with the
-	/// threads those started. The game loads its scripts again for each map;
-	/// the mount keeps one runtime per mount and scene, so a second map or something outside any map keeps running.
-	/// The scripts' global variables aren't reset (assumed harmless: map scripts set theirs in main).
+	/// threads those started. The game loads its scripts again for each map; the mount keeps one runtime per mount and scene,
+	/// so a second map or something outside any map keeps running. The scripts' global variables aren't reset (assumed
+	/// harmless: map scripts set theirs in main).
 	/// </summary>
 	internal void MapGone( Doom3Entity world )
 	{
@@ -1073,10 +1083,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	}
 
 	internal void RemovePhysics( IDoom3Physics mover ) => physics.Remove( mover );
-
-	/// <summary>Fx entities, which run their fx in every game frame on every machine (see <see cref="Doom3Fx"/>).</summary>
-	readonly List<Doom3Fx> fxs = [];
-	readonly List<Doom3Fx> fxsNow = [];
 
 	internal void AddFx( Doom3Fx fx )
 	{
@@ -1157,7 +1163,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>
 	/// Every entity of a name that's there (enabled), in every map of the scene, added to a list: the same set a scan of the
-	/// scene's enabled entities gave, from the name index (entities register when enabled or refreshed from the host, and
+	/// scene's enabled entities gives, from the name index (entities register when enabled or refreshed from the host, and
 	/// leave when disabled or forgotten), so activating a target doesn't look at every entity.
 	/// </summary>
 	internal void AllNamed( string name, List<Doom3Entity> into )

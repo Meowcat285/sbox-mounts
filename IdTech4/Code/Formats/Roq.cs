@@ -3,7 +3,10 @@ namespace IdTech4.Formats;
 /// <summary>
 /// A RoQ video: the game's <c>videoMap</c> files. The format is the publicly documented one: chunks of an id, a size
 /// and an argument; codebooks of 2×2 and 4×4 cells in YUV; frames of 8×8 blocks that are kept, moved from the frame
-/// before, or drawn from the codebooks; and DPCM sound. How Doom 3 plays them is taken from Doom3.exe:
+/// before, or drawn from the codebooks; and DPCM sound.
+/// </summary>
+/// <remarks>
+/// How Doom 3 plays them is taken from Doom3.exe:
 /// <list type="bullet">
 /// <item>The header's argument is the frame rate, of which only the low byte counts, and 32 is played as 31.25
 /// (0x475265).</item>
@@ -19,7 +22,7 @@ namespace IdTech4.Formats;
 /// <item>Sound chunks are skipped (0x4753f0's switch sends 0x1020 and 0x1021 straight to the next chunk): Doom 3 never
 /// plays them. They're decoded here all the same (<see cref="Audio"/>).</item>
 /// </list>
-/// </summary>
+/// </remarks>
 public sealed class RoqFile
 {
 	public const int Header = 0x1084, Info = 0x1001, Codebook = 0x1002, Frame = 0x1011, SoundMono = 0x1020, SoundStereo = 0x1021;

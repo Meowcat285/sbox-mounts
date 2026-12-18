@@ -35,8 +35,10 @@ public abstract class IdTech4Mount : BaseGameMount
 	readonly Dictionary<string, WeakReference<Material>> builtMaterials = [];
 	Texture flatNormal;
 	Material invisible;
+	Texture noFalloff, black;
 
 	internal GameFiles Files { get; private set; }
+	internal Decls Decls { get; private set; }
 
 	readonly Dictionary<string, (Proc Proc, CollisionMap Collision)> mapBrushModels = new( StringComparer.OrdinalIgnoreCase );
 
@@ -67,7 +69,6 @@ public abstract class IdTech4Mount : BaseGameMount
 		lock ( mapBrushModels )
 			mapBrushModels.Remove( map );
 	}
-	internal Decls Decls { get; private set; }
 
 	Gui.GuiResources guis;
 
@@ -335,14 +336,16 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// <summary>The file a missing sound plays (Doom3.exe's default sound shader text, 0x773b0c: <c>_default.wav</c>, shipped as ogg).</summary>
 	const string DefaultSoundFile = "_default.ogg";
 
+	/// <summary>How long the default sound plays, in milliseconds (see <see cref="SoundLength"/>).</summary>
+	const int DefaultSoundLength = 185;
+
 	readonly System.Collections.Concurrent.ConcurrentDictionary<string, SoundShaderDecl> implicitSounds = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
 	/// A sound shader by name, as the game looks one up for an entity (the decl manager call at gamex86.dll 0x10022c40, asked to
-	/// make what's missing): the declared one; for a name that's a
-	/// sound file, one generated from it with the parser's defaults (Doom3.exe 0x773b68); for anything else, the default
-	/// sound, which the game plays as a beep while s_playDefaultSound is 1 (its default, Doom3.exe 0x7daaa0). Null for an
-	/// empty name.
+	/// make what's missing): the declared one; for a name that's a sound file, one generated from it with the parser's
+	/// defaults (Doom3.exe 0x773b68); for anything else, the default sound, which the game plays as a beep while
+	/// s_playDefaultSound is 1 (its default, Doom3.exe 0x7daaa0). Null for an empty name.
 	/// </summary>
 	internal SoundShaderDecl FindSoundShader( string name )
 	{
@@ -441,9 +444,6 @@ public abstract class IdTech4Mount : BaseGameMount
 		soundRanges[path] = ranges;
 	}
 
-	/// <summary>How long the default sound plays, in milliseconds (see <see cref="SoundLength"/>).</summary>
-	const int DefaultSoundLength = 185;
-
 	/// <summary>
 	/// A sound file as a sound the engine can play, looped or not; the default sound for one that isn't shipped (the game
 	/// beeps while s_playDefaultSound is 1); null for no path.
@@ -498,7 +498,7 @@ public abstract class IdTech4Mount : BaseGameMount
 				if ( Decls.Models.GetValueOrDefault( weapon.WorldModel ?? "" ) is { } decl && Decls.Resolve( decl ).Mesh is { } mesh )
 					set.Add( mesh );
 			}
-			// Not kept before the weapons are read (AddWeapons), so an early load can't fix it empty
+			// Kept only once the weapons are read (AddWeapons), so a load before then can't fix it empty.
 			if ( weapons.Count > 0 )
 				weaponWorldMeshes = set;
 		}
@@ -986,7 +986,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		// By the shader's path: by its name alone it's the error shader until something else has loaded it.
 		var material = Material.Create( $"mount://{Ident}/{decl.Name}.vmat", "shaders/sky.shader" );
 		// The faces' bytes are the game's gamma colours. The shader's default format (HDR) reads its texture as linear,
-		// which drew the sky pale (each texel shown as itself to the power 1/2.2, package F8); its 8-bit RGB format reads
+		// which draws the sky pale (each texel shown as itself to the power 1/2.2, package F8); its 8-bit RGB format reads
 		// it through the texture's sRGB view, so a texel is shown as the game shows it.
 		material.SetFeature( "F_TEXTURE_FORMAT2", 1 );
 		material.Set( "g_tSkyTexture", texture );
@@ -1002,8 +1002,8 @@ public abstract class IdTech4Mount : BaseGameMount
 	internal Texture FlatNormal => flatNormal.IsValid() ? flatNormal : flatNormal = Texture.Create( 1, 1 ).WithName( $"{Ident}/flat" ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish();
 
 	/// <summary>
-	/// The game's <c>_noFalloff</c> light image: 64 by 16 and white but for its edges (from <c>Doom3.exe</c>). Per mount (it
-	/// was one static for both mounts, named after whichever made it first, and kept after both were gone).
+	/// The game's <c>_noFalloff</c> light image: 64 by 16 and white but for its edges (from <c>Doom3.exe</c>). Per mount: one
+	/// static for both would be named after whichever made it first and outlive both.
 	/// </summary>
 	internal Texture NoFalloffImage
 	{
@@ -1021,8 +1021,6 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	/// <summary>The game's <c>_black</c> image.</summary>
 	internal Texture BlackImage => black.IsValid() ? black : black = Texture.Create( 1, 1 ).WithName( $"{Ident}/_black" ).WithData( new byte[] { 0, 0, 0, 255 } ).Finish();
-
-	Texture noFalloff, black;
 
 	protected override void Shutdown()
 	{
@@ -1044,9 +1042,9 @@ public abstract class IdTech4Mount : BaseGameMount
 		flatNormal = null;
 		invisible = null;
 		// The engine keeps the mount object for a remount (BaseGameMount: Shutdown "when the mount is disabled, refreshed,
-		// removed"), so everything read from the old files goes too: the scripts (or the failure to compile them, which was
-		// never tried again), what maps and sounds cached, and the images and models made from them. Nothing is disposed:
-		// a scene still open may draw them, and they go with their last reference.
+		// removed"), so everything read from the old files goes too: the scripts (or the failure to compile them, which
+		// would otherwise never be tried again), what maps and sounds cached, and the images and models made from them.
+		// Nothing is disposed: a scene still open may draw them, and they go with their last reference.
 		lock ( scriptsLock )
 		{
 			scripts = null;

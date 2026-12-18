@@ -173,6 +173,12 @@ public sealed class MoverMotion
 	Movement move, rotation;
 	bool stopRotation;
 
+	/// <summary>
+	/// The stage before the current one of the same move or rotation, for a time between frames that falls before the
+	/// current stage began (see <see cref="OriginAt"/>); null when the current stage is a command's first.
+	/// </summary>
+	Extrapolate? priorLinear, priorAngular;
+
 	/// <param name="time">Game time now, in milliseconds.</param>
 	public MoverMotion( Vector3 origin, Vector3 angles, int time )
 	{
@@ -246,12 +252,6 @@ public sealed class MoverMotion
 		}
 	}
 
-	/// <summary>
-	/// The stage before the current one of the same move or rotation, for a time between frames that falls before the
-	/// current stage began (see <see cref="OriginAt"/>); null when the current stage is a command's first.
-	/// </summary>
-	Extrapolate? priorLinear, priorAngular;
-
 	float LinearEndTime => Spline is not null ? Spline.EndTime : LinearMotion.EndTime;
 
 	/// <summary>
@@ -259,12 +259,14 @@ public sealed class MoverMotion
 	/// ends with, which is the speed the next stage (started at the next frame) starts with. Not the game's: for placing
 	/// its collider at the physics' own steps, so that what stands on it is carried at an even speed.
 	/// </summary>
+	/// <remarks>
+	/// A time before the current stage began (things are drawn up to two physics steps behind the game frames, see
+	/// Doom3ScriptSystem's DrawTime) is on the stage before it, carried on to where this one starts. Held at the current
+	/// stage's start instead, comm1's lift is drawn 6 units ahead for a frame where it goes into its deceleration, then
+	/// stands still for one.
+	/// </remarks>
 	/// <param name="time">The game time, in milliseconds.</param>
 	/// <param name="nextFrame">The time of the first game frame at or after a time (where the next stage starts).</param>
-	/// A time before the current stage began (things are drawn up to two physics steps behind the game frames, see
-	/// Doom3ScriptSystem's DrawTime) is on the stage before it, carried on to where this one starts; on the current stage
-	/// it was held at the stage's start, and comm1's lift was drawn 6 units ahead for a frame where it went into its
-	/// deceleration, then stood still for one.
 	public Vector3 OriginAt( float time, Func<float, float> nextFrame = null ) => Spline is not null ? Spline.PositionAt( (int)time )
 		: time < LinearMotion.StartTime && priorLinear is { } prior ? Continue( prior, time, true, nextFrame )
 		: Continue( LinearMotion, time, move.Stage != Stage.Finished, nextFrame );
@@ -279,10 +281,11 @@ public sealed class MoverMotion
 
 	/// <summary>
 	/// The motion at a time, carried on past its end if another stage follows, else held there. The next stage starts at
-	/// the first frame at or after the end, from where this one ended, so the motion waits there for up to a frame (16 ms);
-	/// carried straight on, it was that far ahead of the next stage, and fell back to it in one physics step (a step at a
-	/// third less speed going into comm1's lift's deceleration, which left a rider in the air for 3 steps). With
-	/// <paramref name="nextFrame"/> the wait is spread over the <see cref="StageWindow"/> before it (at most 14% less speed), so that it meets the next stage where it starts.
+	/// the first frame at or after the end, from where this one ended, so the motion waits there for up to a frame (16 ms).
+	/// Carried straight on, it would be that far ahead of the next stage and fall back to it in one physics step (a step at
+	/// a third less speed going into comm1's lift's deceleration, which leaves a rider in the air for 3 steps). With
+	/// <paramref name="nextFrame"/> the wait is spread over the <see cref="StageWindow"/> before it (at most 14% less
+	/// speed), so that it meets the next stage where it starts.
 	/// </summary>
 	static Vector3 Continue( Extrapolate motion, float time, bool more, Func<float, float> nextFrame )
 	{

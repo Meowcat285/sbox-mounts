@@ -41,8 +41,8 @@ static class Doom3Surfaces
 		["water"] = "liquid",
 		["glass"] = "glass",
 		["plastic"] = "plastic",
-		// The engine's other core surfaces, as the mount took them before this table (by words in their names, else their
-		// base surface, default): Doom 3 has nothing for fabric or wheels, so those stay stone
+		// The engine's other core surfaces, as matching by words in their names (else their base surface, default) takes
+		// them: Doom 3 has nothing for fabric or wheels, so those are stone
 		["metal.sheet"] = "metal",
 		["wood.sheet"] = "wood",
 		["plastic.sheet"] = "plastic",

@@ -150,8 +150,9 @@ public enum SoundFlags
 }
 
 /// <summary>
-/// How a sound plays (six fields from +8 of a shader, Doom3.exe 0x4efc5c): distances in meters, volume in decibels. A sound shader gives them all; an entity's
-/// <c>s_*</c> keys give the ones it overrides, 0 for those it doesn't (see <see cref="Override"/>).
+/// How a sound plays (six fields from +8 of a shader, Doom3.exe 0x4efc5c): distances in meters, volume in decibels. A
+/// sound shader gives them all; an entity's <c>s_*</c> keys give the ones it overrides, 0 for those it doesn't (see
+/// <see cref="Override"/>).
 /// </summary>
 public readonly record struct SoundParms( float MinDistance, float MaxDistance, float Volume, float Shakes, SoundFlags Flags, int SoundClass )
 {
@@ -529,7 +530,7 @@ public sealed class Decls
 	/// <remarks>
 	/// Whatever one declaration (or one file) throws is put in <see cref="Errors"/> and the rest are read: any exception, not
 	/// only the parse errors the readers throw on purpose, since one unexpected one (a number that doesn't parse, a key
-	/// missing) aborted the whole mount.
+	/// missing) would otherwise abort the whole mount.
 	/// </remarks>
 	void ReadFile( string path, string defaultType, Action<string, string, Lexer> read )
 	{

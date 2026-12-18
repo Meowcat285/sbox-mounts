@@ -17,8 +17,8 @@ namespace IdTech4;
 /// </para>
 /// <para>
 /// startWeaponParticle (0x100BC720) marks it on with its start time and shows a model particle (dhewm3: its parm 4 minus
-/// that time, parm 5 0, so its cycles start then); stop (0x100BC7F0) marks it
-/// off and hides it. startWeaponLight (0x100BC8B0) marks it on with its start time; stop (0x100BC940) off and frees the light.
+/// that time, parm 5 0, so its cycles start then); stop (0x100BC7F0) marks it off and hides it. startWeaponLight
+/// (0x100BC8B0) marks it on with its start time; stop (0x100BC940) off and frees the light.
 /// Each frame (0x100B9FCC..0x100BA1FA) an on particle with smoke is let go at its joint until the smoke system is done with
 /// it, then it's off; a model particle and an on light are placed at the joint (GetGlobalJointTransform with the view flag).
 /// startWeaponSmoke (0x100B5450) sets the muzzle smoke's start time to now, as a shot does, and stop clears it (0x100B5460);
@@ -28,8 +28,8 @@ namespace IdTech4;
 /// dhewm3 (doom3-particle-trace light dumps, -game d3xp, grabber pulling a box): the barrel, side and GUI lights at their
 /// joints, radii 50/50/50/3, parms (0, 0, 0, 0), no_shadows; <c>grabber_upper</c> drawn. Inferred, not read: the light's struct
 /// also gets the owner's entity number + 1 (0x100BEE0A), taken as "seen in the owner's view only". Here they're the owner's
-/// alone: the script that turns them on runs on the owner, and nothing of them is sent. In third person the world model's joint of that name is
-/// used when it has one; the grabber's world model has only <c>particle_upper</c>.
+/// alone: the script that turns them on runs on the owner, and nothing of them is sent. In third person the world
+/// model's joint of that name is used when it has one; the grabber's world model has only <c>particle_upper</c>.
 /// </para>
 /// </remarks>
 public sealed partial class Doom3Weapon
@@ -57,6 +57,16 @@ public sealed partial class Doom3Weapon
 	Dictionary<string, FxParticle> fxParticles;
 	string fxFor;
 	readonly List<Resource> fxImages = [];
+
+	/// <summary>The nozzle glow's colour scale (parm 5, see <see cref="UpdateNozzle"/>) and when it was last worked out; below 0 for none.</summary>
+	float nozzleGlow = -1;
+	int nozzleGlowAt;
+	FxLight nozzleLight;
+
+	const float GrabBeamWidth = 6;
+	static readonly (int Parm, float Value)[] GrabBeamParms = [(0, 0.0235f), (1, 0.843f), (2, 0.969f), (3, 0.2f), (6, 1)];
+	readonly GameObject[] grabBeamTargets = new GameObject[1];
+	Doom3BeamDraw grabBeam;
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeWeaponFx = new( "Doom3Weapon.WeaponFx" );
 
@@ -232,11 +242,6 @@ public sealed partial class Doom3Weapon
 		(light.Record.S, light.Record.T, light.Record.Q, light.Record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
 	}
 
-	/// <summary>The nozzle glow's colour scale (parm 5, see <see cref="UpdateNozzle"/>) and when it was last worked out; below 0 for none.</summary>
-	float nozzleGlow = -1;
-	int nozzleGlowAt;
-	FxLight nozzleLight;
-
 	/// <summary>
 	/// The plasma gun's nozzle glow light (base gamex86.dll UpdateNozzleFx 0x100A1A70, keys read at 0x100A451D..0x100A464D),
 	/// for a weapon with <c>nozzleFx</c> whose view model has a <c>ventLight</c> joint (0x100A40F5): a point light there
@@ -293,8 +298,11 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>
-	/// The grabber's beam (d3xp gamex86.dll). The grabber makes two idBeam entities, hidden (<c>start_off</c>), the first time
-	/// it grabs (0x1004C9A5..0x1004CACE): an end one, and a start one that targets it with <c>width</c> "6", <c>skin</c>
+	/// The grabber's beam (d3xp gamex86.dll), from the holder's weapon to what it holds, while it holds something.
+	/// </summary>
+	/// <remarks>
+	/// The grabber makes two idBeam entities, hidden (<c>start_off</c>), the first time it grabs (0x1004C9A5..0x1004CACE):
+	/// an end one, and a start one that targets it with <c>width</c> "6", <c>skin</c>
 	/// <c>textures/smf/flareSizeable</c>, <c>_color</c> "0.0235 0.843 0.969 0.2" and shader parm 6 = 1. StartDrag shows both
 	/// (0x1004CBFD..0x1004CC18) and StopDrag hides them (0x1004BF9E..0x1004BFB9), so it shows only while something is held,
 	/// not while searching. Each frame while holding (0x1004C400): the end at the middle of the held object's bounds, the
@@ -309,7 +317,7 @@ public sealed partial class Doom3Weapon
 	/// as the BFG's (the same <c>_beam</c> model), with parm 11 its width. Every machine draws it from the synced held object,
 	/// so other players and late joiners see it too.
 	/// </para>
-	/// </summary>
+	/// </remarks>
 	void UpdateGrabberBeam( IdTech4Mount game )
 	{
 		var held = GrabbedObject;
@@ -329,11 +337,6 @@ public sealed partial class Doom3Weapon
 		grabBeamTargets[0] = held;
 		grabBeam.Set( at.Position, grabBeamTargets, GrabBeamWidth );
 	}
-
-	const float GrabBeamWidth = 6;
-	static readonly (int Parm, float Value)[] GrabBeamParms = [(0, 0.0235f), (1, 0.843f), (2, 0.969f), (3, 0.2f), (6, 1)];
-	readonly GameObject[] grabBeamTargets = new GameObject[1];
-	Doom3BeamDraw grabBeam;
 
 	/// <summary>Everything off and gone (put away, removed, another weapon def).</summary>
 	void ClearWeaponFx()

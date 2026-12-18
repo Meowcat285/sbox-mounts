@@ -133,8 +133,8 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 			// Shaders ask for this themselves, but materials made at runtime don't pick that up.
 			material.Attributes.Set( "NeedsLightProbe", true );
 			// The same for what's blended: the scene's objects take whether they're translucent from this, and draw what isn't
-			// in the depth prepass, which hid everything behind glass in the editor's view (renders of a single camera don't go
-			// by it, so they looked right)
+			// in the depth prepass, which hides everything behind glass in the editor's view (renders of a single camera don't
+			// go by it, so they look right).
 			if ( isTranslucent )
 				material.Attributes.Set( "translucent", 1 );
 		}
@@ -318,33 +318,38 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 
 /// <summary>
 /// A material of one entity's whose parms change at run time (scripts, targets, fades), so that it can't share the
-/// materials that the map baked its parms into (see <c>Decls.WithParms</c>). Two ways:
+/// materials that the map baked its parms into (see <c>Decls.WithParms</c>). Its time is the game's (the script clock that
+/// parm 4's time offsets are taken from) rather than the scene's, which baked materials read.
+/// </summary>
+/// <remarks>
+/// It's made one of two ways:
 /// <list type="bullet">
 /// <item>Most (1,243 of the 1,460 declarations that read parms): made once from the material as declared, with its parms
 /// left in; its program reads them from the material's own <c>Doom3Parms0..2</c> attributes, and the time offset from
-/// <c>Doom3TimeOffset</c>, so a change of parms sets four material attributes and makes nothing. It used to bind the parms
-/// into a new declaration and plan and write the whole material again on every change (~3 MiB over the plasma gun's 1.5 s
-/// nozzle fade). Built unbound, these 1,243 come out with the same features, images and stages as bound with the default
-/// parms, parm 7 at 1, parm 3 at 0 and parm 4 at -1, but for <c>textures/decals/sdirt1</c>'s image at parm 4 -1. The
-/// renderer's attributes aren't used: a static model took them once and ignored later changes (p2d's test).</item>
+/// <c>Doom3TimeOffset</c>, so a change of parms sets four material attributes and makes nothing. Binding the parms into a
+/// new declaration instead would plan and write the whole material again on every change (~3 MiB over the plasma gun's
+/// 1.5 s nozzle fade). Built unbound, these 1,243 come out with the same features, images and stages as bound with the
+/// default parms, parm 7 at 1, parm 3 at 0 and parm 4 at -1, but for <c>textures/decals/sdirt1</c>'s image at parm 4 -1.
+/// The renderer's attributes aren't used: a static model took them once and ignored later changes (p2d's test).</item>
 /// <item>Those whose stage conditions read parms (217: stages and layers a parm turns on or off, which decide the
 /// material's features, images and stages). Where such a condition reads the time, global parms or sound too (26, weapon
-/// flashes' <c>( time + parm4 ) * 8 &lt; 1.0</c>), the material is bound whole as before, its numbers written again when they
-/// change and made again when what else it is changes: the shader doesn't read parms in a condition (made unbound, the
+/// flashes' <c>( time + parm4 ) * 8 &lt; 1.0</c>), the material is bound whole, its numbers written again when they change
+/// and made again when what else it is changes: the shader doesn't read parms in a condition (made unbound, the
 /// chaingun's flash didn't draw). The other 191 have only those conditions bound to the parms they read
 /// (<see cref="MaterialDecl.BindConditions"/>), the rest taking its parms as attributes as above, and are made again only
-/// when such a condition turns on or off; they used to be bound whole and planned and written again on every change
-/// (Alpha Labs 1's epd_emlight every frame). Checked against binding whole with six parm sets: the same features, images
-/// and stages for all but <c>textures/base_wall/jimtest1</c> (3 stages kept where whole binding drops 2) and
+/// when such a condition turns on or off. Bound whole, they'd be planned and written again on every change (Alpha Labs 1's
+/// epd_emlight every frame). Checked against binding whole with six parm sets: the same features, images and stages for
+/// all but <c>textures/base_wall/jimtest1</c> (3 stages kept where whole binding drops 2) and
 /// <c>lights/xianspecial_stages</c> at parm 3 = 0.</item>
 /// </list>
-/// Its time is the game's (the script clock that parm 4's time offsets are taken from) rather than the scene's, which
-/// baked materials read.
-/// </summary>
+/// </remarks>
 sealed class LiveMaterial
 {
 	/// <summary>Profiler scope for handing a live material new parms.</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeUpdate = new( "LiveMaterial.Update" );
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IdTech4Mount, Dictionary<string, LiveMaterial>> sharedByMount = new();
+	static readonly float[] DefaultParms = Enumerable.Range( 0, Expression.ParmCount ).Select( Expression.DefaultParm ).ToArray();
 
 	static int count;
 
@@ -359,6 +364,18 @@ sealed class LiveMaterial
 	bool bound;
 	string signature;
 	int width, height;
+
+	/// <summary>Which parms its stages' conditions read when they don't read the time (none for most).</summary>
+	ulong conditionMask;
+
+	/// <summary>Whether each stage's condition is on with the parms it was made with (for those that read parms but not the time).</summary>
+	bool[] conditionsOn;
+
+	/// <summary>What it was last made or written from: the declaration, bound to parms if it's bound.</summary>
+	MaterialDecl made;
+
+	/// <summary>Whether the mount writes its numbers again when the global parms change (see <see cref="ApplyGlobals"/>).</summary>
+	bool watchesGlobals;
 
 	/// <summary>
 	/// Numbers textures of materials that were put out of use, freed a little later, once nothing draws with them any more
@@ -414,8 +431,8 @@ sealed class LiveMaterial
 		if ( ConditionsReadParms( declared ) )
 		{
 			// Its conditions bound to the parms they read, the rest taken as attributes: made again only when one of those
-			// conditions turns on or off (Alpha Labs 1's epd_emlight, textures/sfx/flare_8 with "if ( parm7 == 0 )", had its
-			// colour parms change every frame and was planned and written again each time)
+			// conditions turns on or off (Alpha Labs 1's epd_emlight, textures/sfx/flare_8 with "if ( parm7 == 0 )", has its
+			// colour parms change every frame).
 			live.conditionMask = declared.ConditionParms;
 			live.conditionsOn = ConditionsOn( declared, parms );
 			live.Make( mount, declared.BindConditions( parms ) );
@@ -425,12 +442,6 @@ sealed class LiveMaterial
 		live.SetParms( parms, timeOffset );
 		return live;
 	}
-
-	/// <summary>Which parms its stages' conditions read when they don't read the time (none for most).</summary>
-	ulong conditionMask;
-
-	/// <summary>Whether each stage's condition is on with the parms it was made with (for those that read parms but not the time).</summary>
-	bool[] conditionsOn;
 
 	static bool[] ConditionsOn( MaterialDecl declared, IReadOnlyList<float> parms )
 	{
@@ -476,12 +487,6 @@ sealed class LiveMaterial
 			mount.WatchGlobals( this );
 		}
 	}
-
-	/// <summary>What it was last made or written from: the declaration, bound to parms if it's bound.</summary>
-	MaterialDecl made;
-
-	/// <summary>Whether the mount writes its numbers again when the global parms change (see <see cref="ApplyGlobals"/>).</summary>
-	bool watchesGlobals;
 
 	/// <summary>
 	/// New global parms (<see cref="IdTech4Mount.ApplyGlobals"/>): its numbers are written again with them, as the shared
@@ -546,8 +551,8 @@ sealed class LiveMaterial
 	/// <summary>
 	/// One material per declaration, shared by every model whose parms are fixed when it's made and given through its
 	/// renderer's attributes (<see cref="SetAttributes"/>), or null for a declaration whose stage conditions read parms (the
-	/// bound way, which needs a material per set of parms). The plasma gun's bolts each made a material of their own for
-	/// their random parm 5 (~2.8 MiB per 2 s of fire); now the first bolt makes it and the rest share it.
+	/// bound way, which needs a material per set of parms). With a material each, the plasma gun's bolts would make one
+	/// apiece for their random parm 5 (~2.8 MiB per 2 s of fire); shared, the first bolt makes it and the rest share it.
 	/// </summary>
 	public static Material Shared( IdTech4Mount mount, MaterialDecl declared )
 	{
@@ -559,9 +564,6 @@ sealed class LiveMaterial
 		}
 		return live?.Material;
 	}
-
-	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IdTech4Mount, Dictionary<string, LiveMaterial>> sharedByMount = new();
-	static readonly float[] DefaultParms = Enumerable.Range( 0, Expression.ParmCount ).Select( Expression.DefaultParm ).ToArray();
 
 	/// <summary>
 	/// Takes new parms. Gives whether <see cref="Material"/> is now another material, which then has to be put in place of

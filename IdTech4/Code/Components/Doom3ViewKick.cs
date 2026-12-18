@@ -2,7 +2,10 @@ namespace IdTech4;
 
 /// <summary>
 /// The view kick that Doom 3's idPlayerView gives the local player's camera (an fx <c>shake</c> action calls its
-/// DamageImpulse). From base gamex86.dll:
+/// DamageImpulse). Each machine kicks its own player's camera; times are game milliseconds.
+/// </summary>
+/// <remarks>
+/// From base gamex86.dll:
 /// <list type="bullet">
 /// <item>DamageImpulse (0x10087b10), from a damage dict with <c>kick_time</c> and <c>kick_amplitude</c> (an fx shake makes
 /// one from its time and amplitude, 0x10030cc5..0x10030d10) and a direction in the player's space (the shake's
@@ -17,8 +20,7 @@ namespace IdTech4;
 /// as int(lastDamageTime × 1000) + 150 > the game time (0x10087b17..0x10087b53); lastDamageTime is set to now at the end of
 /// every DamageImpulse that isn't skipped (0x10087ee1) and put far in the past by ClearEffects (0x100879e0). The game's
 /// player damage calls DamageImpulse too; the mount has no damage kick yet, so only fx shakes count here.
-/// Each machine kicks its own player's camera; times are game milliseconds.
-/// </summary>
+/// </remarks>
 [Title( "Doom 3 View Kick" ), Category( "Doom 3" ), Icon( "vibration" )]
 public sealed class Doom3ViewKick : Component, ICameraModifier
 {

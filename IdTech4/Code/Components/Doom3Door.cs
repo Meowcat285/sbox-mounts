@@ -39,19 +39,26 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	[Property] public float Wait { get; set; } = 3;
 
 	[Property] public bool Toggle { get; set; }
+
+	/// <summary>Its own <c>toggle</c> key was set in the map (a team can be made to toggle by another member's).</summary>
+	[Property] public bool IsToggleKey { get; set; }
+
 	[Property] public bool Crusher { get; set; }
 	[Property] public bool NoTouch { get; set; }
 
 	/// <summary>
-	/// RoE's <c>player_only</c> key (d3xp gamex86.dll, read in Spawn 0x1006c8b0). The touch (0x1006dbc0) checks it after
-	/// no_touch, locked and opening, at 0x1006dc19 → 0x1006a200: with the key set, a toucher that isn't an idPlayer (or a
-	/// subclass; IsType against the type info 0x1064C5E8) doesn't use the door. That's the only caller: activation by
-	/// targets, sys.trigger and script open/close aren't affected. Its other use looks like monsters' navigation, not done
+	/// RoE's <c>player_only</c> key: only players open it by touch. Activation by targets, sys.trigger and script open/close
+	/// aren't affected.
+	/// </summary>
+	/// <remarks>
+	/// d3xp gamex86.dll reads it in Spawn (0x1006c8b0). The touch (0x1006dbc0) checks it after no_touch, locked and opening,
+	/// at 0x1006dc19 → 0x1006a200: with the key set, a toucher that isn't an idPlayer (or a subclass; IsType against the type
+	/// info 0x1064C5E8) doesn't use the door. That's the only caller. Its other use looks like monsters' navigation, not done
 	/// here: in Spawn (0x1006cc8b, unless start_open), closePortal (0x10069880) and openPortal (0x10069820) it calls 0x1003bea0
 	/// with the door's bounds, 4 and closed/open, which calls the same virtual on each entry of gameLocal's AAS list
 	/// (presumably setting an area flag over the door while it's shut; read as such, not confirmed). Base's dll doesn't read
 	/// it (see <c>MapBuilder.AddDoor</c>).
-	/// </summary>
+	/// </remarks>
 	[Property] public bool PlayerOnly { get; set; }
 
 	[Property] public bool StartOpen { get; set; }
@@ -81,7 +88,14 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	float wait;
 	Vector3 closed, move, placed;
 	bool started;
-	GameObject trigger;
+	GameObject trigger, soundTrigger;
+
+	/// <summary>When the locked sound may play again, in game milliseconds.</summary>
+	int nextLockedSound;
+
+	/// <summary>Where the map put it in its parent, before anything moved it. Used on clients only (the host's door is where it was built when it starts).</summary>
+	Vector3 builtLocal;
+	bool hasBuiltLocal;
 
 	/// <summary>The move under way: from what fraction of the way open, and from what game time in milliseconds.</summary>
 	float moveFrom;
@@ -105,10 +119,6 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		State.Opening => Math.Clamp( moveFrom + (time - moveStart) / MoveTime, 0, 1 ),
 		_ => Math.Clamp( moveFrom - (time - moveStart) / MoveTime, 0, 1 ),
 	};
-
-	/// <summary>Where the map put it in its parent, before anything moved it. Used on clients only (the host's door is where it was built when it starts).</summary>
-	Vector3 builtLocal;
-	bool hasBuiltLocal;
 
 	protected override void OnAwake()
 	{
@@ -176,11 +186,6 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		if ( IsTeamMaster && Doom3EntitySync.IsAuthority && Components.Get<Doom3Entity>() is { } entity && Doom3EntityEvents.Value( entity, "snd_locked" ) is { Length: > 0 } )
 			soundTrigger = MakeTrigger( TeamMembers().ToArray(), TriggerSize * 0.5f, true );
 	}
-
-	GameObject soundTrigger;
-
-	/// <summary>When the locked sound may play again, in game milliseconds.</summary>
-	int nextLockedSound;
 
 	/// <summary>
 	/// A door sound on the team master, on SND_CHANNEL_ANY: idMover_Binary's state change (gamex86.dll 0x1005b220) plays
@@ -414,8 +419,6 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		Init();
 		switch ( call.Name )
 		{
-			// 0x10062b90 → 0x100623a0, on the team master: closed starts opening, closing turns back; open or opening
-			// does nothing. Locked doesn't matter.
 			case "open":
 				Open();
 				return true;
@@ -512,9 +515,6 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 				break;
 		}
 	}
-
-	/// <summary>Its own <c>toggle</c> key was set in the map (a team can be made to toggle by another member's).</summary>
-	[Property] public bool IsToggleKey { get; set; }
 
 	/// <summary>
 	/// idDoor::Lock (0x10062630): every door of the team gets the value as its <c>locked</c> key; locking closes the team

@@ -253,7 +253,7 @@ public static class Doom3Holds
 
 	/// <summary>
 	/// Put a weapon's holds in a body's slot, if it has the slot. Another weapon's holds there are swapped out; something
-	/// else's (Sandbox's camera) is left alone. Whether the holds are in it.
+	/// else's (Sandbox's camera) is left alone. Gives whether the holds are in it.
 	/// </summary>
 	public static bool Connect( SkinnedModelRenderer body, HoldSet set )
 	{
@@ -298,11 +298,13 @@ public static class Doom3Holds
 	/// <summary>
 	/// The marine's animation a torso animation name stands for, as idActor's GetAnim finds it (base gamex86.dll
 	/// 0x100108d6..0x1001090e): the weapon's prefix (its entityDef's name without <c>weapon_</c>, 0x1007a065..0x1007a078)
-	/// and the name first, then the name alone. Each lookup is the model's (idAnimator, 0x100CC520), as the weapons'
-	/// (Doom3Weapon.FindAnim): a name ending in a digit is that animation alone, any other one of it and it followed by
-	/// digits at random (the torso plays "fire", the marine has <c>machinegun_fire1</c>, <c>flashlight_fire1</c> and
-	/// <c>_fire2</c>).
+	/// and the name first, then the name alone.
 	/// </summary>
+	/// <remarks>
+	/// Each lookup is the model's (idAnimator, 0x100CC520), as the weapons' (Doom3Weapon.FindAnim): a name ending in a digit
+	/// is that animation alone, any other one of it and it followed by digits at random (the torso plays "fire", the marine
+	/// has <c>machinegun_fire1</c>, <c>flashlight_fire1</c> and <c>_fire2</c>).
+	/// </remarks>
 	public static (string Name, IReadOnlyList<string> Paths)? FindMarineAnim( IdTech4Mount game, string weaponDef, string name )
 	{
 		if ( game is null || string.IsNullOrEmpty( name ) || MarineModel( game ) is not { } decl )

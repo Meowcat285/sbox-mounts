@@ -2,7 +2,10 @@ namespace IdTech4;
 
 /// <summary>
 /// Resurrection of Evil's grabber (idGrabber, d3xp gamex86.dll: constructor 0x1004BDA0, StartDrag 0x1004C8C0, StopDrag
-/// 0x1004BF70, Update 0x1004D1E0) on s&amp;box props and Doom 3 movables. The game, as found:
+/// 0x1004BF70, Update 0x1004D1E0) on s&amp;box props and Doom 3 movables.
+/// </summary>
+/// <remarks>
+/// The game, as found:
 /// <list type="bullet">
 /// <item>Update traces a box 6 units across from the eye along the view, out to the grab distance (idGrabber +0x3C0, 384
 /// unless the script's <c>grabberGrabDistance</c> says otherwise), and takes what it hits if its bounds' radius is under
@@ -49,7 +52,7 @@ namespace IdTech4;
 /// Multiplayer: the holder's machine runs the script and decides (grab, throw, drop, as the game's Update does on the
 /// player's frame); the host moves the object, which is the host's.
 /// </para>
-/// </summary>
+/// </remarks>
 public sealed partial class Doom3Weapon
 {
 	/// <summary>What the host holds for this weapon's holder.</summary>
@@ -64,10 +67,16 @@ public sealed partial class Doom3Weapon
 	/// After it lets go, a second when it answers 3 and takes nothing: StopDrag (0x1004BF70) keeps the time at +0x3B4
 	/// (0x1004C3D6), and Update's first test (0x1004D1D9) returns 3 while the time is under that + 1000 (the float at
 	/// 0x101CD49C, read from the dll). Update's own let-go when its first argument is set (0x1004DD04; the grabber turned
-	/// off, inferred) sets it to the time − 1000 when its second is too, so no wait follows that. dhewm3 -game d3xp (playtest2 dh\spinrel_out): the crosshair from the tic the
-	/// button was let go, with the thrown box still under it.
+	/// off, inferred) sets it to the time − 1000 when its second is too, so no wait follows that. dhewm3 -game d3xp
+	/// (playtest2 dh\spinrel_out): the crosshair from the tic the button was let go, with the thrown box still under it.
 	/// </summary>
 	const int GrabCooldownMs = 1000;
+
+	/// <summary>
+	/// The farthest the host lets a holder grab from: the most the game's grabber script asks for (weapon_grabber.script
+	/// calls grabberGrabDistance with 384 and 512), with room for the holder's view having moved on since.
+	/// </summary>
+	const float GrabHostReach = 512 + 64;
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrabber = new( "Doom3Weapon.UpdateGrabber" );
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeGrabberHold = new( "Doom3Weapon.HoldGrabbed" );
@@ -85,6 +94,9 @@ public sealed partial class Doom3Weapon
 	float grabHeldSince, grabStep;
 	// The last physics step's pull (an acceleration) and that step's length: the game adds it to the velocity after the move.
 	Vector3 grabPull;
+	// This machine's side of the contents change: the object it's made on, the filter and the colliders' flags before.
+	GameObject heldContents, heldFilter;
+	readonly List<(Collider Collider, ColliderFlags Flags)> heldFlags = new();
 
 	int Weapons.IWeaponWorld.GrabberState => grabberState;
 
@@ -210,12 +222,6 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>
-	/// The farthest the host lets a holder grab from: the most the game's grabber script asks for (weapon_grabber.script
-	/// calls grabberGrabDistance with 384 and 512), with room for the holder's view having moved on since.
-	/// </summary>
-	const float GrabHostReach = 512 + 64;
-
-	/// <summary>
 	/// The host's check of a holder's grab: the object grabbable, within <see cref="GrabHostReach"/> of the holder's eye and
 	/// in sight of it. The holder decides what it grabs (see the type's remarks), but a client's word alone would let it pull
 	/// anything from anywhere.
@@ -270,7 +276,7 @@ public sealed partial class Doom3Weapon
 	/// Whether another grabber holds it, or has its contents still changed (let go this frame, put back on its next update).
 	/// The game's StartDrag sets a held object's contents to none, so no other player's grabber trace can find it; here
 	/// a client's trace that raced the change would otherwise have a second grab take the first one's gravity off and
-	/// IgnoreTraces as how it was, and put those back on letting go: the object floated for good. Inferred from the
+	/// IgnoreTraces as how it was, and put those back on letting go: the object would float for good. Inferred from the
 	/// contents change; two grabbers on one object weren't tried in dhewm3.
 	/// </summary>
 	bool HeldByAnother( GameObject target )
@@ -307,10 +313,6 @@ public sealed partial class Doom3Weapon
 		grabPull = Vector3.Zero;
 		GrabbedObject = null;
 	}
-
-	// This machine's side of the contents change: the object it's made on, the filter and the colliders' flags before.
-	GameObject heldContents, heldFilter;
-	readonly List<(Collider Collider, ColliderFlags Flags)> heldFlags = new();
 
 	/// <summary>
 	/// Each frame, on every machine: the held object's contents to none while <see cref="GrabbedObject"/> names it (the

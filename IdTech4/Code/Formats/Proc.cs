@@ -50,7 +50,6 @@ public sealed class Proc
 					scanner.SkipBlock();
 					break;
 				default:
-					// Shadows cast by lights that don't move.
 					scanner.SkipBlock();
 					break;
 			}

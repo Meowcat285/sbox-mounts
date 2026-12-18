@@ -99,6 +99,9 @@ public sealed class FxRun
 	public FxDecl Decl { get; }
 	readonly State[] states;
 
+	/// <summary>The last game time each action ran at (for timelines), and the start each was last seen running from.</summary>
+	readonly int[] lastRun, startSeen;
+
 	/// <summary>The game time the fx started at (idEntityFx +0x27C), or −1 when it isn't running.</summary>
 	public int Started { get; private set; } = -1;
 
@@ -272,9 +275,6 @@ public sealed class FxRun
 				break;
 		}
 	}
-
-	/// <summary>The last game time each action ran at (for timelines), and the start each was last seen running from.</summary>
-	readonly int[] lastRun, startSeen;
 
 	static void Fade( FxAction a, State held, int slot, IFxWorld world, int timeMs, int actualStart )
 	{

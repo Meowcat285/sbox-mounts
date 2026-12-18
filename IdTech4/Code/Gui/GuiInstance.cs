@@ -143,12 +143,11 @@ public sealed class GuiInstance
 	/// The variable a name means, from a window: <c>Window::name</c> in that window, otherwise one of the window's own.
 	/// The GUI's state isn't a variable (see <see cref="ReadState"/>).
 	/// </summary>
-	/// <summary>
-	/// A window's variable that a script or expression names. Another window can't reach the variables a simple
-	/// window (<see cref="GuiWindow.IsSimple"/>) has beyond its drawing ones: checked with dhewm3, they read 0 and a
-	/// <c>set</c> of one does nothing, whether its file declares it or not (test GUIs f0–f2, e13), while gasline.gui's
-	/// <c>"ButtonPadLine::mouseover"</c>, whose window has scripts, works.
-	/// </summary>
+	/// <remarks>
+	/// Another window can't reach the variables a simple window (<see cref="GuiWindow.IsSimple"/>) has beyond its drawing
+	/// ones: checked with dhewm3, they read 0 and a <c>set</c> of one does nothing, whether its file declares it or not
+	/// (test GUIs f0–f2, e13), while gasline.gui's <c>"ButtonPadLine::mouseover"</c>, whose window has scripts, works.
+	/// </remarks>
 	public GuiVariable Find( GuiWindow from, GuiRef name, bool make = false )
 	{
 		if ( name.IsState )
@@ -171,8 +170,8 @@ public sealed class GuiInstance
 	/// <summary>
 	/// A state value in an expression: its first number, whichever part of a vector the expression is for. Checked with
 	/// dhewm3 on bfg.gui's <c>rect 125,419 - ( "gui::powerlevel" * 125 ),360,155</c>: powerlevel 0.5 puts it at 356.5,
-	/// and "0.2 0.8 0.4 0.6" at 394, so the second part reads the first number (reading the second gave the charge bar
-	/// that never moves). A vector that is just a state value follows all of it (<see cref="GuiVariable"/>).
+	/// and "0.2 0.8 0.4 0.6" at 394, so the second part reads the first number (reading the second leaves the charge bar
+	/// still). A vector that is just a state value follows all of it (<see cref="GuiVariable"/>).
 	/// </summary>
 	public float ReadState( GuiRef name, int part )
 	{

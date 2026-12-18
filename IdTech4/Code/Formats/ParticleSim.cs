@@ -379,9 +379,9 @@ public static class ParticleSim
 
 			// Across the piece (0x43cc3b..0x43cdf1): along = previous − point; n = along less its part along the view's forward
 			// axis V (the renderView's viewaxis[0], +0x28, turned into the entity's space), made unit; right = n × V, size long.
-			// V is the view's axis, not the direction to the camera: with the direction to the camera (as this read before) the
-			// cross product points the other way, every piece faced away and was culled with the quads' winding, and no aimed
-			// stage was drawn (seen 2026-12-07: sparks.prt worked out 64 particles and 256 vertices, nothing on screen).
+			// V is the view's axis, not the direction to the camera: with the direction to the camera the cross product points
+			// the other way, every piece faces away and is culled with the quads' winding, and no aimed stage is drawn (seen
+			// 2026-12-07: sparks.prt worked out 64 particles and 256 vertices, nothing on screen).
 			var along = previous - point;
 			var view = context.ViewForward;
 			var n = along - view * Vector3.Dot( view, along );
@@ -502,17 +502,20 @@ public sealed class ParticleSmoke
 	/// <summary>
 	/// Lets go the particles due by <paramref name="nowMs"/> for a system started at <paramref name="startMs"/>
 	/// (EmitSmoke 0x10095720). Gives whether any stage has more to let go, which is false once the system is done (the
-	/// caller then clears the start time, or starts it again at the current time). The game keeps nothing per system: per
-	/// stage it lets go the particles from <c>floor((delta - 16) / final * count) + 1</c> (at least 0) to
-	/// <c>floor(delta / final * count)</c> (at most count - 1), delta being the time since the start and final
-	/// <c>cycleMsec * bunching</c>: every tic those that came due since the last tic. Frames here aren't tics, so the
+	/// caller then clears the start time, or starts it again at the current time).
+	/// </summary>
+	/// <remarks>
+	/// The game keeps nothing per system: per stage it lets go the particles from
+	/// <c>floor((delta - 16) / final * count) + 1</c> (at least 0) to <c>floor(delta / final * count)</c> (at most
+	/// count - 1), delta being the time since the start and final <c>cycleMsec * bunching</c>: every tic those that came
+	/// due since the last tic. Frames here aren't tics, so the
 	/// time of this system's last call is passed in <paramref name="previousMs"/> instead of now - 16 and updated; a new
 	/// system starts with it at <c>startMs - </c><see cref="TicMs"/>. As in the game, a system started again where the
 	/// last ended (the caller's restart at the current time) doesn't let go its particle 0, which only a call at the
 	/// start itself does, and a stage whose <c>final</c> is 0 lets go all its particles at the start and none after
 	/// (0x100957df: only when the time is the start time). The system is seeded with <c>diversity * 65535</c>
 	/// (0x1009575b) and stepped once per particle let go, across stages.
-	/// </summary>
+	/// </remarks>
 	public bool Emit( int startMs, ref int previousMs, float diversity, Vector3 origin, Vector3 axisX, Vector3 axisY, Vector3 axisZ, int nowMs )
 	{
 		if ( startMs > nowMs )
@@ -565,8 +568,7 @@ public sealed class ParticleSmoke
 
 	/// <summary>
 	/// Hands every particle that's still alive at <paramref name="nowMs"/> to <paramref name="visit"/> with its stage's
-	/// index (0x10095c70), and
-	/// forgets those whose life is over.
+	/// index (0x10095c70), and forgets those whose life is over.
 	/// </summary>
 	public void ForEach( int nowMs, Action<int, ParticleGen> visit )
 	{

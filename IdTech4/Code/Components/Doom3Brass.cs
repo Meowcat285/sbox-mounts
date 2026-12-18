@@ -6,14 +6,16 @@ namespace IdTech4;
 
 /// <summary>
 /// A casing thrown out by a weapon (an idDebris such as <c>debris_brass</c>), made by each machine for itself and never
-/// networked: in the game it's cosmetic (idDebris never asks to be synced, unlike projectiles, whose constructor sets
-/// networkSync at 0x1008cea6). It moves with the engine's physics, set up from the def as idDebris::Launch (gamex86.dll
-/// 0x1008ee40) sets up its rigid body; its first touch plays <c>snd_bounce</c>, once (idDebris::Collide 0x10089680: the
-/// sound is forgotten after it's played); at <c>fuse</c> it's gone at once, with no fade (Explode 0x1008cc20: hidden, then
-/// removed). The game sets no limit on how many there are; here each machine keeps at most <see cref="MaxLive"/>
-/// (<c>doom3_brass_max</c>), the oldest going first.
+/// networked. Each machine keeps at most <see cref="MaxLive"/> (<c>doom3_brass_max</c>), the oldest going first.
 /// </summary>
 /// <remarks>
+/// <para>
+/// In the game it's cosmetic (idDebris never asks to be synced, unlike projectiles, whose constructor sets networkSync at
+/// 0x1008cea6). It moves with the engine's physics, set up from the def as idDebris::Launch (gamex86.dll 0x1008ee40) sets
+/// up its rigid body; its first touch plays <c>snd_bounce</c>, once (idDebris::Collide 0x10089680: the sound is forgotten
+/// after it's played); at <c>fuse</c> it's gone at once, with no fade (Explode 0x1008cc20: hidden, then removed). The game
+/// sets no limit on how many there are.
+/// </para>
 /// <para>
 /// What it collides with: the game gives it no contents (nothing hits it) and a clip mask of solid and moveable clip, so it
 /// passes through players, monsters and player clip. Here traces never see it (<see cref="ColliderFlags.IgnoreTraces"/>:
@@ -141,11 +143,16 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 	}
 
 	/// <summary>
-	/// Throw out a casing (EjectBrass, gamex86.dll 0x100a3140): the debris made at the joint, turned as it is, then its
-	/// speed set to 40 along the view's forward, left and up summed (0x100a324d..0x100a32c9: the player's view axes,
+	/// Throw out a casing (EjectBrass, gamex86.dll 0x100a3140): the debris made at the joint, turned as it is, with the
+	/// speed and spin the game gives it.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// Its speed is set to 40 along the view's forward, left and up summed (0x100a324d..0x100a32c9: the player's view axes,
 	/// idPlayer +0x14d4, copied to the weapon at 0x100a62f5) and its spin to one random number in [-10, 10) on all three
 	/// axes (0x100a32dd..0x100a3308), both replacing what the def's <c>velocity</c> and <c>angular_velocity</c> gave it.
 	/// dhewm3: (-40, 40, 40) for a view looking along +y.
+	/// </para>
 	/// <para>
 	/// Where it starts: dhewm3 (doom3-weapon-capture, view joint <c>eject</c> beside <c>record physics type:idDebris</c>) has
 	/// every casing's first origin at the joint of that tic plus the joint's axes times the def's <c>velocity</c> times the
@@ -155,7 +162,7 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 	/// the game's steady 16 ms (Doom3.exe). Why the def's speed still moves it isn't read from the dll (inferred from the
 	/// numbers).
 	/// </para>
-	/// </summary>
+	/// </remarks>
 	internal void Eject( IdTech4Mount game, string mount, DebrisDescription debris, Vector3 origin, Rotation axis, Rotation view )
 	{
 		if ( Application.IsDedicatedServer || debris is null || game is null || Doom3Brass.MaxLive <= 0 )

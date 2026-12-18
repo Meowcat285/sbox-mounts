@@ -116,7 +116,7 @@ public sealed class SoundEmitterState
 	public bool Expire( int time )
 	{
 		// A loop rather than RemoveAll with a lambda: this runs for every playing emitter every frame, and the lambda's
-		// closure over the time allocated each call.
+		// closure over the time would allocate each call.
 		bool any = false;
 		for ( int i = Slots.Count - 1; i >= 0; i-- )
 		{

@@ -54,6 +54,9 @@ public sealed class Doom3WeaponTrace
 	/// <summary>Played on a client: the host starts its inventory and does its gives (<see cref="HostClientAction"/>).</summary>
 	bool onClient;
 
+	/// <summary>The weapon out and the one out before it, for <c>weaponN_toggle</c>.</summary>
+	Doom3Weapon currentActive, previousActive;
+
 	Doom3WeaponTrace( WeaponTrace trace, TextWriter writer, BaseInventoryComponent inventory, IdTech4Mount mount, string path )
 	{
 		this.trace = trace;
@@ -100,7 +103,7 @@ public sealed class Doom3WeaponTrace
 			// A client asks the host to start its inventory as a host trace starts its own, and to do its gives at their tic,
 			// so a client's timeline lines up with a host's on the same trace. Switches go through the host as usual. Its
 			// weapon clock starts at 0 too, as the host's and dhewm3's do: script times are floats (sys.getTime() + a fire
-			// rate), so they round by the clock's size. A client's clock left running (15 s and more since it joined) made
+			// rate), so they round by the clock's size. A client's clock left running (15 s and more since it joined) would make
 			// the machinegun's next_attack land a tic early every other shot (every 6 tics where dhewm3 alternates 6 and 7).
 			// The weapons it holds now are taken away by the host's start, so a script waiting on the old clock doesn't matter.
 			HostClientAction( mountIdent, "start", "" );
@@ -283,8 +286,8 @@ public sealed class Doom3WeaponTrace
 	/// <summary>
 	/// After a weapon frame: the active weapon's sample. On a client the inventory's active item can still be a weapon the
 	/// host has destroyed (a client trace's start, which takes the weapons carried away on the host): its GameObject is gone
-	/// before the host's change of active item arrives, and reading its ammo threw (Reserve, through Sample). Nothing is
-	/// sampled until a live weapon is out.
+	/// before the host's change of active item arrives, and reading its ammo would throw (Reserve, through Sample). Nothing
+	/// is sampled until a live weapon is out.
 	/// </summary>
 	internal void AfterFrame( Doom3ScriptSystem system )
 	{
@@ -297,9 +300,6 @@ public sealed class Doom3WeaponTrace
 		if ( tic + 1 >= trace.DurationTics )
 			Finish( "duration" );
 	}
-
-	/// <summary>The weapon out and the one out before it, for <c>weaponN_toggle</c>.</summary>
-	Doom3Weapon currentActive, previousActive;
 
 	bool Records( Doom3Weapon weapon ) => weapon.IsValid() && weapon.Inventory == inventory;
 

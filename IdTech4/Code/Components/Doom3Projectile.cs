@@ -24,6 +24,23 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>What a direct hit's push is multiplied by, as an impulse. Not taken from the game.</summary>
 	const float DirectPushScale = 0.1f;
 
+	/// <summary>What <c>g_knockback</c> is in the game (its default; gamex86.dll's cvar at 0x101E50C8).</summary>
+	const float KnockbackCvar = 1000;
+
+	/// <summary>How long a proxy's trail waits for its first move at most (see <see cref="WaitsForFirstMove"/>).</summary>
+	const int MaxFirstMoveWaitMs = 250;
+
+	/// <summary>What shots pass through, as one array: a <c>params</c> list makes a new one on every trace, every frame.</summary>
+	internal static readonly string[] PassedTags = ["trigger", "playerclip", "ragdoll"];
+
+	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
+	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
+	static readonly ProfileScope ScopeSweep = new( "Doom3Projectile.Sweep" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlightLight = new( "Doom3Projectile.FlightLight" );
+
+	/// <summary>Profiler scope for the explosion light's colour, per frame while it's lit.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeExplodeLight = new( "Doom3Projectile.ExplodeLight" );
+
 	[Property, Sync( SyncFlags.FromHost )] public string Mount { get; set; } = "doom3";
 
 	/// <summary>Its entityDef, such as <c>projectile_rocket</c>.</summary>
@@ -66,11 +83,34 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>
 	/// Whether it has gone off (or the soul cube is back), as the host has it: for a late joiner, which gets a projectile in
 	/// its last moments (an explosion's light fading, the soul cube hidden for 2 s before it's removed) without the broadcast
-	/// that marked it on the others. Without it, a joiner drew it flying there, and took its owner's soul cube for still out.
+	/// that marked it on the others. Without it, a joiner draws it flying there, and takes its owner's soul cube for still out.
 	/// </summary>
 	[Sync( SyncFlags.FromHost )] public bool Gone { get; set; }
 	SoundHandle fly;
 	PointLight light;
+
+	/// <summary>The light's record (its material's images and texture matrix for the mount's shader) and its material's light stage.</summary>
+	Doom3LightRecord lightRecord;
+	MaterialStage lightStage;
+	/// <summary>The light's parms: in flight its colour, 1 and 0 (dhewm3's light dump of the BFG ball: parms 1 1 1 1 0).</summary>
+	readonly float[] lightParms = new float[Expression.ParmCount];
+	/// <summary>The light images its lights use, held while it's there.</summary>
+	readonly List<Resource> lightImages = [];
+
+	float fadeStart = -1, fadeTime;
+	readonly float[] explodeParms = new float[Expression.ParmCount];
+
+	/// <summary>When its trail (<c>smoke_fly</c>) started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 once it's done.</summary>
+	int trailStartMs;
+	/// <summary>When the smoke system was last asked to let go of its trail (see <see cref="Formats.ParticleSmoke.Emit"/>).</summary>
+	int trailPreviousMs;
+	/// <summary>Whether its trail hasn't let go of anything yet.</summary>
+	bool firstTrail;
+	/// <summary>Where a trail that doesn't fly straight was last frame, and when (its tics in between are placed on the line).</summary>
+	Vector3 trailLastPosition;
+	int trailLastMs;
+	/// <summary>When it arrived on this machine, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds.</summary>
+	int launchMs;
 
 	IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 	ProjectileDescription Description => Game?.FindProjectile( Definition );
@@ -113,18 +153,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		return projectile;
 	}
 
-	/// <summary>When its trail (<c>smoke_fly</c>) started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 once it's done.</summary>
-	int trailStartMs;
-	/// <summary>When the smoke system was last asked to let go of its trail (see <see cref="Formats.ParticleSmoke.Emit"/>).</summary>
-	int trailPreviousMs;
-	/// <summary>Whether its trail hasn't let go of anything yet.</summary>
-	bool firstTrail;
-	/// <summary>Where a trail that doesn't fly straight was last frame, and when (its tics in between are placed on the line).</summary>
-	Vector3 trailLastPosition;
-	int trailLastMs;
-	/// <summary>When it arrived on this machine, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds.</summary>
-	int launchMs;
-
 	/// <summary>
 	/// Its trail, as idProjectile::Think lets it go (gamex86.dll 0x1008a5ab): <c>smoke_fly</c> is started at launch
 	/// (Launch 0x1008a46d..0x1008a4ac), and each frame, unless the projectile is hidden, what's due is let go from where it
@@ -140,8 +168,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			return;
 		var velocity = Velocity.Length > 0.01f ? Velocity : LaunchVelocity;
 		// A proxy isn't told its velocity (the host's rigid body has it): it's taken from how its drawn place moved since last
-		// frame. Before, a client's grenade trail kept the throw's direction through every bounce (axis z (-0.38, 0, 0.92) all
-		// the way, where the host's turned with the flight), so its smoke drifted the wrong way after the first bounce.
+		// frame. Otherwise a client's grenade trail keeps the throw's direction through every bounce (axis z (-0.38, 0, 0.92)
+		// all the way, where the host's turns with the flight), so its smoke drifts the wrong way after the first bounce.
 		if ( IsProxy && !path.Valid && !firstTrail && trailLastMs != int.MinValue && Doom3ParticleSystem.SmokeNow > trailLastMs )
 			velocity = (WorldPosition - trailLastPosition) / ((Doom3ParticleSystem.SmokeNow - trailLastMs) / 1000f);
 		if ( IsProxy && !path.Valid && velocity.Length <= 0.01f )
@@ -157,10 +185,10 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			// go along its launch path, from when it arrived, on every machine, a tic at a time as the game's Think does: from
 			// this system's last call up to now, each tic where the path is then (the start's tic a tic of flight out). A
 			// proxy's position trails the host's by the network's interpolation (on a client that fired, the plasma bolt sat
-			// at its launch point for about 0.1 s), and the host's moves only in fixed steps; and a frame isn't a tic: one
-			// long frame let go of everything due at one place, past the floor (a rocket let 8 go where dhewm3 lets 4 go, the
-			// last under the floor). Once the path has met something, nothing is let go from the tic it gets there: the game's
-			// projectile hits it and explodes in its move, before letting go.
+			// at its launch point for about 0.1 s), and the host's moves only in fixed steps; and a frame isn't a tic: let go
+			// per frame, one long frame lets go of everything due at one place, past the floor (a rocket let 8 go where dhewm3
+			// lets 4 go, the last under the floor). Once the path has met something, nothing is let go from the tic it gets
+			// there: the game's projectile hits it and explodes in its move, before letting go.
 			using ( ScopeTrail.Start() )
 			{
 				int until = path.Blocked ? path.HitMs - 1 : Doom3ParticleSystem.SmokeNow;
@@ -190,7 +218,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( firstTrail )
 			trailLastMs = int.MinValue;
 		firstTrail = false;
-		// A tic at a time, as the straight ones (a bouncing grenade's trail let go a frame at a time: 20/19/18 particles in
+		// A tic at a time, as the straight ones (let go a frame at a time, a bouncing grenade's trail had 20/19/18 particles in
 		// its three cycles against dhewm3's 20/19/19/1), each tic's particles where the projectile was then, on the line
 		// from last frame's place to this one's. A new random diversity each tic (random 0..1, 0x1008a69a).
 		var along = Rotation.LookAt( back );
@@ -207,16 +235,13 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		trailLastMs = now;
 	}
 
-	/// <summary>How long a proxy's trail waits for its first move at most (see <see cref="WaitsForFirstMove"/>).</summary>
-	const int MaxFirstMoveWaitMs = 250;
-
 	/// <summary>
 	/// Whether a proxy of one that doesn't fly straight is still where it was launched, waiting for the host's first moves
-	/// to come through the network's interpolation: then its trail starts later, from when it moves. A client's grenade sat
-	/// at its launch point for about 100 ms (9 frames) and then flew as the host's did, that much later; its trail let go
-	/// its first 6 particles there, bunched at the hand, where the host's spread over 60 units (particle 4 at 335 against
-	/// 377). Its trail now runs on the same delayed clock as its place, as everything else of it does on that machine. At
-	/// most <see cref="MaxFirstMoveWaitMs"/>, for one that never moves.
+	/// to come through the network's interpolation: then its trail starts later, from when it moves. A client's grenade sits
+	/// at its launch point for about 100 ms (9 frames) and then flies as the host's did, that much later; started at once,
+	/// its trail let go its first 6 particles there, bunched at the hand, where the host's spread over 60 units (particle 4
+	/// at 335 against 377). Waiting, its trail runs on the same delayed clock as its place, as everything else of it does on
+	/// that machine. At most <see cref="MaxFirstMoveWaitMs"/>, for one that never moves.
 	/// </summary>
 	bool WaitsForFirstMove()
 	{
@@ -324,14 +349,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		}
 	}
 
-	/// <summary>The light's record (its material's images and texture matrix for the mount's shader) and its material's light stage.</summary>
-	Doom3LightRecord lightRecord;
-	MaterialStage lightStage;
-	/// <summary>The light's parms: in flight its colour, 1 and 0 (dhewm3's light dump of the BFG ball: parms 1 1 1 1 0).</summary>
-	readonly float[] lightParms = new float[Expression.ParmCount];
-	/// <summary>The light images its lights use, held while it's there.</summary>
-	readonly List<Resource> lightImages = [];
-
 	/// <summary>
 	/// A light with a Doom 3 light material on <paramref name="go"/>, lit as the mount lights fx and weapon lights: a point
 	/// light of <paramref name="radius"/> every way (the engine's radius reaching the box's corners), shadows on (the game
@@ -374,8 +391,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			lightRecord.Rewrite();
 		}
 	}
-
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlightLight = new( "Doom3Projectile.FlightLight" );
 
 	/// <summary>
 	/// The light in flight, every frame on every machine (idProjectile's think, gamex86.dll 0x1008a70b..0x1008a8e5): while its
@@ -431,7 +446,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( model.IsValid() && ShaderSpin != 0 )
 		{
 			// Its parms never change after this: shared materials with the parms on the renderer, unless one of its materials
-			// can't be shared (then a material of its own, as every bolt had before)
+			// can't be shared (then a material of its own)
 			var parms = spinParms ??= new float[Expression.ParmCount];
 			for ( int i = 0; i < parms.Length; i++ )
 				parms[i] = Expression.DefaultParm( i );
@@ -515,13 +530,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			UpdateTrail( PathNow() );
 	}
 
-	/// <summary>What shots pass through, as one array: a <c>params</c> list made a new one on every trace, every frame.</summary>
-	internal static readonly string[] PassedTags = ["trigger", "playerclip", "ragdoll"];
-
-	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
-	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
-	static readonly ProfileScope ScopeSweep = new( "Doom3Projectile.Sweep" );
-
 	/// <summary>
 	/// The axes of its clip model for a projectile turned as <paramref name="rotation"/> (forward along its flight): the
 	/// game's projectile axis has its z along the flight and its x pitched 90 degrees down from it (dhewm3: a shot along +x
@@ -558,7 +566,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <c>bounce</c>, <c>gravity</c> along the world's, its speed, and its spin: the def's <c>angular_velocity</c> angles made a
 	/// rotation (0x1014ac80), its axis times its angle in radians (0x1014b3a0), in the launch axes (0x1008a25b..0x1008a2d3),
 	/// about 0.3 rad/s for the grenade's (10, -10, 10); the tumble comes from its contacts, so the hull must count towards its
-	/// mass (with <see cref="ColliderFlags.IgnoreMass"/> the body had no inertia and never turned). It passes whoever threw it
+	/// mass (with <see cref="ColliderFlags.IgnoreMass"/> the body has no inertia and never turns). It passes whoever threw it
 	/// (the game's pass entity) and the maps' player clip (filter joints, removed with it); traces don't see it.
 	/// </summary>
 	/// <remarks>
@@ -628,7 +636,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>
 	/// A tumbling one's contact (host): an actor it detonates on (<c>detonate_on_actor</c>) sets it off, at its origin plus
 	/// twice the contact's normal as Explode places it; off anything else it bounces (the body does), with <c>snd_bounce</c>
-	/// above 20 units a second as before.
+	/// above 20 units a second, as for a bounce in <see cref="OnFixedUpdate"/>.
 	/// </summary>
 	void ICollisionListener.OnCollisionStart( Collision collision )
 	{
@@ -699,7 +707,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>
 	/// On a machine that didn't launch it: one that this machine first sees partway along its flight (a late joiner) was
 	/// launched that long before it arrived, which the host's synced position shows once it's here. Checked every frame,
-	/// since at <see cref="OnStart"/> a late joiner's copy didn't yet show it (a rocket 142 units out was drawn and let its
+	/// since at <see cref="OnStart"/> a late joiner's copy doesn't yet show it (a rocket 142 units out was drawn and let its
 	/// trail go from 25 units, as if launched on arrival); the launch time only ever moves earlier, so a proxy that sees a
 	/// projectile from its launch (whose synced position trails the path by the network's interpolation) keeps its own.
 	/// </summary>
@@ -722,8 +730,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// Has the engine draw the models' blended surfaces, once per scene object (a renderer can make its scene object again).
 	/// The engine draws nothing of a new object whose run-time model only blends until its materials change (see
 	/// <see cref="Doom3TranslucentDraws"/>): every bolt, ball and tracer the game draws with sprites and tubes is such a model,
-	/// so none was seen. Only maps' worldspawn ran that fix, every half second, which a bolt rarely lives through, and
-	/// flatgrass has none. <see cref="Doom3TranslucentDraws.Reclassify"/> also has the draws sorted as translucent.
+	/// so otherwise none is seen. The maps' worldspawn runs that fix only every half second, which a bolt rarely lives
+	/// through, and flatgrass has none. <see cref="Doom3TranslucentDraws.Reclassify"/> also has the draws sorted as translucent.
 	/// </summary>
 	void SortVisuals()
 	{
@@ -960,12 +968,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		}
 	}
 
-	float fadeStart = -1, fadeTime;
-	readonly float[] explodeParms = new float[Expression.ParmCount];
-
-	/// <summary>Profiler scope for the explosion light's colour, per frame while it's lit.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeExplodeLight = new( "Doom3Projectile.ExplodeLight" );
-
 	/// <summary>
 	/// The explosion light now. idProjectile's think (0x1008a851..0x1008a8cf) sets parms 0 to 2 to explode_light_color
 	/// lerped to black over the fade time (idVec3::Lerp 0x1014a760), and to black after; its material does the rest
@@ -1090,8 +1092,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( body.GameObject.GetComponentInParent<IDamageable>() is { } damaged && done.Contains( damaged ) && damaged != skipped )
 				continue;
 			// Never a player's: the game moves players by their knockback alone (dhewm3: a rocket's direct hit, whose splash
-			// leaves the struck player out, gave exactly its 100 u/s knockback), and this used to throw the struck player
-			// ~50 u/s more.
+			// leaves the struck player out, gave exactly its 100 u/s knockback); pushing the body as well throws the struck
+			// player ~50 u/s more.
 			if ( body.GameObject.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors ) is not null )
 				continue;
 			float scale = IsAttacker( body.GameObject, attacker ) ? splash.AttackerPushScale : 1;
@@ -1126,9 +1128,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		info.Tags.Add( "explosion" );
 		target.OnDamage( info );
 	}
-
-	/// <summary>What <c>g_knockback</c> is in the game (its default; gamex86.dll's cvar at 0x101E50C8).</summary>
-	const float KnockbackCvar = 1000;
 
 	/// <summary>
 	/// idPlayer's Damage knockback (gamex86.dll 0x10074F7E..0x10075105), on the host: the velocity gains the direction,

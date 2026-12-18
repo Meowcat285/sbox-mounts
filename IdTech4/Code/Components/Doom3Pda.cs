@@ -42,6 +42,12 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	/// <summary>What a video or audio log with none to show is shown as (UpdatePDAInfo's default).</summary>
 	const string NoMedia = "sound/vo/video/welcome.tga";
 
+	static readonly ProfileScope ScopeOpen = new( "Doom3Pda.Open" );
+	static readonly ProfileScope ScopeUpdate = new( "Doom3Pda.Update" );
+	static readonly ProfileScope ScopeTick = new( "Doom3Pda.Tick" );
+	static readonly ProfileScope ScopeSync = new( "Doom3Pda.Sync" );
+	static readonly ProfileScope ScopeInfo = new( "Doom3Pda.UpdateInfo" );
+
 	public Doom3Pda( Scene scene ) : base( scene )
 	{
 		// Before Doom3GuiFocus (5) and before the player's controller reads the input.
@@ -85,6 +91,9 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	/// </summary>
 	static readonly (string Name, GuiKey Key)[] ArrowKeys = [("uparrow", GuiKey.Up), ("downarrow", GuiKey.Down), ("pgup", GuiKey.PageUp), ("pgdn", GuiKey.PageDown)];
 
+	/// <summary>The actions the player's other code mustn't see while it's open; the slot actions are the wheel's by default.</summary>
+	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk", "SlotNext", "SlotPrev"];
+
 	/// <summary>A key to the GUI, and the commands its scripts give run. Gives whether a window took it.</summary>
 	bool SendKey( GuiKey key, bool ctrl )
 	{
@@ -101,12 +110,6 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		else
 			Open( weapon );
 	}
-
-	static readonly ProfileScope ScopeOpen = new( "Doom3Pda.Open" );
-	static readonly ProfileScope ScopeUpdate = new( "Doom3Pda.Update" );
-	static readonly ProfileScope ScopeTick = new( "Doom3Pda.Tick" );
-	static readonly ProfileScope ScopeSync = new( "Doom3Pda.Sync" );
-	static readonly ProfileScope ScopeInfo = new( "Doom3Pda.UpdateInfo" );
 
 	void Open( Doom3Weapon weapon )
 	{
@@ -273,9 +276,6 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		}
 		Draw();
 	}
-
-	/// <summary>The actions the player's other code mustn't see while it's open; the slot actions are the wheel's by default.</summary>
-	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk", "SlotNext", "SlotPrev"];
 
 	// ---- Drawing
 
@@ -614,7 +614,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	/// <summary>
 	/// A sound heard by this player alone, wherever they are, as the game's local sounds are. Sound.Play with no position
 	/// plays at the world's origin and keeps its distance falloff even with no spatial blend, so the PDA's video sound
-	/// (about 394 units of falloff) was silent anywhere but near the map's origin. These are set as the engine does for a
+	/// (about 394 units of falloff) would be silent anywhere but near the map's origin. These are set as the engine does for a
 	/// UI sound event.
 	/// </summary>
 	internal static SoundHandle PlayLocal( SoundEvent sound )

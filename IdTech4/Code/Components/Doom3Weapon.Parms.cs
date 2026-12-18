@@ -36,6 +36,9 @@ public sealed partial class Doom3Weapon
 	/// </summary>
 	SceneObject viewSorted, worldSorted;
 
+	/// <summary>Each world model's turn in the hand (see <see cref="HandTurn"/>), by mount and idle animation file.</summary>
+	static readonly Dictionary<(string Mount, string Path), Rotation> handTurns = [];
+
 	/// <summary>The script's <c>setShaderParm</c>: the view model's parm.</summary>
 	void SetViewParm( int parm, float value ) => viewParms.Set( parm, value );
 
@@ -113,9 +116,6 @@ public sealed partial class Doom3Weapon
 			UpdateWorldSprites();
 		}
 	}
-
-	/// <summary>Each world model's turn in the hand (see <see cref="HandTurn"/>), by mount and idle animation file.</summary>
-	static readonly Dictionary<(string Mount, string Path), Rotation> handTurns = [];
 
 	/// <summary>
 	/// How the world model is turned so that the way from its origin (the grip, the game's attach joint) to its muzzle (its

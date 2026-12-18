@@ -91,6 +91,11 @@ public sealed class MirrorPictureView : Panel
 	Rect dragOriginal;
 	int dragIndex = -1;
 
+	/// <summary>Where the pointer is, in this panel's pixels: the mouse, unless a test drives it.</summary>
+	Vector2 pointer;
+	/// <summary>Set by a test that drives the pointer itself (the real mouse can't reach a hidden desktop).</summary>
+	internal bool Driven { get; set; }
+
 	/// <summary>Screen pixels from a box's lower right corner that grab it for resizing.</summary>
 	const float ResizeHandle = 12;
 
@@ -220,11 +225,6 @@ public sealed class MirrorPictureView : Panel
 		dragOriginal = original;
 		Form.Select( index );
 	}
-
-	/// <summary>Where the pointer is, in this panel's pixels: the mouse, unless a test drives it.</summary>
-	Vector2 pointer;
-	/// <summary>Set by a test that drives the pointer itself (the real mouse can't reach a hidden desktop).</summary>
-	internal bool Driven { get; set; }
 
 	internal void PointerMove( Vector2 local )
 	{

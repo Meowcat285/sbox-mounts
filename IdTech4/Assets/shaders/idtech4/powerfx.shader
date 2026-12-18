@@ -61,7 +61,7 @@ float g_flFade < Attribute( "Doom3PowerFade" ); Default( 1.0 ); >;
 float2 g_vScreen < Attribute( "Doom3PowerScreen" ); Default2( 1920.0, 1080.0 ); >;
 
 // The size of what's drawn into: the grabbed frame's, which is the target's. The camera's ScreenRect (g_vScreen) isn't
-// that when the camera renders at another size (a screenshot of it), which put the oval off centre.
+// that when the camera renders at another size (a screenshot of it), and using it there puts the oval off centre.
 float2 ScreenSize()
 {
 	uint w, h;
@@ -93,7 +93,7 @@ float4 Frame( float2 st ) { return float4( saturate( ToGamma( g_tFrame.SampleLev
 // (doom3-screen-fx-capture, RoE invulnerability, 2026-12-13): the trail fills every edge of the screen around the clear oval,
 // which only happens if ac_capture's and ac_draw's first stage ("blend blend" with _accum, alpha 1) cover what's under
 // them everywhere. Read with the alpha the accumulation was written with (0 at the edges, where the mask is 0), the
-// edges showed the plain frame, and the unscaled accumulation left in the bottom-left corner showed through as a ghost.
+// edges show the plain frame, and the unscaled accumulation left in the bottom-left corner shows through as a ghost.
 float4 Accum( float2 st ) { return float4( g_tAccum.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ).rgb, 1.0 ); }
 float Mask( float2 st ) { return g_tMask.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ).a; }
 

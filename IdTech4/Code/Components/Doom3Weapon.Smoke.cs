@@ -23,6 +23,16 @@ public sealed partial class Doom3Weapon
 	int smokePreviousMs;
 	bool smokeStarted;
 
+	/// <summary>When the strike smoke started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 for none.</summary>
+	int strikeStartMs;
+	int strikePreviousMs;
+	Vector3 strikeOrigin;
+
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeStrike = new( "Doom3Weapon.Strike" );
+
+	/// <summary>Each view model's smoke joint in its idle pose from the eye (see <see cref="ViewJointAtIdle"/>), by mount, model and joint.</summary>
+	static readonly Dictionary<(string Mount, string Model, string Joint), Transform?> idleViewJoints = [];
+
 	/// <summary>Starts the muzzle smoke now (the end of launchProjectiles, 0x100a74c1; continuous smoke at GetWeaponDef).</summary>
 	void StartSmoke()
 	{
@@ -49,11 +59,11 @@ public sealed partial class Doom3Weapon
 			return;
 		}
 		// A tic at a time, as the game's weapon update runs once a tic on its steady 16 ms clock: each call lets go what came
-		// due in the 16 ms before it (see Doom3ParticleSystem.MaxSmokeCatchUpMs). The game's diversity is a new random number each frame (0x100a6667); it
-		// seeds the particles let go in that frame. Done: cleared, or continuous smoke started again at that tic (whose
-		// particle 0 isn't let go, as in the game).
+		// due in the 16 ms before it (see Doom3ParticleSystem.MaxSmokeCatchUpMs). The game's diversity is a new random number
+		// each frame (0x100a6667); it seeds the particles let go in that frame. When the system is done, the smoke is cleared,
+		// or continuous smoke starts again at that tic (whose particle 0 isn't let go, as in the game).
 		int now = Doom3ParticleSystem.SmokeNow;
-		// Away longer than a long frame (put away and taken out again): one call for now, as before the tics
+		// Away longer than a long frame (put away and taken out again): one call for now, not one for every tic missed
 		if ( now - smokePreviousMs > Doom3ParticleSystem.MaxSmokeCatchUpMs )
 			smokePreviousMs = now - Formats.ParticleSmoke.TicMs;
 		while ( smokeStartMs != 0 && smokePreviousMs + Formats.ParticleSmoke.TicMs <= now )
@@ -64,11 +74,6 @@ public sealed partial class Doom3Weapon
 			smokePreviousMs = at;
 		}
 	}
-
-	/// <summary>When the strike smoke started, in <see cref="Doom3ParticleSystem.SmokeNow"/>'s milliseconds; 0 for none.</summary>
-	int strikeStartMs;
-	int strikePreviousMs;
-	Vector3 strikeOrigin;
 
 	/// <summary>
 	/// A melee hit's smoke (<c>smoke_strike</c>, the chainsaw's), for everyone. The game's melee (gamex86.dll, the branch at
@@ -90,8 +95,6 @@ public sealed partial class Doom3Weapon
 		strikePreviousMs = Doom3ParticleSystem.StartSmoke( strikeStartMs );
 	}
 
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeStrike = new( "Doom3Weapon.Strike" );
-
 	void UpdateStrike()
 	{
 		if ( strikeStartMs == 0 || Application.IsDedicatedServer || Weapon is not { SmokeStrike: { } smoke } || Game is not { } game
@@ -112,9 +115,6 @@ public sealed partial class Doom3Weapon
 			}
 		}
 	}
-
-	/// <summary>Each view model's smoke joint in its idle pose from the eye (see <see cref="ViewJointAtIdle"/>), by mount, model and joint.</summary>
-	static readonly Dictionary<(string Mount, string Model, string Joint), Transform?> idleViewJoints = [];
 
 	/// <summary>
 	/// Where the holder's view model would have its smoke joint (<paramref name="smokeJoint"/>, else <c>barrel</c>, else
@@ -170,18 +170,22 @@ public sealed partial class Doom3Weapon
 
 	/// <summary>
 	/// Where the smoke comes from: the <c>barrel</c> joint (else <c>flash</c>) of the holder's view model, for every player,
-	/// else of the world model, else the eye. In first person the view model's joint where it's drawn, so the smoke starts at
-	/// the barrel on screen; in the holder's own third person where the game has the view model (at the eye plus the model's
-	/// offset, unsquashed, as <see cref="GameBarrel"/>): dhewm3 lets the chainsaw's smoke go at the same place in third person
-	/// as in first, (10.1, -7.0, 54.5) from the feet (doom3-particle-trace <c>smoke_emit</c>, round 7), not at the world model,
-	/// whose model has no <c>barrel</c> or <c>flash</c> joint (here it came from the eye, over the head).
+	/// else of the world model, else the eye.
+	/// </summary>
+	/// <remarks>
+	/// In first person the view model's joint where it's drawn, so the smoke starts at the barrel on screen; in the holder's
+	/// own third person where the game has the view model (at the eye plus the model's offset, unsquashed, as
+	/// <see cref="GameBarrel"/>): dhewm3 lets the chainsaw's smoke go at the same place in third person as in first,
+	/// (10.1, -7.0, 54.5) from the feet (doom3-particle-trace <c>smoke_emit</c>, round 7), not at the world model, whose model
+	/// has no <c>barrel</c> or <c>flash</c> joint (so at the world model it would come from the eye, over the head).
 	/// Other players' too: dhewm3's listen server (doom3-mp-run, <c>record smoke</c>) lets a client's chainsaw smoke go at
 	/// (10.2, -6.7, 54.4) from that player's feet, as its own, and a client's plasma gun smoke exactly at that player's view
 	/// model's <c>barrel</c> joint, 3 to 6 units from the world model's <c>barrel</c> and <c>flash</c>. A view model isn't made
 	/// for other players here, so theirs is where their view model has the joint in its idle pose
-	/// (<see cref="ViewJointAtIdle"/>); the game's follows the firing animation (a few units). Before, another player's chainsaw
-	/// smoke came from the eye, over the head ((0, 0, 64) from the feet on a client, every particle).
-	/// </summary>
+	/// (<see cref="ViewJointAtIdle"/>); the game's follows the firing animation (a few units). Without the idle
+	/// pose, another player's chainsaw smoke would come from the eye, over the head ((0, 0, 64) from the feet on a client,
+	/// every particle).
+	/// </remarks>
 	bool Muzzle( out Vector3 origin, out Rotation axis )
 	{
 		bool own = !IsProxy && Holder is PlayerController;

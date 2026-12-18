@@ -25,6 +25,10 @@ public sealed class Doom3LightRecord : Component
 	public const float Mark = 1234.5f;
 	const int Tag = 5;
 
+	// Profiler scopes: a moving image's matrix (per such light per frame), and writing the record to its texture.
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeSetMatrix = new( "Doom3LightRecord.SetMatrix" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeRewrite = new( "Doom3LightRecord.Rewrite" );
+
 	/// <summary>The light's planes about its entity's origin, before they're turned and moved into the world.</summary>
 	[Property] public Vector4 S { get; set; }
 	[Property] public Vector4 T { get; set; }
@@ -64,6 +68,7 @@ public sealed class Doom3LightRecord : Component
 
 	Texture record;
 	Transform written;
+	float[] scratch;
 
 	/// <summary>
 	/// A record's data, for planes in the world, the point in the world the light lights from (its origin moved by
@@ -114,10 +119,6 @@ public sealed class Doom3LightRecord : Component
 		TextureRepeat.ZeroClamp => 2,
 		_ => 1,
 	};
-
-	// Profiler scopes: a moving image's matrix (per such light per frame), and writing the record to its texture.
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeSetMatrix = new( "Doom3LightRecord.SetMatrix" );
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeRewrite = new( "Doom3LightRecord.Rewrite" );
 
 	/// <summary>A new texture matrix, written to the record if it changed.</summary>
 	internal void SetMatrix( Vector3 s, Vector3 t )
@@ -195,6 +196,4 @@ public sealed class Doom3LightRecord : Component
 		WriteWorld( scratch ??= new float[Texels * 4] );
 		record.Update<float>( scratch );
 	}
-
-	float[] scratch;
 }

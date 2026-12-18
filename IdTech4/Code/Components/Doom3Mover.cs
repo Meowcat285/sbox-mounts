@@ -63,6 +63,10 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	MoverMotion motion;
 	Vector3 appliedPosition;
 	Rotation appliedRotation;
+	bool placedForPhysics;
+
+	/// <summary>Its idElevator part, if it's a <c>func_elevator</c>.</summary>
+	Doom3Elevator elevator;
 
 	/// <summary>The motion, made the first time something needs it.</summary>
 	public MoverMotion Motion
@@ -108,9 +112,6 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
 	}
-
-	/// <summary>Its idElevator part, if it's a <c>func_elevator</c>.</summary>
-	Doom3Elevator elevator;
 
 	/// <summary>
 	/// idMover's sounds for the stage of a move or rotation that's starting (gamex86.dll 0x1005aea0, called
@@ -191,7 +192,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	/// Something else placed it since its last frame (setOrigin, restorePosition, the editor, or being bound or unbound,
 	/// which keeps it where it is in the world but changes what its position is relative to): carry on from there. Before
 	/// each frame and each event, so that a <c>move</c> right after an <c>unbind</c> in the same script frame starts from
-	/// where it is in its new parent (mc_underground's bridge floor pieces otherwise ended up at the map's origin).
+	/// where it is in its new parent (mc_underground's bridge floor pieces otherwise end up at the map's origin).
 	/// </summary>
 	void CatchUp()
 	{
@@ -216,17 +217,17 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	/// <summary>
 	/// Puts it where its motion has it at a game time between frames (see <see cref="MoverMotion.OriginAt"/>), right before
 	/// a physics step, so that its collider (a keyframed body, which the engine moves to wherever the object is at each
-	/// step) goes at the speed it moves at. In 60 Hz frames alone it moved 0, 1 or 2 frames' way per 50 Hz step, and a
-	/// player standing on it was given 0, 54 or 108 units a second on a 64 units a second move: it bounced on a lift and
-	/// slid off one moving sideways. The next frame puts it where the frame has it, as before.
+	/// step) goes at the speed it moves at. Placed in 60 Hz frames alone it would move 0, 1 or 2 frames' way per 50 Hz step,
+	/// giving a player standing on it 0, 54 or 108 units a second on a 64 units a second move: they bounce on a lift and
+	/// slide off one moving sideways. The next frame puts it back where the frame has it.
 	/// </summary>
 	internal void PlaceForPhysics( float time )
 	{
 		if ( LocalAt( time ) is not { } local )
 			return;
 		// What's set in a fixed update is otherwise smoothed toward for drawing, and reads back as the smoothed place until
-		// it gets there, which CatchUp took for something else moving it (the curve was started again from there every
-		// frame, and a lift shot off).
+		// it gets there, which CatchUp would take for something else moving it (starting the curve again from there every
+		// frame, so a lift shoots off).
 		GameObject.Flags |= GameObjectFlags.NoInterpolation;
 		LocalPosition = local.Position;
 		LocalRotation = local.Rotation;
@@ -234,8 +235,6 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 		appliedRotation = LocalRotation;
 		placedForPhysics = true;
 	}
-
-	bool placedForPhysics;
 
 	/// <summary>
 	/// Each render frame, after the game frames: drawn where its motion has it at a game time between frames, the one its
@@ -257,8 +256,8 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	/// it. The keyframed body has taken the step's place by then (ScenePhysicsSystem.UpdatePhysics reads the transforms
 	/// before world.Step), so the collider still moves evenly, but what's drawn is only ever the frames' places: the
 	/// steps' places are on another clock (<see cref="SteppedClock"/>), up to 27 ms behind the frame's after a 200 ms
-	/// hitch, and near a stage's end on a slower curve, so drawing them stepped a lift back by up to 5 units for a frame
-	/// at 115 frames a second.
+	/// hitch, and near a stage's end on a slower curve, so drawing them would step a lift back by up to 5 units for a
+	/// frame at 115 frames a second.
 	/// </summary>
 	/// <param name="always">Also when it wasn't placed for physics: at the start of an update, before the game frames run,
 	/// as it's drawn somewhere else between them (<see cref="PlaceForDrawing"/>) and the frames' events and scripts read
@@ -414,8 +413,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 	/// <summary>
 	/// Being activated (0x10061430) shows it (vfunc 0x4C) and starts it along its own curve, if it has one (0x100612C0).
 	/// dhewm3 (`review2\probes\moveract`): a hidden func_mover triggered by sys.trigger was shown, a hidden func_bobbing
-	/// stayed hidden. An idElevator's activation is its own (see <see cref="Doom3Elevator"/>). It wasn't shown here before,
-	/// though this said so.
+	/// stayed hidden. An idElevator's activation is its own (see <see cref="Doom3Elevator"/>).
 	/// </summary>
 	public void Activate( GameObject activator )
 	{

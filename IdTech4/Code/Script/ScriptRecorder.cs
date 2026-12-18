@@ -114,7 +114,7 @@ public sealed class ScriptRecorder : IScriptTracer
 
 	/// <summary>
 	/// Makes room for a line when a list is at <see cref="Limit"/>: the oldest tenth goes at once, so Lines and Json both
-	/// keep the latest lines, without moving the whole list for every line as removing one at a time did.
+	/// keep the latest lines, without moving the whole list for every line as removing one at a time would.
 	/// </summary>
 	void KeepRoom( List<string> list )
 	{

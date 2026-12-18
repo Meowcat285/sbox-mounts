@@ -58,9 +58,9 @@ Texture2D g_tFogEnter < Attribute( "Doom3FogEnterImage" ); SrgbRead( false ); >;
 
 // The game blended into its framebuffer, which is what was shown. The frame here is linear and is shown sRGB-encoded (no
 // tonemap or exposure on a plain camera), so the blend is done on the frame's sRGB values: then what's shown is the
-// game's blend of the colour over what's shown without it. With a pow-2.2 round trip (as the surface shader has) the
-// result was right in that space, but sRGB's linear toe shows dark values far darker than 2.2 does (0.03 shows as 0.006),
-// so thin fog over dark surfaces added about half what the game adds, or nothing at 8 bits (package 6c).
+// game's blend of the colour over what's shown without it. A pow-2.2 round trip (as the surface shader has) is right in
+// that space, but sRGB's linear toe shows dark values far darker than 2.2 does (0.03 shows as 0.006), so with it thin fog
+// over dark surfaces adds about half what the game adds, or nothing at 8 bits (package 6c).
 float3 ToGamma( float3 linearColor )
 {
 	float3 c = max( linearColor, 0.0 );

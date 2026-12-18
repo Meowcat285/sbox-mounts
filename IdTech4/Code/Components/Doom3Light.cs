@@ -72,6 +72,21 @@ public sealed class Doom3Light : Component, IDoom3Animated
 	MaterialStage stage;
 	bool readsTime;
 
+	/// <summary>Whether its stage reads a global parm, so it's worked out again whenever one changes.</summary>
+	bool readsGlobals;
+
+	/// <summary>
+	/// Whether its stage's texture matrix reads the time (or sound), so its image moves every frame: the record is written
+	/// again each frame it changes (Mars City 1: the two cloudscroll2 lights and the two fanblade3 fans).
+	/// </summary>
+	bool movesImage;
+
+	/// <summary>Whether its stage reads <c>sound</c>, the amplitude of what its entity plays.</summary>
+	bool readsSound;
+
+	bool soundSourceFound;
+	Doom3Light lightParent;
+
 	Doom3Entity Entity => Components.GetInAncestorsOrSelf<Doom3Entity>();
 
 	/// <summary>The light an entity is, if it's one: on its own object, or on one under it that's no entity of its own.</summary>
@@ -121,8 +136,9 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	/// <summary>
 	/// <see cref="Initialize"/>'s work, once. A method of its own: its local functions capture the entity and one is passed
-	/// on as a delegate, so the closure is made when the method is entered; in Initialize itself that was on every call,
-	/// before the check (every Draw of every animated light, and every light event a script calls: ~0.75 MiB per 2 s idle).
+	/// on as a delegate, so the closure is made when the method is entered; in Initialize itself it would be made on every
+	/// call, before the check (every Draw of every animated light, and every light event a script calls: ~0.75 MiB per 2 s
+	/// idle).
 	/// </summary>
 	void InitializeFromKeys()
 	{
@@ -178,21 +194,6 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		if ( started )
 			System( Scene )?.WatchGlobals( this, readsGlobals );
 	}
-
-	/// <summary>Whether its stage reads a global parm, so it's worked out again whenever one changes.</summary>
-	bool readsGlobals;
-
-	/// <summary>
-	/// Whether its stage's texture matrix reads the time (or sound), so its image moves every frame: the record is written
-	/// again each frame it changes (Mars City 1: the two cloudscroll2 lights and the two fanblade3 fans).
-	/// </summary>
-	bool movesImage;
-
-	/// <summary>Whether its stage reads <c>sound</c>, the amplitude of what its entity plays.</summary>
-	bool readsSound;
-
-	bool soundSourceFound;
-	Doom3Light lightParent;
 
 	/// <summary>
 	/// The emitter whose amplitude its <c>sound</c> reads. Doom3.exe's register evaluation (sound operation at 0x485c92) asks
@@ -341,7 +342,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	/// <summary>
 	/// <see cref="ParmsAt"/> into a second kept buffer, for callers that read a value or two at once (Color, Parm, a fade's
-	/// model colour, every frame of a fade before), so they don't make a copy each time nor write over a draw's.
+	/// model colour every frame of a fade), so they don't make a copy each time nor write over a draw's.
 	/// </summary>
 	float[] ReadParmsAt( int time ) => ParmsInto( time, ref readParms );
 
@@ -817,7 +818,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		// Its image moved by its stage's texture matrix, with the same time and parms (the map's build gave lights with one a
 		// record that follows them).
 		// Only while it can light what the camera sees: it's worked out every frame it's animated, so it's up to date the frame
-		// it comes into view (hell1 has 78 such lights, each written every frame before).
+		// it comes into view (hell1 has 78 such lights, which would otherwise each be written every frame).
 		if ( stage is not null && !stage.Matrix.IsIdentity && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is { } record && MayBeSeen( light ) )
 		{
 			var (s, t) = Doom3LightRecord.MatrixOf( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
@@ -853,7 +854,7 @@ public sealed class Doom3Light : Component, IDoom3Animated
 
 	/// <summary>
 	/// The camera's frustum, worked out once a frame for every light (the engine makes it again on each call, through its
-	/// projection camera; every light with a moving image asked every frame).
+	/// projection camera, and every light with a moving image asks every frame).
 	/// </summary>
 	static Frustum FrustumOf( CameraComponent camera )
 	{
@@ -1182,8 +1183,8 @@ public sealed class Doom3Light : Component, IDoom3Animated
 				SetShader( c.String( 0 ) );
 				return true;
 			// idEntity's handlers call the class's SetColor / GetColor (vtable 0x34 / 0x3c), which idLight has its own of.
-			// Three floats, not a vector (its event, gamex86.dll 0x101a1482, is "fff"): read as one vector it was (red, 0, 0), so
-			// mc_underground's airlock lights went red on both sides (crossFadeEnt fades them with setColor( c_x, c_y, c_z )).
+			// Three floats, not a vector (its event, gamex86.dll 0x101a1482, is "fff"): read as one vector it's (red, 0, 0), and
+			// mc_underground's airlock lights go red on both sides (crossFadeEnt fades them with setColor( c_x, c_y, c_z )).
 			case "setColor":
 				SetColor( new Vector3( c.Float( 0 ), c.Float( 1 ), c.Float( 2 ) ) );
 				return true;

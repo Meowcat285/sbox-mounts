@@ -54,6 +54,15 @@ public sealed partial class ScriptRuntime
 	/// <summary>How many runs of threads are inside one another now.</summary>
 	int executeNesting;
 
+	/// <summary>The threads whose runs are under way, innermost last (see <see cref="Execute"/>).</summary>
+	readonly List<ScriptThread> executingThreads = [];
+
+	/// <summary>Profiler scope for asking the entity and thread waiters, before each pick of a frame.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopePoll = new( "ScriptRuntime.PollWaiters" );
+
+	/// <summary>Profiler scope for one thread's run in a frame, until it waits or ends.</summary>
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeThread = new( "ScriptRuntime.RunThread" );
+
 	public ScriptProgram Program { get; }
 	public IScriptHost Host { get; }
 	public IScriptTracer Tracer { get; set; }
@@ -176,7 +185,7 @@ public sealed partial class ScriptRuntime
 
 	/// <summary>
 	/// While a frame runs: the threads waiting for an entity or a thread, in the order of <see cref="threads"/>, which are
-	/// asked before each pick whether their wait is over, as the frame's scan over every thread used to ask them.
+	/// asked before each pick whether their wait is over, as a scan over every thread would ask them (see <see cref="RunFrame"/>).
 	/// </summary>
 	readonly List<ScriptThread> pollers = [];
 
@@ -221,7 +230,7 @@ public sealed partial class ScriptRuntime
 	/// its hand (<c>sys.radiusDamage</c>) kills the player at once, whose death runs the weapon's <c>OwnerDied</c> on the
 	/// weapon's thread (SetState and Execute, as the game's idWeapon::OwnerDied 0x100a4ce0), then its <c>destroy</c>. The new
 	/// function then runs nested in that event, and the run that called the event stops as soon as it returns, touching
-	/// nothing (<see cref="ScriptThread.restarts"/>): before, it went on with its stack pointer from before the restart.
+	/// nothing (<see cref="ScriptThread.restarts"/>); otherwise it would go on with its stack pointer from before the restart.
 	/// </remarks>
 	public void SetFunction( ScriptThread thread, ScriptFunction function, ScriptEntity self )
 	{
@@ -415,9 +424,6 @@ public sealed partial class ScriptRuntime
 				Kill( running );
 	}
 
-	/// <summary>The threads whose runs are under way, innermost last (see <see cref="Execute"/>).</summary>
-	readonly List<ScriptThread> executingThreads = [];
-
 	public void Kill( ScriptThread thread )
 	{
 		if ( thread is null || thread.IsDone )
@@ -452,12 +458,12 @@ public sealed partial class ScriptRuntime
 	/// they were scheduled (see <see cref="Schedule"/>), including those that what runs starts or wakes for now.
 	/// </summary>
 	/// <remarks>
-	/// Each pick used to scan every thread (and ask every entity waiter's handler whether it was busy), so a frame cost the
-	/// threads that ran times all threads. Now the threads due are in a queue by (due, order), and only the entity and thread
-	/// waiters are asked before each pick, in list order as the scan asked them: a waiter whose wait is over is scheduled
-	/// when it's asked (<see cref="IsReady"/>), which takes the next order, so they must be asked at the same picks and in
-	/// the same order for every thread to run where it did. Checked with the 162 probe scripts of the VM harness (same
-	/// output before and after).
+	/// The threads due are in a queue by (due, order), and only the entity and thread waiters are asked before each pick.
+	/// Scanning every thread for each pick (and asking every entity waiter's handler whether it's busy) would make a frame
+	/// cost the threads that run times all threads. The waiters are asked in list order, as such a scan would ask them: a
+	/// waiter whose wait is over is scheduled when it's asked (<see cref="IsReady"/>), which takes the next order, so they
+	/// must be asked at the same picks and in the same order for every thread to run where the scan would run it. Checked
+	/// with the 162 probe scripts of the VM harness (the same output with the queue as with the scan).
 	/// </remarks>
 	public void RunFrame( double time )
 	{
@@ -541,12 +547,6 @@ public sealed partial class ScriptRuntime
 		}
 		pollers.RemoveRange( kept, pollers.Count - kept );
 	}
-
-	/// <summary>Profiler scope for asking the entity and thread waiters, before each pick of a frame.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopePoll = new( "ScriptRuntime.PollWaiters" );
-
-	/// <summary>Profiler scope for one thread's run in a frame, until it waits or ends.</summary>
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeThread = new( "ScriptRuntime.RunThread" );
 
 	/// <summary>
 	/// Whether a thread's time has come. One waiting for an entity (a mover) or a thread is scheduled for now once that's

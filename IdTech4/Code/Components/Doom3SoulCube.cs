@@ -33,12 +33,12 @@ public sealed class Doom3SoulCube : GameObjectSystem<Doom3SoulCube>, IDamageable
 
 	readonly Dictionary<GameObject, Pool> pools = [];
 
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeTick = new( "Doom3SoulCube.Tick" );
+
 	public Doom3SoulCube( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartFixedUpdate, 0, Tick, "Doom3SoulCube.HealthPool" );
 	}
-
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeTick = new( "Doom3SoulCube.Tick" );
 
 	/// <summary>GiveHealthPool on the host: the soul cube took this much health from its enemy for its owner.</summary>
 	internal static void GiveHealthPool( GameObject owner, float amount, string mount )
@@ -72,8 +72,8 @@ public sealed class Doom3SoulCube : GameObjectSystem<Doom3SoulCube>, IDamageable
 				continue;
 			// The game's health is a whole number, so the cap leaves no part of one; here health and the cap (MaxHealth less
 			// Health) can have one, after splash damage or an enemy's fractional health. A last part below 1 is given whole,
-			// which reaches full health where the game's would: the whole part alone gave 0 every tick, so the pool never
-			// emptied and snd_healthpulse played every 333 ms for good.
+			// which reaches full health where the game's would: the whole part alone would give 0 every tick, so the pool would
+			// never empty and snd_healthpulse would play every 333 ms for good.
 			float amount = pool.Amount >= 1 ? MathF.Floor( MathF.Min( pool.Amount, 5 ) ) : pool.Amount;
 			float health = player.Health + amount;
 			if ( health > player.MaxHealth )

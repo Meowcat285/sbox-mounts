@@ -42,6 +42,12 @@ public sealed partial class Doom3Projectile
 	float beamWidth;
 	double beamsEndAt = double.MaxValue;
 
+	/// <summary>
+	/// <c>snd_beam</c> (player_bfg_arc, looping) on body2. dhewm3 stops it at the explosion: body2 stopped on the tic the
+	/// ball explodes, before its explode sound on body (scratch 2d3\arc\bfg). It isn't left for the beams' 750 ms.
+	/// </summary>
+	SoundHandle arc;
+
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeBeams = new( "Doom3Projectile.Beams" );
 
 	/// <summary>The host's part of the launch: its targets, and when it first damages.</summary>
@@ -151,12 +157,6 @@ public sealed partial class Doom3Projectile
 			arc = GameObject.PlaySound( sound );
 	}
 
-	/// <summary>
-	/// <c>snd_beam</c> (player_bfg_arc, looping) on body2. dhewm3 stops it at the explosion: body2 stopped on the tic the
-	/// ball explodes, before its explode sound on body (scratch 2d3\arc\bfg). It isn't left for the beams' 750 ms.
-	/// </summary>
-	SoundHandle arc;
-
 	void StopArc()
 	{
 		if ( arc.IsValid() )
@@ -212,6 +212,8 @@ internal sealed class Doom3BeamDraw : SceneCustomObject
 	readonly IReadOnlyList<(int Parm, float Value)> spawnParms;
 	readonly bool randomParm5;
 
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeRender = new( "Doom3BeamDraw.Render" );
+
 	public Doom3BeamDraw( SceneWorld world, IdTech4Mount mount, MaterialDecl declared, IReadOnlyList<(int Parm, float Value)> spawnParms = null ) : base( world )
 	{
 		this.mount = mount;
@@ -259,8 +261,6 @@ internal sealed class Doom3BeamDraw : SceneCustomObject
 	}
 
 	public void Clear() => RenderingEnabled = false;
-
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeRender = new( "Doom3BeamDraw.Render" );
 
 	public override void RenderSceneObject()
 	{

@@ -9,8 +9,8 @@ public static class SoundLength
 {
 	/// <summary>
 	/// The length in milliseconds as Doom3.exe gives it (emitter StartSound, 0x4ef48a..0x4ef4f6): the sample count made
-	/// 44.1 kHz by the rate (0x4e9d10: 11025 times 4, 22050 times 2, any other rate taken as it is),
-	/// halved for stereo (the count is of samples of every channel), times 0.022675738 and truncated. 0 for what can't be read.
+	/// 44.1 kHz by the rate (0x4e9d10: 11025 times 4, 22050 times 2, any other rate taken as it is), halved for stereo
+	/// (the count is of samples of every channel), times 0.022675738 and truncated. 0 for what can't be read.
 	/// </summary>
 	public static int Milliseconds( byte[] data )
 	{

@@ -2,7 +2,12 @@ namespace IdTech4;
 
 /// <summary>
 /// Lets the local player use Doom 3 GUIs, whatever player the game has (its <see cref="PlayerController"/>'s eyes), as
-/// idPlayer does in gamex86.dll:
+/// idPlayer does in gamex86.dll. Everything a click or a look does goes through <see cref="Doom3Gui.Send"/>, so it
+/// reaches the host and every client. It also keeps every GUI in the scene by its <see cref="Doom3Gui.Key"/>, for the
+/// events that come over the network.
+/// </summary>
+/// <remarks>
+/// From gamex86.dll:
 /// <list type="bullet">
 /// <item>UpdateFocus (0x100715a0): a GUI is focused when the view hits it within 80 units (0x101B0A98) and it's
 /// interactive. While it's hit, the cursor is put where the view meets it every frame, and focus stays for 500 ms
@@ -11,15 +16,13 @@ namespace IdTech4;
 /// releases the GUI's first mouse button. Here Sandbox's use key presses it instead, as Sandbox's own world panels are
 /// used, and attack stays the weapon's (user, 2026-12-09).</item>
 /// </list>
-/// Everything a click or a look does goes through <see cref="Doom3Gui.Send"/>, so it reaches the host and every client.
-/// It also keeps every GUI in the scene by its <see cref="Doom3Gui.Key"/>, for the events that come over the network.
-/// </summary>
+/// </remarks>
 public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.INetworkListener
 {
 	/// <summary>
 	/// On the host: someone left. The GUIs they had focused lose their focus as if their view had left them, so one they
-	/// alone looked at deactivates (and that reaches every client and later joiners' history); before, it stayed active for
-	/// everyone for good. The engine tells the scene's systems as well as its components (it indexes both).
+	/// alone looked at deactivates (and that reaches every client and later joiners' history); otherwise it would stay active
+	/// for everyone for good. The engine tells the scene's systems as well as its components (it indexes both).
 	/// </summary>
 	void Component.INetworkListener.OnDisconnected( Connection channel )
 	{
@@ -48,14 +51,14 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.I
 	bool buttonDown;
 	PlayerController player;
 
+	/// <summary>On the host: GUIs with state values waiting to go to clients (see <see cref="Doom3Gui.SendStates"/>).</summary>
+	readonly List<Doom3Gui> statesWaiting = [];
+
 	public Doom3GuiFocus( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartUpdate, 5, Update, "Doom3GuiFocus" );
 		Listen( Stage.FinishFixedUpdate, 5, SendStates, "Doom3GuiStates" );
 	}
-
-	/// <summary>On the host: GUIs with state values waiting to go to clients (see <see cref="Doom3Gui.SendStates"/>).</summary>
-	readonly List<Doom3Gui> statesWaiting = [];
 
 	internal void StatesWaiting( Doom3Gui gui )
 	{

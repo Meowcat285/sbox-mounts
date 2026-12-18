@@ -130,12 +130,13 @@ public sealed class GuiWindow : IGuiScope
 
 	public IEnumerable<GuiWindow> All => Children.SelectMany( x => x.All ).Prepend( this );
 
+	/// <summary>Whether <see cref="Tick"/> would run at this time.</summary>
+	internal bool WouldTick( float time ) => time - lastTime >= 16;
+
 	/// <summary>
 	/// Runs it at the GUI's time, as Doom3.exe's window Time does: at most every 16 ms, first what's bound to
 	/// expressions, then <c>onEvent</c>, transitions, the timeline, and then the windows inside it.
 	/// </summary>
-	internal bool WouldTick( float time ) => time - lastTime >= 16;
-
 	/// <returns>Whether it ran (it may have changed).</returns>
 	public bool Tick( float time )
 	{
@@ -694,7 +695,7 @@ public sealed class GuiWindow : IGuiScope
 
 	// ---- Edit fields: what's drawn sets how far the text can scroll.
 
-	/// <summary>The edit field's text as it last laid it out, which puts it back at its top when its length changes (Draw 0x524170).</summary>
+	/// <summary>The length of the edit field's text as it last laid it out, which puts it back at its top when its length changes (Draw 0x524170).</summary>
 	int editTextLength = -1;
 
 	/// <summary>

@@ -41,6 +41,7 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	public const float BerserkSpeed = 1.7f, BerserkProjectileDamage = 2, BerserkMeleeDamage = 30, BerserkMeleeDistance = 2;
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeLocal = new( "Doom3Powers.UpdateLocal" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeHost = new( "Doom3Powers.UpdateHost" );
 
 	/// <summary>
 	/// Artifacts that have been taken out at least once, or whose synced mask has been on here (one carried but never taken
@@ -83,10 +84,10 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	}
 
 	/// <summary>
-	/// On the host: the powers by player. The game's powerups are the player's (idPlayer::GivePowerUp, d3xp 0x10092E80), so
-	/// they run out on time whatever becomes of the artifact that gave them. They used to be kept in that artifact, which
-	/// alone ran them out and copied the result to the others its holder carried: dropped mid-power, it had no inventory
-	/// to copy to, and the ones carried kept the power for good.
+	/// On the host: the powers by player. The game's powerups belong to the player (idPlayer::GivePowerUp, d3xp 0x10092E80),
+	/// so they run out on time whatever becomes of the artifact that gave them. Keeping them in the artifact instead breaks
+	/// when it's dropped mid-power: it has no inventory left to copy the end to, and the artifacts still carried keep the
+	/// power for good.
 	/// </summary>
 	readonly Dictionary<GameObject, Owned> owned = [];
 
@@ -159,8 +160,6 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 			anyOn |= mask != 0;
 		}
 	}
-
-	static readonly Sandbox.Diagnostics.ProfileScope ScopeHost = new( "Doom3Powers.UpdateHost" );
 
 	/// <summary>The powers on for whoever <paramref name="actor"/> is (its artifacts' synced mask), as bits by number.</summary>
 	public static int PowersOf( GameObject actor )

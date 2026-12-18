@@ -61,6 +61,9 @@ public sealed partial class Doom3Weapon
 	}
 
 	readonly List<Doom3WeaponScreen> screens = [];
+	Model bonesOf;
+	int[] screenBones = [];
+	int lightBone = -1;
 
 	/// <summary>A screen for each GUI surface of the view model's mesh, from the mesh and its materials.</summary>
 	void CreateScreens( GameObject viewModel, string mesh )
@@ -189,10 +192,6 @@ public sealed partial class Doom3Weapon
 		if ( on && guiLightRecord.Active )
 			guiLightRecord.RewriteIfMoved();
 	}
-
-	Model bonesOf;
-	int[] screenBones = [];
-	int lightBone = -1;
 
 	/// <summary>A bone by name, whatever its case: the meshes name the light's joint "guilight", the game asks for "guiLight".</summary>
 	static BoneCollection.Bone FindBone( BoneCollection bones, string name )

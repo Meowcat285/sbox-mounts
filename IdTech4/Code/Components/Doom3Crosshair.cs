@@ -6,8 +6,10 @@ namespace IdTech4;
 
 /// <summary>
 /// The local player's crosshair while a Doom 3 weapon is held: the game's own <c>guis/cursor.gui</c> of the weapon's game
-/// (Resurrection of Evil's adds the grabber's spinner), run and drawn as the mount draws other GUIs. Facts, from the games'
-/// gamex86.dll (addresses base's unless d3xp's):
+/// (Resurrection of Evil's adds the grabber's spinner), run and drawn as the mount draws other GUIs.
+/// </summary>
+/// <remarks>
+/// Facts, from the games' gamex86.dll (addresses base's unless d3xp's):
 /// <list type="bullet">
 /// <item>The player's spawn (0x10085b92..0x10085be3) sets the cursor GUI's state talkcursor 0, combatcursor "1", itemcursor
 /// "0", guicursor "0"; base sets combatcursor nowhere else.</item>
@@ -27,7 +29,7 @@ namespace IdTech4;
 /// Not done: the "hitTime" named event (idPlayer 0x10077160 sends it when the player's attack hurts something: the
 /// red flash), and talkcursor (no characters to talk to here). In third person the GUI is moved to where the weapon
 /// aims, as Sandbox's crosshairs are (the game has no third-person crosshair).
-/// </summary>
+/// </remarks>
 public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 {
 	const string GuiFile = "guis/cursor.gui";

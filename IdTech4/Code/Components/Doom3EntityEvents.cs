@@ -337,13 +337,16 @@ static class Doom3EntityEvents
 	}
 
 	/// <summary>
-	/// The spawn classes whose Hide also takes their clip model out of collision (base gamex86.dll, vtable slot 18):
-	/// idStaticEntity 0x10050210 (with idFuncEmitter and idFuncSplat, which keep it), idMoveable 0x1005acd0 (with idBarrel,
-	/// idExplodingBarrel), idMover 0x1005acd0 (with idElevator), and idDoor 0x1005eda0. Every other class has idEntity::Hide
-	/// (0x10024320), which only stops it being drawn: a hidden trigger is still touched, a hidden func_rotating is still
-	/// solid. Their Show puts the contents back (idStaticEntity 0x10052f80 if "solid", idMover 0x1005c5a0 if "solid", idMoveable
-	/// 0x10057a10 unless "nonsolid"), which is how the map built their colliders in the first place.
+	/// The spawn classes whose Hide also takes their clip model out of collision. Every other class's Hide only stops it
+	/// being drawn: a hidden trigger is still touched, a hidden func_rotating is still solid.
 	/// </summary>
+	/// <remarks>
+	/// Base gamex86.dll, vtable slot 18: idStaticEntity 0x10050210 (with idFuncEmitter and idFuncSplat, which keep it),
+	/// idMoveable 0x1005acd0 (with idBarrel, idExplodingBarrel), idMover 0x1005acd0 (with idElevator), and idDoor
+	/// 0x1005eda0. Every other class has idEntity::Hide (0x10024320). The listed classes' Show puts the contents back
+	/// (idStaticEntity 0x10052f80 if "solid", idMover 0x1005c5a0 if "solid", idMoveable 0x10057a10 unless "nonsolid"),
+	/// which is how the map built their colliders in the first place.
+	/// </remarks>
 	static readonly HashSet<string> nonSolidWhenHidden = new( StringComparer.Ordinal )
 	{
 		"idStaticEntity", "idFuncEmitter", "idFuncSplat", "idMoveable", "idBarrel", "idExplodingBarrel", "idMover", "idElevator", "idDoor"
@@ -375,13 +378,15 @@ static class Doom3EntityEvents
 
 	/// <summary>
 	/// Shows or hides the entity on this machine only, once per change; the host goes through
-	/// <see cref="Doom3EntitySync.Hide"/>, which calls this. Showing turns on what hiding turns off. A map light is left to
-	/// its <see cref="Doom3Light"/>: idLight's Hide (0x1004eca0) puts it at level 0 and its Show (0x1004ed30) turns it on,
-	/// whatever <c>start_off</c> said, which the host does and sends (or every machine, for one that
-	/// <paramref name="starts"/> hidden). A rigidbody's motion stops while it's hidden: the game's moveable keeps its physics
-	/// but has no contents, and the engine's body would fall through the world without its collider. A hidden door's
-	/// trigger is off too (idDoor::Hide disables its team's triggers).
+	/// <see cref="Doom3EntitySync.Hide"/>, which calls this. Showing turns on what hiding turns off.
 	/// </summary>
+	/// <remarks>
+	/// A map light is left to its <see cref="Doom3Light"/>: idLight's Hide (0x1004eca0) puts it at level 0 and its Show
+	/// (0x1004ed30) turns it on, whatever <c>start_off</c> said, which the host does and sends (or every machine, for one
+	/// that <paramref name="starts"/> hidden). A rigidbody's motion stops while it's hidden: the game's moveable keeps its
+	/// physics but has no contents, and the engine's body would fall through the world without its collider. A hidden
+	/// door's trigger is off too (idDoor::Hide disables its team's triggers).
+	/// </remarks>
 	internal static void SetHidden( Doom3Entity entity, bool hidden, bool starts = false )
 	{
 		if ( !entity.IsValid() || entity.IsHidden == hidden )
@@ -405,8 +410,11 @@ static class Doom3EntityEvents
 
 /// <summary>
 /// The game's signals (doom_defs.script's <c>SIG_*</c>), which a script waits for with <c>sys.onSignal</c> (see
-/// <see cref="ScriptRuntime.Signal"/>), and what raises each in base gamex86.dll (every caller of idEntity::Signal,
-/// 0x1001ef40, by the signal it pushes) and in the mount:
+/// <see cref="ScriptRuntime.Signal"/>).
+/// </summary>
+/// <remarks>
+/// What raises each in base gamex86.dll (every caller of idEntity::Signal, 0x1001ef40, by the signal it pushes) and in
+/// the mount:
 /// <list type="bullet">
 /// <item><c>SIG_TOUCH</c> (0): idEntity::TouchTriggers (0x1001f323, in the function idActivator's Think calls to touch
 /// triggers) on each trigger touched, idPlayer's override of vtable slot 30 (0x100714a8; idEntity's returns false and takes a
@@ -423,7 +431,7 @@ static class Doom3EntityEvents
 /// <item><c>SIG_MOVER_POS1</c> to <c>SIG_MOVER_2TO1</c> (6 to 9): idMover_Binary::SetMoverState (0x1005b220, and the team
 /// loop 0x1005b550) on each door of a team as it's closed, open, opening or closing.</item>
 /// </list>
-/// </summary>
+/// </remarks>
 static class Doom3Signal
 {
 	public const int Touch = 0, Use = 1, Trigger = 2, Removed = 3, Damage = 4, Blocked = 5, MoverPos1 = 6, MoverPos2 = 7, Mover1To2 = 8, Mover2To1 = 9;

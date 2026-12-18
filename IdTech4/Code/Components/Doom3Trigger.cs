@@ -340,6 +340,9 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 	/// <summary>Its box, in its own space.</summary>
 	[Property] public BBox Box { get; set; }
 
+	/// <summary>What touched it this tick, each set off once; kept, not made each tick.</summary>
+	readonly HashSet<GameObject> seen = [];
+
 	public void Activate( GameObject activator ) => On = !On;
 
 	protected override void SetTouchable( bool touchable ) => On = touchable;
@@ -369,9 +372,6 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 		}
 		seen.Clear();
 	}
-
-	/// <summary>What touched it this tick, each set off once; kept, not made each tick.</summary>
-	readonly HashSet<GameObject> seen = [];
 
 	/// <summary>
 	/// Starts the call function for what touched it. The game's CallFunction( other, function ) puts the toucher where a
@@ -497,8 +497,8 @@ public sealed class Doom3Rotating : Component, IDoom3Activatable
 /// <summary>
 /// The players in a trigger, kept by the game object that came in. The engine's enter and exit for a game object come with
 /// its first collider in and its last out; its per-collider ones don't, and a PlayerController has two colliders (body
-/// capsule and feet box), so a player whose capsule left while their feet stayed in used to be dropped and not come back
-/// until they walked out and in again. A player is in it while any object of theirs is.
+/// capsule and feet box). Going by those, a player whose capsule left while their feet stayed in would be dropped and not
+/// come back until they walked out and in again. A player is in it while any object of theirs is.
 /// </summary>
 sealed class Doom3TouchingPlayers
 {

@@ -29,6 +29,8 @@ public sealed partial class Doom3Weapon
 	/// <summary>On the host: what was made for whom, by the caller's connection and the stand-in's number.</summary>
 	static readonly Dictionary<(Guid Caller, int Id), Doom3Entity> spawnedFor = [];
 
+	static int spawnedForSweepAt = 64;
+
 	/// <summary>What a weapon's script holds of an entity it spawned.</summary>
 	sealed class SpawnedStandIn : IScriptEventHandler
 	{
@@ -164,16 +166,16 @@ public sealed partial class Doom3Weapon
 			{
 				PruneSpawnedFor();
 				// The caller read at the start: building the entity calls RPCs, and calling one sets Rpc.Caller to this
-				// machine without putting it back (Rpc.PreCall in sbox-public), so a client's spawn was filed under the host.
+				// machine without putting it back (Rpc.PreCall in sbox-public), so a client's spawn would be filed under the host.
 				spawnedFor[(caller?.Id ?? Guid.Empty, id)] = entity;
 			}
 		}
 	}
 
 	/// <summary>
-	/// Drops the entries of entities that are gone. Only a script's own <c>remove</c> took them out before, and what's
-	/// removed otherwise (an explosion that ends itself, a new map, the caller leaving) stayed for the session. Swept when the
-	/// table has doubled since the last sweep, so it costs little per spawn.
+	/// Drops the entries of entities that are gone. Otherwise only a script's own <c>remove</c> takes them out, and what's
+	/// removed another way (an explosion that ends itself, a new map, the caller leaving) would stay for the session. Swept
+	/// when the table has doubled since the last sweep, so it costs little per spawn.
 	/// </summary>
 	static void PruneSpawnedFor()
 	{
@@ -184,8 +186,6 @@ public sealed partial class Doom3Weapon
 				spawnedFor.Remove( key );
 		spawnedForSweepAt = Math.Max( 64, spawnedFor.Count * 2 );
 	}
-
-	static int spawnedForSweepAt = 64;
 
 	/// <summary>Whether a client's spawn request is one its weapon's script could make (see <see cref="HostSpawn"/>).</summary>
 	static bool MaySpawn( Scene scene, IdTech4Mount game, Connection caller, Dictionary<string, string> keys )

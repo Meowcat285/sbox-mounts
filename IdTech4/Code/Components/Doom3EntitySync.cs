@@ -3,7 +3,10 @@ namespace IdTech4;
 /// <summary>
 /// Carries what happens to a Doom 3 map's entities from the host to the clients. Every machine builds the map itself
 /// (none of its objects is a network object, see <c>MapBuilder</c>), so an entity is known by its
-/// <see cref="Doom3Entity.Number"/>, which is the same everywhere, and only what changes is sent:
+/// <see cref="Doom3Entity.Number"/>, which is the same everywhere, and only what changes is sent.
+/// </summary>
+/// <remarks>
+/// What's sent:
 /// <list type="bullet">
 /// <item>Where an entity is and what it's bound to, compared on the host each fixed update with what was last sent.
 /// Left out are those that never move (static), those that were or were in a network object when they spawned (the
@@ -21,10 +24,10 @@ namespace IdTech4;
 /// A message (<see cref="Doom3Entity.ReceiveSync"/>) is a byte, 1 for the whole state for a client that joined (then
 /// the host's frame count, a long, and the scene time it reached it at, a double) or 0 for changes (then the host's scene
 /// time, a double, that the message is of, see <see cref="Stamp"/>, and its game time in seconds, a double, that movers
-/// were placed at and that clients play positions back by), then which of the host's map loads it's of (an int, see below), then records,
-/// each a tag byte and its data, up to a 0 tag: 1, where an
-/// entity is: its number (int), its master's number (int, -1 for none), position (3 floats) and rotation (x, y, z, w
-/// floats), in its master's space or else the world's; 2, hidden: number, then 1 or 0 (byte); 3, removed: number; 4,
+/// were placed at and that clients play positions back by), then which of the host's map loads it's of (an int, see
+/// below), then records, each a tag byte and its data, up to a 0 tag: 1, where an entity is: its number (int), its
+/// master's number (int, -1 for none), position (3 floats) and rotation (x, y, z, w floats), in its master's space or
+/// else the world's; 2, hidden: number, then 1 or 0 (byte); 3, removed: number; 4,
 /// rotater: number, on (byte), seconds turned (float) by a frame (long); 5, a GUI's history (see
 /// <see cref="Doom3Gui.WriteHistory"/>); 6, the game clock: the host's frame count (long) and the scene time it reached it
 /// at (double); 7, an entity's shader parms: number, then its state as bytes with their count (see
@@ -57,7 +60,7 @@ namespace IdTech4;
 /// another map), so they drop theirs too. A client with no MapInstance (a mount scene played directly, see
 /// <see cref="Doom3MapSource"/>) can't follow; its host can't change maps without changing scenes either.
 /// </para>
-/// </summary>
+/// </remarks>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 {
 	/// <summary>
@@ -272,6 +275,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	bool awaiting;
 	RealTimeSince awaitingSince;
 
+	/// <summary>Where each key change queued for the next message is in the queue (see <see cref="QueueKey"/>).</summary>
+	readonly Dictionary<(int Number, string Key), int> queuedKeys = [];
+
+	/// <summary>Entities whose parms or light state is queued for the next message, so it's queued once (see <see cref="QueueState"/>).</summary>
+	readonly HashSet<(byte Tag, int Number)> queuedStates = [];
+
 	/// <summary>On the host: when the game clock was last sent, in scene time.</summary>
 	double clockSent = double.NegativeInfinity;
 
@@ -299,7 +308,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// (<see cref="gameRate"/>), a little faster or slower to stay <see cref="PlaybackLead"/> behind the newest message, and
 	/// slowing down toward a stop as that runs out. It never goes back, past the newest message or (while anything is
 	/// played back) jumps, so a lift never goes faster than about its own speed and never jumps under its rider; when the
-	/// host or this machine lags it only goes slower or waits. Stamped by the host's scene time, an irregular slow host
+	/// host or this machine lags it only goes slower or waits. Stamped by the host's scene time instead, an irregular slow host
 	/// (frames up to 410 ms, game time 10 to 16% of scene time) had a client's lift play at 7 units a second and then over
 	/// 100 in bursts, and its rider 19 units into the platform.
 	/// </summary>
@@ -718,13 +727,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		sync.QueueKey( entity.Number, key, value );
 	}
 
-	/// <summary>Where each key change queued for the next message is in the queue (see <see cref="QueueKey"/>).</summary>
-	readonly Dictionary<(int Number, string Key), int> queuedKeys = [];
-
 	/// <summary>
 	/// Queues a key change, once per entity and key a message: a script that sets a GUI parm to a new value every frame
-	/// (setGuiParm keeps <c>gui_</c> keys as the entity's) queued one change a frame, ~60 in each message at a 60 Hz script
-	/// frame against 50 messages a second. A later value overwrites the one queued.
+	/// (setGuiParm keeps <c>gui_</c> keys as the entity's) would otherwise queue one change a frame, ~60 in each message at
+	/// a 60 Hz script frame against 50 messages a second. A later value overwrites the one queued.
 	/// </summary>
 	void QueueKey( int number, string key, string value )
 	{
@@ -801,14 +807,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		QueueState( LightTag, entity.Number, light );
 	}
 
-	/// <summary>Entities whose parms or light state is queued for the next message, so it's queued once (see <see cref="QueueState"/>).</summary>
-	readonly HashSet<(byte Tag, int Number)> queuedStates = [];
-
 	/// <summary>
-	/// Queues an entity's shader parms or light state, written when the message is (<see cref="WriteState"/>): map scripts
-	/// set them every frame in loops (doom_util.script's fadeOutEnt, setColor each frame; map_hellhole.script, four
-	/// setShaderParm a frame on one entity), and each call queued a whole state, sent even when nothing had changed. Now an
-	/// entity's state goes once per message, as it is then, and not at all if it's what clients were last sent.
+	/// Queues an entity's shader parms or light state, written when the message is (<see cref="WriteState"/>). An entity's
+	/// state goes once per message, as it is then, and not at all if it's what clients were last sent: map scripts set them
+	/// every frame in loops (doom_util.script's fadeOutEnt, setColor each frame; map_hellhole.script, four setShaderParm a
+	/// frame on one entity), and queueing a whole state per call would send it even when nothing had changed.
 	/// </summary>
 	void QueueState( byte tag, int number, Component source )
 	{
@@ -1014,15 +1017,18 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// <summary>
 	/// On the host: the scene time a fixed update's message is stamped with, which clients follow the host's clock by
 	/// (<see cref="HostNow"/>) and take its game rate against (positions are played back by the message's game time since
-	/// package 5e, see <see cref="playback"/>). Movers are sent where
-	/// they are at the step's game time, and game time leaves out scene time the physics never ran while the host is too
-	/// slow (<see cref="Doom3ScriptSystem.DroppedTime"/>): at 10 frames a second its two steps a frame are 20 ms apart in game
-	/// time but 20 then 80 ms apart in scene time, so stamped with scene time a client played a lift back at full speed and
-	/// then a quarter of it, by turns, and threw its rider. So the stamp is the step's game clock (scene time less what was
-	/// taken out, even from step to step) plus what was taken out added back smoothly: it follows scene time on average, as
-	/// clients' clocks need, and goes on evenly, so a lift is played back at an even (slower) speed. While nothing is taken
-	/// out (normal speed, and single hitches, which game time doesn't leave out) it's the scene time itself.
+	/// package 5e, see <see cref="playback"/>).
 	/// </summary>
+	/// <remarks>
+	/// Movers are sent where they are at the step's game time, and game time leaves out scene time the physics never ran
+	/// while the host is too slow (<see cref="Doom3ScriptSystem.DroppedTime"/>): at 10 frames a second its two steps a frame
+	/// are 20 ms apart in game time but 20 then 80 ms apart in scene time, so stamped with scene time a client played a lift
+	/// back at full speed and then a quarter of it, by turns, and threw its rider. So the stamp is the step's game clock
+	/// (scene time less what was taken out, even from step to step) plus what was taken out added back smoothly: it follows
+	/// scene time on average, as clients' clocks need, and goes on evenly, so a lift is played back at an even (slower)
+	/// speed. While nothing is taken out (normal speed, and single hitches, which game time doesn't leave out) it's the
+	/// scene time itself.
+	/// </remarks>
 	double Stamp( double now )
 	{
 		double dropped = Doom3ScriptSystem.Get( Scene )?.DroppedTime ?? 0;
@@ -1850,10 +1856,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// <summary>
 	/// Before each physics step on a client: what's being played back is put where it was at the host game time that this
 	/// step falls on (the playback time moved on at <see cref="playRate"/> by this machine's scene time since the last frame,
-	/// less what its physics skipped, see <see cref="SkippedTime"/>), so that its collider (a
-	/// keyframed body, moved to wherever the object is at each step) goes at an even speed and carries the player standing
-	/// on it, as <see cref="Doom3Mover.PlaceForPhysics"/> does on the host. The frame then puts it where
-	/// <see cref="Interpolate"/> has it.
+	/// less what its physics skipped, see <see cref="SkippedTime"/>), so that its collider (a keyframed body, moved to
+	/// wherever the object is at each step) goes at an even speed and carries the player standing on it, as
+	/// <see cref="Doom3Mover.PlaceForPhysics"/> does on the host. The frame then puts it where <see cref="Interpolate"/> has
+	/// it.
 	/// </summary>
 	SteppedClock playbackClock;
 

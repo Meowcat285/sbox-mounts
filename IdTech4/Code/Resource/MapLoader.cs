@@ -248,12 +248,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>
 	/// The map's own tone mapping, for every camera: the engine's <see cref="Tonemapping"/> in its <c>Linear</c> mode with no
 	/// auto exposure, in a post-process volume that covers everything (which is what makes a game's default tone mapping,
-	/// such as Sandbox's <c>DefaultTonemapping</c>, step aside). The game wrote its framebuffer's bytes as they were shown,
-	/// clamped and with no curve; a filmic curve with auto exposure (Sandbox's default: AgX, exposure 1 to 3) took the dark
-	/// rooms and everything unlit in them down to near black: on Alpha Labs 1 at dhewm3's camera the mount's frames were
-	/// half as bright as the game's (11 against 33 mean) and the shotgun's smoke, 15/255 in the game, came out 0 to 2. With
-	/// this the frames are 20 to 29 against the game's 21 to 33 and the smoke 14.
+	/// such as Sandbox's <c>DefaultTonemapping</c>, step aside).
 	/// </summary>
+	/// <remarks>
+	/// The game writes its framebuffer's bytes as they're shown, clamped and with no curve. A filmic curve with auto exposure
+	/// (Sandbox's default: AgX, exposure 1 to 3) takes the dark rooms and everything unlit in them down to near black: on
+	/// Alpha Labs 1 at dhewm3's camera the mount's frames were half as bright as the game's (11 against 33 mean) and the
+	/// shotgun's smoke, 15/255 in the game, came out 0 to 2. With this the frames are 20 to 29 against the game's 21 to 33
+	/// and the smoke 14.
+	/// </remarks>
 	static void AddTonemapping( GameObject world )
 	{
 		var go = new GameObject( world, true, "tone mapping" );
@@ -272,12 +275,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// that join: what it names (models and light records made for the map, and their bindless indices) is only on the
 	/// machine that made it. What happens to entities reaches clients through <see cref="Doom3EntitySync"/>.
 	/// <para>
-	/// Two exceptions are network objects: the item pickups cloned from the mount's prefabs that aren't bound to anything, which already are, and a
-	/// prop that rolls around (a Rigidbody) that isn't bound to anything and has nothing bound to it, as the engine's
-	/// MapInstance does for <c>prop_physics</c>: the host's MapInstance spawns it on the network and clients drop their
-	/// own copy, so the host's physics moves it everywhere. Its model is a <c>mount://</c> path, which clients load
-	/// themselves. A prop that's bound, or has something bound to it, stays local, and the host moves it on clients through
-	/// <see cref="Doom3EntitySync"/> (their copies don't simulate).
+	/// Two exceptions are network objects: the item pickups cloned from the mount's prefabs that aren't bound to anything,
+	/// which already are, and a prop that rolls around (a Rigidbody) that isn't bound to anything and has nothing bound to
+	/// it, as the engine's MapInstance does for <c>prop_physics</c>: the host's MapInstance spawns it on the network and
+	/// clients drop their own copy, so the host's physics moves it everywhere. Its model is a <c>mount://</c> path, which
+	/// clients load themselves. A prop that's bound, or has something bound to it, stays local, and the host moves it on
+	/// clients through <see cref="Doom3EntitySync"/> (their copies don't simulate).
 	/// </para>
 	/// </summary>
 	void SetNetworkModes( Scene scene )
@@ -500,7 +503,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			probe.Bounds = bounds.Translate( -origin );
 			// What tells the surface shader these are the mount's own and not light the scene gives (its SceneAmbient leaves
 			// them out, so Doom 3's maps keep their darkness). The same for all of them, so they sort among themselves by
-			// size as they did at 0.
+			// size as they would at 0.
 			probe.Priority = Doom3ProbePriority;
 			// Far enough to see across its own box from anywhere in it.
 			probe.ZFar = MathF.Max( probe.ZFar, bounds.Size.Length );
@@ -552,7 +555,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		kept.Add( sky );
 		var skybox = world.AddComponent<SkyBox2D>();
-		skybox.SkyMaterial = sky;		// What's lit by it is lit by the map's lights in the game.
+		skybox.SkyMaterial = sky;
+		// What's lit by it is lit by the map's lights in the game.
 		skybox.SkyIndirectLighting = false;
 		skybox.Tint = IdTech4Mount.SkyTint( decl );
 	}
@@ -582,7 +586,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	/// <summary>
 	/// Whether a surface's material casts shadows. One with neither a declaration nor an image is drawn invisible
-	/// (MeshBuilder takes the mount's invisible material for it), so it casts none; before, it threw and the whole map failed.
+	/// (MeshBuilder takes the mount's invisible material for it), so it casts none; throwing for it would fail the whole map.
 	/// </summary>
 	bool CastsShadows( string material ) => Decls.FindMaterial( material ) is { CastsShadows: true };
 
@@ -1147,11 +1151,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// The parms of a model drawn as it is (one that moves, is skinned or has a skin), which the batched path bakes into a
 	/// model of its own instead. If any of its materials (its skin's, index for index) reads parms and the entity's aren't
 	/// the defaults, it gets its <see cref="Doom3ShaderParms"/> now, which draws them from its keys when the scene starts,
-	/// on every machine. Without it such a model drew with the default parms until something changed them at run time,
-	/// e.g. a door's lock light (<c>doorlocklightg</c>, green when parm 7 is 1) red where the game draws it green (package
-	/// D1). Not material overrides by the parms' names: the scene is saved and loaded again, and finds overrides by name,
-	/// which the mount only knows for the declared materials.
+	/// on every machine.
 	/// </summary>
+	/// <remarks>
+	/// Without it such a model draws with the default parms until something changes them at run time, e.g. a door's lock
+	/// light (<c>doorlocklightg</c>, green when parm 7 is 1) red where the game draws it green (package D1). Not material
+	/// overrides by the parms' names: the scene is saved and loaded again, and finds overrides by name, which the mount only
+	/// knows for the declared materials.
+	/// </remarks>
 	void BakeParms( MapEntity entity, GameObject go, ModelRenderer renderer )
 	{
 		if ( renderer.Model is not { } model || ParmsOf( entity ).Select( ( x, i ) => x == Expression.DefaultParm( i ) ).All( x => x ) )
@@ -1276,11 +1283,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>
-	/// Gives what a model entity draws after everything else (heat haze) models of their own, as children of what's
+	/// Puts what a model entity draws after everything else (heat haze) into models of their own, as children of what's
 	/// made of it, with bounds that are <see cref="MapBatches.Everywhere"/>: the engine copies the screen once, for the
 	/// first thing that reads it, so what reads it has to be drawn last (see <see cref="MapBatches.BuildPostProcess"/>).
-	/// Without this, haze on something far off (the dropships in Mars City 1) took the copy before nearer decals were
-	/// drawn, and glass in front of them lost them, unless the far thing was out of view.
+	/// Without this, haze on something far off (the dropships in Mars City 1) takes the copy before nearer decals are
+	/// drawn, and glass in front of them loses them, unless the far thing is out of view.
 	/// What's animated is followed bone by bone: every such surface in the game's skinned meshes is moved by one joint.
 	/// Gives whether the model's own renderer has to leave those surfaces out (<see cref="MeshBuilder.GroupWithoutLast"/>).
 	/// </summary>
@@ -1345,8 +1352,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// light, or not at all. The game's shadows come from surfaces that face away from the light as well as those that face it:
 	/// Mars City 1's lounge (dhewm3, light_4833 alone, its point 1500 units out behind the window wall, where the map has no
 	/// faces that face it) has its walls and the window pillars' room faces dark and its floor lit only through the windows.
-	/// The engine's shadow maps draw only the faces that face the light unless told to draw both, so its light came through
-	/// those walls (F6). Both faces cost the engine (S2), so only what <see cref="ShadowFaces"/> finds needs them gets them.
+	/// The engine's shadow maps draw only the faces that face the light unless told to draw both, which lets that light
+	/// through those walls (F6). Both faces cost the engine (S2), so only what <see cref="ShadowFaces"/> finds needs them gets them.
 	/// </summary>
 	internal static ModelRenderer.ShadowRenderType ShadowsOf( bool casts, bool twoSided ) =>
 		!casts ? ModelRenderer.ShadowRenderType.Off

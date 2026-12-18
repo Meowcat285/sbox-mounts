@@ -13,6 +13,11 @@ public sealed class ScriptPreprocessor
 	readonly Dictionary<string, Macro> macros = new( StringComparer.Ordinal );
 	readonly List<ScriptToken> output = [];
 
+	/// <summary>
+	/// The path of each file read, by the name without its folder that its tokens carry, so its text can be found again.
+	/// </summary>
+	public Dictionary<string, string> Paths { get; } = new( StringComparer.OrdinalIgnoreCase );
+
 	/// <param name="readFile">The text of a file by its path in the game, or null if there's no such file.</param>
 	public ScriptPreprocessor( Func<string, string> readFile ) => this.readFile = readFile;
 
@@ -48,11 +53,6 @@ public sealed class ScriptPreprocessor
 		Paths.TryAdd( name, path );
 		Process( ScriptLexer.Read( text, name ), depth );
 	}
-
-	/// <summary>
-	/// The path of each file read, by the name without its folder that its tokens carry, so its text can be found again.
-	/// </summary>
-	public Dictionary<string, string> Paths { get; } = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>The game names files in its errors without their folders.</summary>
 	static string ShortName( string path ) => path[(path.LastIndexOf( '/' ) + 1)..];
@@ -293,7 +293,7 @@ public sealed class ScriptPreprocessor
 
 	/// <summary>
 	/// <c>*</c> and <c>/</c> before <c>+</c> and <c>-</c>: dhewm3 (`review2\probes\preif`) took <c>#if 2 + 3 * 4 == 14</c>
-	/// and <c>#if 8 - 4 / 2 == 6</c> as true. They were left to right here (20 and 2).
+	/// and <c>#if 8 - 4 / 2 == 6</c> as true. Left to right they'd be 20 and 2.
 	/// </summary>
 	static float Product( List<ScriptToken> t, ref int p )
 	{

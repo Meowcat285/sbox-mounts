@@ -149,7 +149,7 @@ float g_flBlendsAlpha < Default( 0.0 ); UiGroup( "Doom 3,10/71" ); >;
 
 // The game's framebuffer was gamma, and its numbers are too: the bytes it wrote are what was shown. The engine encodes what
 // it draws as sRGB on the way out (piecewise: linear below 0.0031308), so colours are turned linear by the exact inverse,
-// and the byte shown is the game's. A plain power of 2.2 instead showed every dark value darker than the game (0.02 as
+// and the byte shown is the game's. A plain power of 2.2 instead shows every dark value darker than the game (0.02 as
 // 1/255 instead of 5), the darker the more. Lights' colours are still raised to 2.2 (MapLoader.Linear): that's a light's
 // strength, not a byte shown.
 #define GAMMA 2.2
@@ -610,7 +610,7 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 
 	// Taken in uniform control flow, for the shadows and the light images' gradients. Shadow maps are read from a little
 	// off the surface, along the interpolated vertex normal as the engine's own shading does (lighting.slangh's
-	// ShadowReceiverNormal): the triangle's own normal moved each triangle a different way, which cut the edge of a shadow
+	// ShadowReceiverNormal): the triangle's own normal moves each triangle a different way, which cuts the edge of a shadow
 	// into triangles on low-poly models (the view weapons' hands in the player's shadow). Turned to the triangle's side,
 	// for the backs of two-sided surfaces.
 	float3 vFaceNormalWs = ComputeShadowReceiverNormal( vPositionWs );
@@ -662,7 +662,7 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			// Outside its box (a point light's) or its pyramid between start and end (a projected one's) the game lights
 			// nothing (LightPlanes.TryProject; dhewm3 draws Mars City 1's hangar light_5253 nowhere in the start room, which
 			// is outside its box). The images are sampled clamped, so without this a light whose image isn't black at its
-			// edges lit everything in the engine light's sphere around it, which is far bigger than the box.
+			// edges lights everything in the engine light's sphere around it, which is far bigger than the box.
 			float2 st = float2( s, t ) / q;
 			if ( any( st < 0.0 ) || any( st > 1.0 ) || f < 0.0 || f > 1.0 )
 				continue;
@@ -742,8 +742,7 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 /// one, else the cube map probes' diffuse blended with the scene's ambient colour by its alpha; DDGI over either.
 /// Doom 3's own maps have none of these (no probe volume, no DDGI, no ambient light, the sky's indirect light off), so
 /// there it is zero and they stay as dark as the game. Their only cube maps are the realtime ones the mount puts in each
-/// area for the engine's own shading, which the game never had: those are known by
-/// their priority and left out.
+/// area for the engine's own shading, which the game never had: those are known by their priority and left out.
 float3 SceneAmbient( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs )
 {
 	float3 ambient;

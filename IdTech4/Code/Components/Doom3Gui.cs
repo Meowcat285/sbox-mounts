@@ -42,16 +42,17 @@ public interface IDoom3GuiCommands
 /// windows, run by its own time. The object is placed so that the panel covers the GUI's 640 by 480 (see
 /// <c>MapBuilder.AddGuis</c>). Only its file and the state the entity gives it are saved; the rest is made when it's
 /// enabled. Like the game, it only runs while it could be seen: nearer than <see cref="DrawDistance"/> and in front.
-/// <para>
-/// Players use it as in Doom 3 (<see cref="Doom3GuiFocus"/>): looking at it from near enough focuses it and puts the
-/// cursor where they look, and use clicks (Sandbox's way; attack stays the weapon's). In multiplayer there's one GUI for everyone: whatever happens to it
-/// goes to the host, which runs it, carries out the commands its scripts give (scripts run on the host only) and sends it
-/// on to every client, whose copy runs it too, so they stay the same. The host also keeps what happened to it (the last
-/// value of each state name, and the other events in order, up to <see cref="HistoryLimit"/>), which a client that joins
-/// later replays on its copy, states first. That's an approximation: a GUI's time only runs while a machine draws it,
-/// so copies were never exactly in step, and what was dropped from a long history is lost.
-/// </para>
 /// </summary>
+/// <remarks>
+/// Players use it as in Doom 3 (<see cref="Doom3GuiFocus"/>): looking at it from near enough focuses it and puts the
+/// cursor where they look, and use clicks (Sandbox's way; attack stays the weapon's). In multiplayer there's one GUI for
+/// everyone: whatever happens to it goes to the host, which runs it, carries out the commands its scripts give (scripts
+/// run on the host only) and sends it on to every client, whose copy runs it too, so they stay the same. The host also
+/// keeps what happened to it (the last value of each state name, and the other events in order, up to
+/// <see cref="HistoryLimit"/>), which a client that joins later replays on its copy, states first. That's an
+/// approximation: a GUI's time only runs while a machine draws it, so copies were never exactly in step, and what was
+/// dropped from a long history is lost.
+/// </remarks>
 [Title( "Doom 3 GUI" ), Category( "Doom 3" ), Icon( "tv" )]
 public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 {
@@ -99,6 +100,16 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	/// </summary>
 	[Property] public float MinScreenSize { get; set; } = 16;
 
+	/// <summary>
+	/// Whether the sound inside its videos is played, from the middle of the GUI (where the object is). Doom 3 never plays
+	/// it (Doom3.exe skips RoQ sound chunks), and only id's and Nerve's logos have any; the game plays videos' sound from
+	/// sound shaders.
+	/// </summary>
+	[Property] public bool PlayVideoSound { get; set; } = true;
+
+	/// <summary>How loud the sound of its videos is.</summary>
+	[Property, Range( 0, 1 )] public float VideoVolume { get; set; } = 1;
+
 	/// <summary>The running GUI, once it's been made.</summary>
 	public GuiInstance Gui { get; private set; }
 
@@ -129,15 +140,6 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 	/// <summary>The connections that have it focused, on the host: it's active while any has.</summary>
 	readonly HashSet<Guid> focusedBy = [];
-
-	/// <summary>
-	/// Whether the sound inside its videos is played, from the middle of the GUI (where the object is). Doom 3 never plays it (Doom3.exe skips
-	/// RoQ sound chunks), and only id's and Nerve's logos have any; the game plays videos' sound from sound shaders.
-	/// </summary>
-	[Property] public bool PlayVideoSound { get; set; } = true;
-
-	/// <summary>How loud the sound of its videos is.</summary>
-	[Property, Range( 0, 1 )] public float VideoVolume { get; set; } = 1;
 
 	internal IdTech4Mount GameMount => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
 
@@ -633,8 +635,9 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 	/// <summary>
 	/// On the host: script state values waiting to go to clients, by name, and the order they were first set in. Map scripts
-	/// set a GUI parm to a new value every frame in loops; each went to every client as a message of its own (3,000 a second
-	/// at the host's frame rate in a test), where one a fixed update, the host's message rate, carries the same.
+	/// set a GUI parm to a new value every frame in loops; sending each to every client as a message of its own made 3,000
+	/// messages a second at the host's frame rate in a test, where one a fixed update, the host's message rate, carries the
+	/// same.
 	/// </summary>
 	readonly Dictionary<string, string> statesToSend = new( StringComparer.Ordinal );
 	readonly List<string> stateSendOrder = [];
@@ -679,6 +682,9 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 	readonly Dictionary<string, string> stateValues = [];
 	readonly List<Recorded> history = [];
 
+	/// <summary>The file a script put in its place (setGui), which a client that joins gets before its states; null if none did.</summary>
+	string replacedPath;
+
 	/// <summary>
 	/// Keeps an event that the host runs. Cursor moves aren't kept: a button keeps where the cursor was when it went down
 	/// or up, which is all a click needs.
@@ -710,9 +716,6 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			history.RemoveAt( 0 );
 		history.Add( new Recorded( kind, x, y, on, name ) );
 	}
-
-	/// <summary>The file a script put in its place (setGui), which a client that joins gets before its states; null if none did.</summary>
-	string replacedPath;
 
 	/// <summary>Whether the host has anything of it to give a client that joins.</summary>
 	internal bool HasHistory => replacedPath is not null || stateOrder.Count > 0 || history.Count > 0;

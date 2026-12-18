@@ -284,7 +284,7 @@ public sealed class MaterialDecl
 
 	/// <summary>
 	/// Whether any stage's colour, condition, alpha test, matrix or vertex parms read the time. Both are worked out once,
-	/// when first asked after the declaration is read (they were queries run again on every parm change, every frame for an
+	/// when first asked after the declaration is read (as queries they'd run again on every parm change, every frame for an
 	/// entity whose parms keep changing).
 	/// </summary>
 	public bool ReadsTime => readsTime ??= Stages.Any( x => x.Color.Any( y => y.HasTime ) || x.Condition.HasTime || x.AlphaTest?.HasTime == true
@@ -515,8 +515,7 @@ public sealed class MaterialDecl
 						stage.Color[i] = Read();
 					}
 					break;
-				// That of whatever it's on, which is white.
-				// The colour of what it's drawn on, and its alpha
+				// The colour of what it's drawn on, and its alpha: white for whatever has none of its own.
 				case "colored": stage.Color = [new Expression.Parm( 0 ), new Expression.Parm( 1 ), new Expression.Parm( 2 ), new Expression.Parm( 3 )]; break;
 				case "vertexcolor": stage.VertexColor = VertexColorMode.Modulate; break;
 				case "inversevertexcolor": stage.VertexColor = VertexColorMode.Inverse; break;

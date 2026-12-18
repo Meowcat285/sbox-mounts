@@ -54,6 +54,12 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 	/// </summary>
 	const int OutsideMapNumbers = 1 << 20;
 
+	/// <summary>
+	/// The key that names the mount of an entity spawned outside any map, sent with its keys so that clients can build it
+	/// (no entityDef or script reads a key of this name).
+	/// </summary>
+	internal const string MountKey = "_doom3_mount";
+
 	public Doom3Spawner( Scene scene ) : base( scene )
 	{
 	}
@@ -117,12 +123,6 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		return entity;
 	}
 
-	/// <summary>
-	/// The key that names the mount of an entity spawned outside any map, sent with its keys so that clients can build it
-	/// (no entityDef or script reads a key of this name).
-	/// </summary>
-	internal const string MountKey = "_doom3_mount";
-
 	/// <summary>The only map's worldspawn in the scene, or null if there's none or several.</summary>
 	Doom3Entity OnlyWorld()
 	{
@@ -140,8 +140,8 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 
 	/// <summary>
 	/// A number past the map's entities and every one given before in this session. Outside a single map (none in the scene,
-	/// or several) numbers start at <see cref="OutsideMapNumbers"/>: from past what's there, a map loaded later numbered its
-	/// own entities from 0 over them, and Doom3EntitySync, which goes by number, mixed the two up.
+	/// or several) numbers start at <see cref="OutsideMapNumbers"/>: numbered from just past what's there, a map loaded later
+	/// would number its own entities from 0 over them, and Doom3EntitySync, which goes by number, would mix the two up.
 	/// </summary>
 	int NextNumber( Doom3Entity world )
 	{
