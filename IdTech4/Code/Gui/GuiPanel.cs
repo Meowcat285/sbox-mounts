@@ -5,9 +5,10 @@ using Sandbox.UI;
 namespace IdTech4.Gui;
 
 /// <summary>
-/// A panel for each window of a GUI, in the same tree, so that the UI lays them out, clips them and (later) finds
-/// which is under the cursor. Each that can draw anything draws its own window (<see cref="DrawWindow"/>), as Doom3.exe's
-/// Redraw (0x54fe40) does: its back colour and background material, then its border, then its text clipped to it.
+/// A panel for each window of a GUI, in the same tree, so that the UI lays them out and clips them. Which window is
+/// under the cursor is worked out on the windows (<see cref="GuiWindow.MouseButton"/>), not here. Each that can draw
+/// anything draws its own window (<see cref="DrawWindow"/>), as Doom3.exe's Redraw (0x54fe40) does: its back colour and
+/// background material, then its border, then its text clipped to it.
 /// Its children are clipped to it unless it's <c>noclip</c>. Windows that only hold others are plain panels, as the
 /// UI calls every panel's own drawing each frame, which costs even when it draws nothing.
 /// </summary>
@@ -40,7 +41,7 @@ public class GuiPanel : Panel
 		Window = window;
 		this.resources = resources;
 		Style.Position = PositionMode.Absolute;
-		// Nothing's interactive yet; the tree is there for when it is.
+		// Clicks and hovers go to the windows (GuiInstance), so the panels take no pointer events.
 		Style.PointerEvents = PointerEvents.None;
 		Style.TransformOriginX = Length.Percent( 50 );
 		Style.TransformOriginY = Length.Percent( 50 );

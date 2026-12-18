@@ -453,7 +453,7 @@ public sealed class Decls
 				else if ( type == "entitydef" && !Has( entities, name ) ) { entities[name] = EntityDecl.Parse( name, lexer ); entitySources[name] = path; }
 				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
 				// Particle systems in def files, after those of particles/: def/weapon_plasmagun.def's plasmaimpact (the plasma
-				// gun's model_detonate, which dhewm3 draws where a bolt hits) and def/johnc.def's
+				// gun's model_detonate, which dhewm3 draws where a bolt hits) and def/johnc.def's particleSurfaceParticle
 				else if ( type == "particle" && !Has( particles, name ) ) { particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ); particleSources[name] = path; }
 				// Materials in def files, after those of materials/ and particles/: def/weapon_flashlight.def alone declares the
 				// flashlight's light (lights/flashlight5, `rgb bathroomtable[ time * .05 ] * parm3`, falloff lights/flashoff,

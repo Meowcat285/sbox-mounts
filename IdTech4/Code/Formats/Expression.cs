@@ -67,8 +67,9 @@ public abstract record Expression
 	/// <summary>
 	/// One of the global shader parms (<c>global0</c> to <c>global7</c>), which <c>sys.setShaderParm</c> sets for everything
 	/// drawn: Doom3.exe's EvaluateRegisters (0x485ae0) puts the view's 8 shader parms in registers 13 to 20, after the
-	/// entity's 12. 0 in what's drawn (surface materials don't follow them yet); lights work them out with the scene's
-	/// values (<c>Doom3Light</c>).
+	/// entity's 12. Surface materials are written again with them when they change (<c>IdTech4Mount.ApplyGlobals</c> for
+	/// shared materials, <c>LiveMaterial.ApplyGlobals</c> for live ones), and lights work them out with the scene's values
+	/// (<c>Doom3Light</c>). Worked out without globals, they're 0, as when a map starts.
 	/// </summary>
 	public sealed record Global( int Index ) : Expression;
 

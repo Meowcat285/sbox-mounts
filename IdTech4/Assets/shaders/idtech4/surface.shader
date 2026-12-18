@@ -164,7 +164,8 @@ float3 ToLinear( float3 gammaColor )
 	float3 c = max( gammaColor, 0.0 );
 	return lerp( c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ), step( 0.04045, c ) );
 }
-// A light's colour back to the game's numbers: MapLoader.Linear raised it to GAMMA (the engine's lights the same as before)
+// A light's colour back to the game's numbers: MapLoader.Linear raised it to GAMMA, a plain power and not the sRGB curve
+// that surfaces' colours go through (ToLinear)
 float3 LightToGamma( float3 linearColor ) { return pow( max( linearColor, 0.0 ), 1.0 / GAMMA ); }
 
 // What a translucent draw's colour is raised to on its way out, GAMMA unless the draw sets it: the mount's particle quads
@@ -981,7 +982,7 @@ struct Doom3Output
 		A.rgb = LightLayers( vPositionWs, i.vPositionSs, i.vNormalWs.xyz, i.vTangentUWs.xyz, i.vTangentVWs.xyz, layer0, layer1, twoLayers, diffuseLight, specularLight );
 
 		// The scene's ambient light on the diffuse colour, added in linear space as the engine adds it, by the bumped normal.
-		// Zero in Doom 3's maps, which keeps them exactly as they were.
+		// Zero in Doom 3's maps, so it changes nothing there.
 		float3 vBumpedNormalWs = normalize( layer0.Normal.x * i.vTangentUWs.xyz + layer0.Normal.y * i.vTangentVWs.xyz + layer0.Normal.z * i.vNormalWs.xyz );
 		float3 ambient = SceneAmbient( vPositionWs, i.vPositionSs, vBumpedNormalWs );
 		[branch]

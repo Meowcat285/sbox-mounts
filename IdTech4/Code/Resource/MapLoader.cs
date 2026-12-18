@@ -400,8 +400,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>
 	/// What an object collides with that's declared <c>ricochet</c>: a collider on a child of its own, tagged
 	/// <see cref="Doom3Surfaces.RicochetTag"/>, which every shape of it takes (the engine gives a collider's shapes its
-	/// object's tags, and re-gives them on every tag change, so a tag can't be put on single shapes). Its surface is metal
-	/// as before. The child has no children, since children take their parents' tags. Every machine builds it.
+	/// object's tags, and re-gives them on every tag change, so a tag can't be put on single shapes). Its surface stays
+	/// metal, as ricochet materials' does (see <see cref="Doom3Surfaces"/>). The child has no children, since children take
+	/// their parents' tags. Every machine builds it.
 	/// </summary>
 	void AddRicochet( GameObject parent, Model model, bool isStatic ) => AddTaggedCollision( parent, model, isStatic, "ricochet collision", Doom3Surfaces.RicochetTag );
 
