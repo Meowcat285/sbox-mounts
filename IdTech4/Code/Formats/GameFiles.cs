@@ -35,12 +35,17 @@ public sealed class GameFiles : IDisposable
 			}
 		}
 
-		public void Dispose() => zip?.Dispose();
+		public void Dispose()
+		{
+			lock ( gate )
+				zip?.Dispose();
+		}
 	}
 
 	readonly List<Archive> archives = [];
 	readonly Dictionary<string, Entry> files = [];
 	readonly Dictionary<string, List<string>> folders = [];
+	volatile bool disposed;
 
 	public IEnumerable<string> Paths => files.Keys;
 
@@ -74,8 +79,12 @@ public sealed class GameFiles : IDisposable
 	/// <summary>Which archive a file is read from, counted from 0 in the order they were added, or -1 if there's no such file.</summary>
 	public int ArchiveOf( string path ) => files.TryGetValue( path, out var entry ) ? archives.IndexOf( entry.Archive ) : -1;
 
-	public byte[] Read( string path ) =>
-		files.TryGetValue( path, out var entry ) ? entry.Archive.Read( entry.Name ) : throw new FileNotFoundException( $"No such file: {path}" );
+	/// <summary>A file's contents. Any thread may ask, as streamed textures are read again on the engine's workers.</summary>
+	public byte[] Read( string path )
+	{
+		ObjectDisposedException.ThrowIf( disposed, this );
+		return files.TryGetValue( path, out var entry ) ? entry.Archive.Read( entry.Name ) : throw new FileNotFoundException( $"No such file: {path}" );
+	}
 
 	public string ReadText( string path ) => Encoding.Latin1.GetString( Read( path ) );
 
@@ -106,12 +115,11 @@ public sealed class GameFiles : IDisposable
 		return dot > path.LastIndexOf( '/' ) ? path[..dot] : path;
 	}
 
+	/// <remarks>The lists of files stay as they are, since a worker may be looking a file up.</remarks>
 	public void Dispose()
 	{
+		disposed = true;
 		foreach ( var archive in archives )
 			archive.Dispose();
-		archives.Clear();
-		files.Clear();
-		folders.Clear();
 	}
 }

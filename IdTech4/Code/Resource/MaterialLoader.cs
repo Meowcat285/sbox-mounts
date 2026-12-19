@@ -294,7 +294,7 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 		switch ( image )
 		{
 			case null: return null;
-			case { IsBuiltIn: false }: return mount.FindTexture( image );
+			case { IsBuiltIn: false }: return mount.FindStreamedTexture( image );
 		}
 		return image.Name switch
 		{

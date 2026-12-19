@@ -70,6 +70,20 @@ static class TextureBuilder
 		return Texture.Create( image.Width, image.Height, ImageFormat.RGBA8888 ).WithName( name ).WithMips( mips ).WithData( image.Pixels ).Finish();
 	}
 
+	/// <summary>
+	/// A texture that holds only the mips that materials drawing it ask for, and its smallest (64 KB of them) otherwise. The
+	/// engine makes the mips on the CPU from the largest, which it reads again whenever it needs finer ones.
+	/// </summary>
+	/// <param name="name">What it's called.</param>
+	/// <param name="image">The image, which is let go of after the first read.</param>
+	/// <param name="reload">Reads the image again, on any thread.</param>
+	public static Texture CreateStreamed( string name, Image image, Func<Image> reload )
+	{
+		Image Read() => System.Threading.Interlocked.Exchange( ref image, null ) ?? reload() ?? throw new InvalidDataException( $"Can't read {name} again" );
+		return Texture.Create( image.Width, image.Height, ImageFormat.RGBA8888 ).WithName( name )
+			.WithPixelSource( pixels => Read().Pixels.AsSpan().CopyTo( pixels ) ).WithMips().Finish();
+	}
+
 	/// <summary>A cube out of images that its faces are called after, or null if any of them is missing.</summary>
 	public static Texture CreateCube( string name, Func<string, Image> read, string path, bool isCamera )
 	{

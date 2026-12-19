@@ -4427,9 +4427,97 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
    - A chain of five or more map changes in one session, to see whether the "out of storage texture slots" stall (Phase 1, package 1) still happens. If it does, it's fixed here or in a package of its own before 3b.
    - **Done 2026-12-18, section below.** The old stall is gone, but maps stay loaded after they're left; that's package 3a2.
 2. **3a2, unloading maps** (added and done 2026-12-18, section below): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
-3. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
-4. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
-5. **3d, checkpoints**, on top of 3c.
+3. **3a3, memory use** (asked for and done 2026-12-18, section below): what the memory is, textures streamed, released maps' JSON dropped.
+4. **3a4, RPCs without Doom 3 content** (reported by the user 2026-12-18): a client asks the host for the PDA store every 5 s until it's answered, and a host sends an entity message every fixed update, in any game. Both should wait until the session has something of Doom 3's.
+5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18): `F_BLEND` renamed so the engine sees translucent materials, sound distance culling, the engine's frame copy for heat haze. Audit: `Docs/engine-workarounds-2026-12-18.md`. Its texture item was done in 3a3.
+6. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
+7. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
+8. **3d, checkpoints**, on top of 3c.
+
+### Package 3a3: what the memory is, and what was cut (2026-12-18; committed)
+
+#### Findings
+
+Measured in the editor (engine 26.12.18, play mode), all 39 campaign maps once through `MapInstance`, on a PC with 128 GB of RAM and 16 GB of video memory. Sizes are in MB. "Collected" is after forced, compacting collections. A process's private memory includes its video memory here: the write-combined regions match the driver's figure at every point.
+
+| Before this package | Flatgrass, no Doom 3 map played | mars_city1, collected | 10 maps | 10 maps, collected | 39 maps | 39 maps, collected |
+|---|---|---|---|---|---|---|
+| Private memory | 7,004 | 9,012 | 11,656 | 9,943 | 18,343 | 13,546 |
+| Managed heap, live | 1,194 | 1,872 | 2,793 | 2,650 | 3,859 | 3,365 |
+| Managed heap, committed | 1,553 | 2,364 | 5,005 | 3,360 | 8,802 | 4,214 |
+| Video memory (driver) | 3,168 | 3,921 | 4,052 | 4,048 | 6,345 | 6,197 |
+| of it, textures | 1,231 | 1,087 | 1,924 | 1,921 | 4,150 | 3,761 |
+
+The flatgrass column is from a fresh editor. The others are from an earlier session that had opened Mars City 1 first.
+
+A map costs about 1 GB while it's loaded. The rest of the growth over a lap has four causes:
+
+| Part | Size after a lap | What holds it | How it was proven | Can the mount change it? |
+|---|---|---|---|---|
+| Heap the collector keeps but doesn't use | about 5,000 | The collector. A map load allocates about 2 GB that soon becomes garbage (file bytes and text, tokens, pixels) | Committed against live at the same point; a forced compaction gives it back | Only by allocating less. The engine compacts after a scene's load, and a level change in place isn't one |
+| Uncompressed textures of maps no longer loaded | 1,800 | The engine's cache of the mount's models (`AlwaysKept`, needed by `Model.LoadAsync`), through their materials | Clearing the cache freed 1,811 | Yes: streamed now |
+| JSON of released maps' objects | 842, about 22 a map | `ResourceLoader` keeps the destroyed `SceneFile` until the map is loaded again | Clearing it took 891 off the live heap | Yes: emptied now |
+| Reflection probes | 486 textures, 164 buffers, 514 heap | The engine's six capture views, kept while the scene has any enabled `EnvmapProbe` | Disabling the 22 probes freed it | Not from a mount (see Proposals) |
+
+- **Other native memory** is 2 to 3 GB at every point, so it isn't the mount's. Physics is inside that and wasn't separated.
+- **The engine's compaction** logs "Gave back … MiB of the managed heap". The editor's log has none during a lap of 49 level changes in place, and 782 MB given back after the first map loaded directly.
+- **Navmesh:** on the direct route (`Game.ChangeScene`) the engine makes one for the map. Turning it off on admin took private memory from 7,747 to 7,654. It stays on, as Phase 5's monsters will want it. All the numbers in the tables are from the `MapInstance` route.
+- **Compressed files:** only 762 of base's images exist as DDS alone, 264 MB uncompressed if all were loaded (879 and 361 MB with Resurrection of Evil), and 704 of them are normal maps in RXGB.
+- 3a's 15.9 GB isn't compared with: the engine's 365ab89ae (2026-12-16) changed its memory use, and the build that number came from wasn't checked.
+
+Sources: allocations by type, GC pauses, the mount's scopes and video memory by group are from the engine's profiler (`perf_memory`, `profiler_start`/`stop`, `profiler_scopes`, `perf_vram`). Private memory, committed heap, texture totals and what holds what are from scripts reading the process and the engine's own lists, as the profiler doesn't name holders.
+
+#### Code
+
+- `TextureBuilder.CreateStreamed`, `IdTech4Mount.FindStreamedTexture`: the textures of materials are streamed with `WithPixelSource`, as the other mounts do. They hold the mips that draws ask for, and 64 KB of the smallest otherwise. TGA still comes before DDS.
+- `MaterialLoader` uses them. Images read by bindless index (lights, fog) or drawn by GUIs and sprites still come from `FindTexture`, unstreamed, because only a material's draws ask for mips.
+- `MapLoader.Release` empties the destroyed scene file's `GameObjects`.
+- `GameFiles` can be read from the engine's workers while the mount closes: it throws `ObjectDisposedException`, after which the engine keeps the mips it has.
+
+#### Verified
+
+All on the packaged build. Build: 0 errors, 87 warnings, as before.
+
+| | Before | After |
+|---|---|---|
+| mars_city1, collected: private / video / textures | 9,012 / 3,921 / 1,087 | 8,077 / 3,660 / 1,249 |
+| 10 maps: private / video / textures | 11,656 / 4,052 / 1,924 | 10,396 / 3,027 / 922 |
+| 39 maps: private / video / textures | 18,343 / 6,345 / 4,150 | 13,375 / 3,543 / 1,187 |
+| 39 maps and the first 10 again | not measured | 14,109 / 3,391 / 1,235 |
+| The same, collected | not measured | 9,499 / 3,371 / 1,195 |
+
+- **How far the two laps compare:** the video memory and texture rows do. Private memory includes the heap, and the first session had a forced collection after ten maps and measuring scripts that allocated about 2 GB, which the second didn't. Of the 5.0 GB less, 2.8 is video memory and about 0.85 the scene JSON; the rest may be the sessions. One map isn't a clean comparison either, as the first session had already had Mars City 1 open.
+- **Against 3a2's laps** (same day, engine build not checked): 17.5 GB private after its first lap and 19.3 after its second. The ten maps after this lap are the only part of a second one that was run.
+- **Load time:** 6.1 s a map on average against 6.9 s (38 maps, one run each, the second with the user's game running beside it, so it only shows that loads didn't get slower). `MapLoader.BuildScene` is 1.2 s on mars_city1 and 2.1 s on alphalabs1, with GC pauses of 1.4 ms at most during the change.
+- **Pictures change slightly, and the same way every time.** 12 fixed cameras on each of mars_city1, admin, caverns1 and Resurrection of Evil's erebus1, with time stopped. 40 of the 48 differ by at most 0.074 of 255 on average. In the seven pictures looked at pixel by pixel, at most 30 pixels of 518,400 differ by more than 8 where both builds are steady (the most is 118, on one pixel or a few), on the edges of grates, railings and wire mesh. Side by side and enlarged, they look the same. The engine now makes the mips on the CPU instead of the GPU, which is the likely reason, not proven.
+- Seven of the other eight show flickering lights and differ by less than two takes of one build do. The eighth, mars_city1's camera 11, has a light that also changes between loads of the same build.
+- **Seen by those cameras:** normal-mapped walls, grates, wire mesh, decals, projected lights. No camera was chosen for fog.
+- **Late mips:** at the player's start, from the moment a level change ends, everything asked for was in after 0.63 s (mars_city1) and 0.56 s (caverns1). After a jump to a place not drawn before, one near wall on mars_city1 was still blurred after about 0.7 s and right in the next take; on alphalabs1 one of six jumps showed a change, gone within 0.64 s.
+- **Hitches:** in the 2 s that the profiler covers, about 8 s after those two changes, the worst frames were 48 and 28 ms. There's no figure from before to compare with, and none for the first seconds.
+- **Standing still** for 75 s in front of a projected light changed no pixel.
+- **A → B → A** (mars_city1, admin, mars_city1): 421 of 434 light records live both times, pictures within 0.4, released scene files hold no objects.
+- **A client** that joined and followed a level change: same light records as the host, streaming on, the old map's scene file emptied. Its pictures match but for a flickering light.
+- A GUI and the machine gun with its ammo counter were looked at on the new build, with no picture of the old one to compare.
+
+#### Got worse
+
+- **Remounting the game with a map open** leaves the map's textures at the mips they had until it's loaded again, so surfaces come out blurred (seen on alphalabs1). `MapLoader.outlived` is there so that such a scene goes on drawing as it was, and the textures were held whole before, so this is a step back there. The engine closes a mount's streams when it goes, so the other streaming mounts should do the same. Script and fx errors also appeared after the remount; their stacks are in `Doom3ShaderParms` and `Doom3Fx`, and whether the old build has them wasn't checked.
+
+#### Review
+
+The diff was read and built again by the main session. Material textures reach `surface.shader` only through its material slots; what it reads by index is light records and light images, which stay unstreamed. The lap, the pictures and the client run are the subagent's.
+
+#### Not done and assumptions
+
+- Device textures still grow in number, as the kept models hold small ones: 19,966 after a lap against 18,593 before, of the engine's 65,536 slots.
+- Not tested: a map open in an editor tab, a long session in the game itself (the client ran two maps), a PC with less memory. The collector probably keeps less when memory is short.
+
+#### Proposals
+
+1. **Compaction after a level change in place** (the largest part left: 7,706 MB committed against 3,144 collected). The engine's `ClosedGameMemory.CompactAfterLoad` runs only for a scene's load. Best upstream: `MapInstance` could call it once its map is in. The public `Scene.StartLoading()` reaches it too, but also makes a navmesh, sends `AfterLoad` again and tells networking that the scene has loaded, so it needs its own package.
+2. **Less garbage per load.** In 12 s around one load: 471 MB of byte arrays, 412 MB of strings, 181 MB of tokens, 143 MB of `Color32[]`, some of it the engine's. A lexer that reads tokens as they're asked for would remove the token lists, and decoding a TGA straight into the texture's buffer would remove most of the pixels. What that does to committed memory isn't known until it's tried.
+3. **Probes** (about 1.1 GB with the heap). Upstream: free the capture views once every probe has its picture. From the mount, only having no enabled `EnvmapProbe` frees them, and the captured cube can't be read.
+4. **Compressing the TGAs ourselves** would make textures a quarter of the size, but changes the picture. With 296 MB of streamed textures resident at the end of the lap, it would save about 220 MB.
 
 ### Package 3a2: maps are released when they're left (2026-12-18; committed)
 

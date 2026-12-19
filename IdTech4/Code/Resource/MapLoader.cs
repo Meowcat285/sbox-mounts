@@ -125,12 +125,17 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 	/// <remarks>
 	/// This is the engine's own teardown of a scene loader (SceneLoader.Shutdown): it destroys the scene file, which calls
 	/// <see cref="OnSceneUnloaded"/>, and the thumbnail, which is made again when it's next asked for. The loader itself stays
-	/// in use: only ResourceLoader.ShutdownInternal, which the mount's end calls, retires it.
+	/// in use: only ResourceLoader.ShutdownInternal, which the mount's end calls, retires it. The engine keeps the destroyed
+	/// file until the map is loaded again (ResourceLoader's cached result), and with it the JSON of all the map's objects,
+	/// about 22 MB a map, so its objects are taken out.
 	/// </remarks>
 	void Release()
 	{
 		using var profile = Sandbox.Diagnostics.ProfileScope.Open( "MapLoader.Release" );
+		ResourceLibrary.TryGet<SceneFile>( Path, out var file );
 		Shutdown();
+		if ( file is not null && !file.IsValid )
+			file.GameObjects = [];
 	}
 
 	/// <summary>Whether a scene has this map and its objects are enabled.</summary>

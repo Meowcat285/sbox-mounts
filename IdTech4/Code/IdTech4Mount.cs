@@ -31,6 +31,7 @@ public abstract class IdTech4Mount : BaseGameMount
 	readonly HashSet<string> textures = [];
 	readonly HashSet<string> materials = [];
 	readonly Dictionary<ImageProgram, WeakReference<Texture>> programs = [];
+	readonly Dictionary<ImageProgram, WeakReference<Texture>> streamed = [];
 	readonly Dictionary<string, WeakReference<Texture>> cubes = [];
 	readonly Dictionary<string, WeakReference<Material>> builtMaterials = [];
 	Texture flatNormal;
@@ -768,6 +769,29 @@ public abstract class IdTech4Mount : BaseGameMount
 		return texture;
 	}
 
+	/// <summary>
+	/// The texture of an image for a material to draw, or null if the game doesn't have it. Only the mips that draws ask for
+	/// are in memory (see <see cref="TextureBuilder.CreateStreamed"/>).
+	/// </summary>
+	/// <remarks>
+	/// Only a material's draws ask. What's read by its bindless index alone (the images of lights and fog) or drawn by a GUI
+	/// would shrink to its smallest mips after 30 s, so that comes from <see cref="FindTexture"/>. The two are named apart,
+	/// since a texture's loader has to find its own by its path.
+	/// </remarks>
+	internal Texture FindStreamedTexture( ImageProgram image )
+	{
+		if ( streamed.TryGetValue( image, out var weak ) && weak.TryGetTarget( out var found ) && found.IsValid() )
+			return found;
+		if ( FindImage( image ) is not { } pixels )
+			// Its first image is better than none.
+			return image.IsFile ? null : FindStreamedTexture( image.Arguments[0] );
+
+		var texture = TextureBuilder.CreateStreamed( $"{Ident}/{image}@streamed", pixels,
+			() => image.Run( x => TextureBuilder.Read( Files ?? throw new ObjectDisposedException( Ident ), x ) ) );
+		streamed[image] = new WeakReference<Texture>( texture );
+		return texture;
+	}
+
 	/// <summary>The pixels of an image (RGBA, top row first, as textures are made from them), or null if the game doesn't have it.</summary>
 	internal Image FindImage( ImageProgram image )
 	{
@@ -1032,6 +1056,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		materials.Clear();
 		hidden = new( StringComparer.OrdinalIgnoreCase );
 		programs.Clear();
+		streamed.Clear();
 		cubes.Clear();
 		builtMaterials.Clear();
 		weapons.Clear();
