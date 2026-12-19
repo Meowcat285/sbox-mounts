@@ -36,6 +36,15 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// <summary>Whether it has been taken out on this machine (its owner's) before.</summary>
 	bool raisedBefore;
 
+	/// <summary>The same for the host, which saves it.</summary>
+	[Sync] public bool WasRaised { get; set; }
+
+	/// <summary>
+	/// Set by the host on a weapon that a loaded save gave back and that had been taken out before: its clip is what was
+	/// saved, so <see cref="TopUpNewClip"/> leaves it.
+	/// </summary>
+	[Sync( SyncFlags.FromHost )] public bool KeepsClip { get; set; }
+
 	/// <summary>
 	/// <see cref="PutAway"/> has run since it was last taken out or enabled: the engine's inventory disables the old item
 	/// (OnDisabled) before it tells it it's holstered (OnHolstered), both for the same switch.
@@ -124,7 +133,9 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		if ( RunsScript && !raisedBefore )
 		{
 			raisedBefore = true;
-			TopUpNewClip();
+			WasRaised = true;
+			if ( !KeepsClip )
+				TopUpNewClip();
 		}
 		if ( RunsScript && Doom3ScriptSystem.Get( Scene ) is { } system )
 		{
@@ -418,6 +429,17 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		allowHolster = true;
 		inventory.Switch( next, next is null );
 		allowHolster = false;
+	}
+
+	/// <summary>On the host: puts an item in a player's hands without the one in them being lowered first.</summary>
+	internal static void SwitchAtOnce( BaseInventoryComponent inventory, BaseInventoryItem item )
+	{
+		var active = inventory.ActiveItem as Doom3Weapon;
+		if ( active.IsValid() )
+			active.allowHolster = true;
+		inventory.Switch( item );
+		if ( active.IsValid() )
+			active.allowHolster = false;
 	}
 
 	/// <summary>

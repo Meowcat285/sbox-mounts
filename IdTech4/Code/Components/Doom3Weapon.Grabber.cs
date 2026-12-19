@@ -339,6 +339,7 @@ public sealed partial class Doom3Weapon
 		if ( Holder?.GameObject is not { } holder )
 			return;
 		heldFilter = new GameObject( false, "doom3 grabber filter" ) { NetworkMode = NetworkMode.Never };
+		heldFilter.Flags |= GameObjectFlags.NotSaved;
 		var filter = heldFilter.AddComponent<PhysicsFilter>();
 		filter.AnchorBody = held;
 		filter.Body = holder;

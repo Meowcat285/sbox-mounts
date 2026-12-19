@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace IdTech4;
 
 /// <summary>
@@ -95,6 +97,35 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 	internal string Write() => string.Join( '\n',
 		string.Join( Entry, pdas ), string.Join( Entry, videos ), string.Join( Entry, emails ),
 		string.Join( Entry, objectives.Select( x => $"{x.Title}{Part}{x.Text}{Part}{x.Shot}" ) ) );
+
+	/// <summary>Adds the store to what a save keeps (see <see cref="Doom3SaveState"/>).</summary>
+	internal void Write( JsonObject saved )
+	{
+		static JsonArray Array( IEnumerable<string> list ) => new( list.Select( x => (JsonNode)x ).ToArray() );
+		saved["pdas"] = Array( pdas );
+		saved["videos"] = Array( videos );
+		saved["emails"] = Array( emails );
+		saved["objectives"] = new JsonArray( objectives.Select( x => (JsonNode)new JsonArray( x.Title, x.Text, x.Shot ) ).ToArray() );
+	}
+
+	/// <summary>On the host: the store becomes what a save kept, and clients are sent it.</summary>
+	internal void Restore( JsonObject saved )
+	{
+		if ( !IsHostHere )
+			return;
+		IEnumerable<JsonNode> List( string name ) => saved[name] as JsonArray ?? [];
+		void Set( List<string> list, string name )
+		{
+			list.Clear();
+			list.AddRange( List( name ).Select( x => (string)x ) );
+		}
+		Set( pdas, "pdas" );
+		Set( videos, "videos" );
+		Set( emails, "emails" );
+		objectives.Clear();
+		objectives.AddRange( List( "objectives" ).OfType<JsonArray>().Where( x => x.Count == 3 ).Select( x => ((string)x[0], (string)x[1], (string)x[2]) ) );
+		Changed();
+	}
 
 	/// <summary>On a client: the host's whole store.</summary>
 	internal void Read( string data )

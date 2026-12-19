@@ -73,6 +73,43 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	/// </summary>
 	readonly List<(string Level, string Trigger)> levelTriggers = [];
 
+	/// <summary>See <see cref="levelTriggers"/>; <see cref="Doom3SaveState"/> saves them.</summary>
+	internal IReadOnlyList<(string Level, string Trigger)> LevelTriggers => levelTriggers;
+
+	/// <summary>On the host: the level triggers are those of the save being loaded.</summary>
+	internal void RestoreLevelTriggers( IEnumerable<(string, string)> saved )
+	{
+		levelTriggers.Clear();
+		levelTriggers.AddRange( saved );
+	}
+
+	/// <summary>On the host: from when a level change starts until its players are at the next map's start.</summary>
+	internal bool IsChanging => changingInstance is not null || arrived is not null;
+
+	/// <summary>
+	/// On the host, as a map starts: forgets a level change whose MapInstance is gone, as when a save was loaded in the
+	/// middle of it. Its next map never comes, and the one starting now isn't it.
+	/// </summary>
+	internal void ForgetLost()
+	{
+		if ( changingInstance is null || changingInstance.IsValid() )
+			return;
+		changingInstance = null;
+		Doom3EntitySync.Get( Scene )?.LevelChangeFailed();
+		Release();
+	}
+
+	/// <summary>
+	/// On the host: a save made during a level change was loaded, and the map they were going to is about to start, so
+	/// everyone goes to its start as they would have.
+	/// </summary>
+	internal void Resume( MapInstance instance )
+	{
+		changingInstance = instance;
+		heldSince = 0;
+		Doom3EntitySync.Get( Scene )?.LevelChangeStarted();
+	}
+
 	public Doom3LevelChange( Scene scene ) : base( scene )
 	{
 		Listen( Stage.StartUpdate, 30, Update, "Doom3LevelChange" );
@@ -204,6 +241,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 			Log.Warning( "Doom 3: the next map didn't come; letting players go" );
 			changingInstance = null;
 			Doom3EntitySync.Get( Scene )?.LevelChangeFailed();
+			Doom3SaveState.ChangeFailed( Scene );
 			Release();
 		}
 		if ( pendingInstance is null )

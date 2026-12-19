@@ -4434,6 +4434,46 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
+### Package 3c1: saves, the first stage (2026-12-19; committed)
+
+A Sandbox save of a Doom 3 map now keeps players' clips, reserve ammo, weapon in hand, the soul cube's health and Resurrection of Evil's powers, and the session's PDAs, videos, emails, objectives and level triggers. The map itself still starts from its beginning.
+
+**In the original** (dhewm3, black box; mc_underground and erebus1, saved in one process and loaded in a new one):
+- Powerups go on with the time they had left: invisibility 29.0 s before the save and 28.5 s at the first reading after the load, then counting down; invulnerability 12.0 s and 11.5 s. From `agentScreenFx`.
+- Health, armor, the weapon in hand, its clip and its reserve are unchanged: machine gun 7/45 in both games, base shotgun 7/12, armor 50. Read off the HUD and weapon screens, as a trace ends at `loadgame`. Clips of weapons that weren't in hand weren't read.
+
+**How Sandbox loads** (run, with the component):
+- The property is set seconds before the new worldspawn's `OnStart` (3.4 s on comm1).
+- With the same map loaded, nobody else connected and the MapInstance's JSON unchanged, Sandbox keeps the map and sets nothing. A text that never reads the same makes every load a full one. Repeated loads work, and Sandbox's cleanup leaves the same after a load as on a fresh map. Undo wasn't tested.
+- Until now it was run-time entities saved under the MapInstance that forced full loads (comm1's pipes, mc_underground's unbound bridge pieces).
+- Weapons are back before the map starts. One taken from a map comes back too, because Sandbox gives it again by its prefab; dropped on the ground it still isn't saved.
+- The host's player doesn't fall while the map loads.
+- **The mount's scene systems outlive a full load.** Its PDAs, level triggers and game clock simply went on. A restore has to replace what's there, and later packages can't count on empty posted events or script state.
+- A connected client's player isn't kept: its player disappears from the host and Sandbox makes a new one with full health at a spawn point. From reading the engine, that's the client dropping its scene. Flatgrass without Doom 3 content does the same.
+- A save after an in-place level change loads the second map.
+
+**What was built**
+- `Doom3SaveState`, on the MapInstance's object, on the host, only while a Doom 3 map is loaded. One hidden string property; the class comment has the format.
+- Run-time entities, unbound map entities and the grabber's filter are `NotSaved`. What a player places from the menu is saved as before.
+- The session is restored before the map's scripts and level triggers start, so triggers for that map fire.
+- A player gets theirs once their connection is in, which for a client means on the new player. One who isn't there stays in the text, and in later saves, until they join. Missing Doom 3 weapons are given after a second.
+- `TopUpNewClip` would have filled a restored clip on the first raise, so the host marks those weapons (`KeepsClip`) as they're added.
+- A save during a level change is marked `arriving` and puts everyone at the next map's start. A load in the middle of one makes the mount forget the change.
+
+**Text**: a line `doom3-save 1 <guid>`, then JSON: `map`, `arriving`, `parts` (`session`, `players` by SteamID). Unknown parts are skipped. An unknown format or another map gives one log line and is ignored.
+
+**Checked**: comm1, mc_underground, recycling1 and erebus2 alone; comm1 and recycling1 with a client connected, and comm1 with one who joined after the load. Also a fresh process, a save from before this package, flatgrass with and without a Doom 3 weapon, and a level change. `dotnet build`: 0 errors, 87 warnings.
+
+**Review**: the main session read the whole diff and built it (0 errors, 87 warnings); all runs are the subagent's. It added one thing, not run yet: the property's setter marks the component `NotNetworked`. Until then that was only done as the map started, so a client let in during the seconds before would have been sent the text.
+
+**Gaps**
+- Clients lose saved health, armor and position at a load (the engine, see above).
+- An absent player's saved body stays standing on the map, ownerless, beside their new one (Sandbox).
+- On a map that isn't Doom 3's there's no component, so clips and ammo are still lost there.
+- Sandbox puts its best weapon in the player's hands during the load. If that's a Doom 3 weapon that was never taken out, it counts as taken out from then on, so its clip isn't filled on the first raise.
+- Helltime's loop sound doesn't start again after a load. Whether the original's does wasn't checked.
+- Not tested: Resurrection of Evil with a client or without Doom 3 mounted, two clients, a dedicated server, a save with a held grabber object, objectives and emails (nothing writes them yet).
+
 ### Package 3b: the end of the campaign (2026-12-19; committed)
 
 #### Findings

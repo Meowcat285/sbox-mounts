@@ -161,6 +161,17 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 		}
 	}
 
+	/// <summary>On the host: the powers a player has on and how many seconds each has left.</summary>
+	internal List<(int Number, float Seconds)> TimesLeft( GameObject holder )
+	{
+		var left = new List<(int, float)>();
+		if ( owned.TryGetValue( holder, out var powers ) )
+			for ( int i = 0; i < powers.Ends.Length; i++ )
+				if ( powers.Ends[i] > Time.Now )
+					left.Add( (i, powers.Ends[i] - Time.Now) );
+		return left;
+	}
+
 	/// <summary>
 	/// On the host: every player's powers end now, with helltime's stop sound, as on a level change (the game carries no
 	/// powerup to the next map; dhewm3, erebus1 to erebus2 with berserk on).

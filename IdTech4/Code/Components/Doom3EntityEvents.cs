@@ -231,6 +231,10 @@ static class Doom3EntityEvents
 				// joiner).
 				if ( !Doom3EntitySync.IsNetworked( go ) )
 					go.NetworkMode = NetworkMode.Never;
+				// And out of the saved scene, where its master's flag kept it until now: a Sandbox save would put a copy of it
+				// beside the one that the map loads with. Only a map's entities, as a player's own objects are saved.
+				if ( entity.Number >= 0 )
+					go.Flags |= GameObjectFlags.NotSaved;
 				go.SetParent( Doom3EntitySync.MapParentOf( go ), true );
 				return true;
 			}

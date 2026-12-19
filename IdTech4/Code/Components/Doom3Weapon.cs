@@ -360,6 +360,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			inventory.GiveAmmo( PrimaryAmmoType, given );
 		if ( isNew )
 			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1Pool ) );
+		KeepsClip = Doom3SaveState.WillKeepClip( this, inventory );
 		GivePersonalPda();
 	}
 

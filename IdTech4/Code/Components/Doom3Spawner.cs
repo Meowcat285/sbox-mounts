@@ -192,6 +192,9 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		made.IsSpawned = true;
 		// Every machine builds it itself, as the map's entities are.
 		go.NetworkMode = NetworkMode.Never;
+		// Nor is it saved with the scene, as the map's own objects aren't: what Sandbox's save put back would belong to no
+		// script and have no number the spawner knows.
+		go.Flags |= GameObjectFlags.NotSaved;
 		if ( world.IsValid() && Doom3EntitySync.MapParentOf( world.GameObject ) is { } parent )
 			go.SetParent( parent, true );
 		// Bound to an entity by its "bind" key, as a map's entities are (idEntity::Spawn posts the bind, 0x10023fb8).

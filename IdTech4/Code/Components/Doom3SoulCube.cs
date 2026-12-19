@@ -54,6 +54,14 @@ public sealed class Doom3SoulCube : GameObjectSystem<Doom3SoulCube>, IDamageable
 		pool.NextAt = Time.NowDouble;
 	}
 
+	/// <summary>On the host: what's left of a player's health pool and the seconds until it next gives, or null without one.</summary>
+	internal (float Amount, float Seconds, string Mount)? PoolOf( GameObject owner ) =>
+		pools.TryGetValue( owner, out var pool ) && pool.Amount > 0 ? (pool.Amount, (float)Math.Max( pool.NextAt - Time.NowDouble, 0 ), pool.Mount) : null;
+
+	/// <summary>On the host: a player's health pool as a save kept it.</summary>
+	internal void SetPool( GameObject owner, float amount, float seconds, string mount ) =>
+		pools[owner] = new Pool { Amount = amount, NextAt = Time.NowDouble + seconds, Mount = mount };
+
 	static IDamageable DamageableOf( GameObject go ) => go.Components.Get<IDamageable>( FindMode.EverythingInSelfAndDescendants );
 
 	void Tick()

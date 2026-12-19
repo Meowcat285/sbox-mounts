@@ -226,6 +226,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( IsWorld )
 		{
 			RefreshNetworkObjects();
+			var saveState = Doom3SaveState.MapStarting( this );
 			if ( Doom3ScriptSystem.Get( Scene ) is { } scripts && !Scene.IsEditor )
 			{
 				// A new map load for clients, before anything of this map is sent to them.
@@ -233,6 +234,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				SpawnTime = scripts.EventTime;
 				Doom3EntitySync.Get( Scene )?.SpawnTimeSet( this );
 			}
+			saveState?.Restore();
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 			Doom3LevelChange.Get( Scene )?.MapStarted( this );
 		}
@@ -265,6 +267,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			Doom3EntitySync.Get( Scene )?.MapGone( this );
 			Doom3ScriptSystem.Get( Scene )?.MapGone( this );
 			Doom3Spawner.Get( Scene )?.MapGone( this );
+			Doom3SaveState.MapGone( this );
 		}
 		if ( IsSpawned )
 		{
