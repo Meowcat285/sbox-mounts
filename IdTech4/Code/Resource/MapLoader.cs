@@ -1,5 +1,6 @@
 using IdTech4.Formats;
 using Sandbox.Mounting;
+using System.Runtime.CompilerServices;
 
 namespace IdTech4;
 
@@ -14,6 +15,33 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 	// The scene finds what's made for it by name, so it has to be kept for as long as the scene is.
 	readonly List<Resource> kept = [];
 
+	/// <summary>
+	/// The records of the map's lights (<see cref="Doom3LightRecord"/>), which no other map uses. Its lights hold only their
+	/// bindless indices, so nothing but <see cref="kept"/> keeps them.
+	/// </summary>
+	List<Texture> lightRecords = [];
+
+	/// <summary>
+	/// What's kept for scenes that still had a map when its mount went: their lights go on drawing with its records.
+	/// </summary>
+	static readonly ConditionalWeakTable<Scene, List<Resource>> outlived = new();
+
+	/// <summary>The maps whose scenes are built, of every game's mount.</summary>
+	static readonly List<MapLoader> built = [];
+
+	/// <summary>
+	/// Seconds that no scene may have the map for before it's released. A reload of the same map and a client that builds the
+	/// map before it has the host's scene take some frames to use it. What's left of the map is no longer drawn by then.
+	/// </summary>
+	const double UnusedSeconds = 10;
+
+	static double nextCheck;
+
+	/// <summary>
+	/// When no scene was first seen to have the map (<see cref="RealTime.NowDouble"/>), or null while one has it.
+	/// </summary>
+	double? unusedSince;
+
 	public override string Title => title;
 
 	protected override Texture GetThumbnail() =>
@@ -22,7 +50,7 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 	protected override void BuildScene()
 	{
 		using var profile = Sandbox.Diagnostics.ProfileScope.Open( "MapLoader.BuildScene" );
-		kept.Clear();
+		OnSceneUnloaded();
 		var files = Host.Files;
 		Proc proc;
 		CollisionMap collision;
@@ -33,16 +61,86 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 			collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
 			map = new MapFile( files.Read( $"maps/{name}.map" ) );
 		}
-		new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept ).Build( Path );
+		var builder = new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept );
+		builder.Build( Path );
+		lightRecords = builder.LightRecords;
 		// What scripts may make or change at run time needs the brush models, so they're kept rather than read again.
 		Host.KeepBrushModels( name, proc, collision );
+		built.Add( this );
 	}
 
 	protected override void OnSceneUnloaded()
 	{
+		built.Remove( this );
+		unusedSince = null;
+		if ( kept.Count > 0 )
+		{
+			var users = LiveScenes.Where( HasMapAtAll ).ToArray();
+			foreach ( var scene in users )
+				outlived.GetOrCreateValue( scene ).AddRange( kept );
+			if ( users.Length == 0 )
+				foreach ( var record in lightRecords )
+					record.Dispose();
+		}
+		lightRecords = [];
 		kept.Clear();
 		Host.ForgetBrushModels( name );
 	}
+
+	/// <summary>
+	/// Releases the maps that no scene has any more, editor scenes included. Called each update by
+	/// <see cref="Doom3ScriptSystem"/>; checks once a second.
+	/// </summary>
+	/// <remarks>
+	/// The engine keeps a mount's scenes, and their images with them, until the game is loaded again or the mount goes.
+	/// Level changes here do neither, and all the campaign's maps together need more than the engine's 65,536 texture slots.
+	/// The records go at once. Images, materials and models that only this map used go with the next full garbage
+	/// collection, which a mount can't ask for (its code may not call GC.Collect).
+	/// </remarks>
+	public static void Collect()
+	{
+		var now = RealTime.NowDouble;
+		if ( now < nextCheck )
+			return;
+		nextCheck = now + 1;
+		for ( int i = built.Count - 1; i >= 0; i-- )
+		{
+			var map = built[i];
+			if ( LiveScenes.Any( map.HasMap ) )
+				map.unusedSince = null;
+			else if ( now - (map.unusedSince ??= now) < UnusedSeconds )
+				continue;
+			// Going through every object of every scene is slow, so it's left until the map seems unused.
+			else if ( LiveScenes.Any( map.HasMapAtAll ) )
+				map.unusedSince = null;
+			else
+				map.Release();
+		}
+	}
+
+	/// <summary>
+	/// Destroys the built scene. It's no longer registered under its path then, so the next load builds it again, whoever
+	/// asks for it.
+	/// </summary>
+	/// <remarks>
+	/// This is the engine's own teardown of a scene loader (SceneLoader.Shutdown): it destroys the scene file, which calls
+	/// <see cref="OnSceneUnloaded"/>, and the thumbnail, which is made again when it's next asked for. The loader itself stays
+	/// in use: only ResourceLoader.ShutdownInternal, which the mount's end calls, retires it.
+	/// </remarks>
+	void Release()
+	{
+		using var profile = Sandbox.Diagnostics.ProfileScope.Open( "MapLoader.Release" );
+		Shutdown();
+	}
+
+	/// <summary>Whether a scene has this map and its objects are enabled.</summary>
+	bool HasMap( Scene scene ) => scene.GetAllComponents<Doom3Entity>().Any( IsWorldOfMap );
+
+	/// <summary>Whether a scene has this map, enabled or not.</summary>
+	bool HasMapAtAll( Scene scene ) => scene.GetComponentsInChildren<Doom3Entity>( true ).Any( IsWorldOfMap );
+
+	bool IsWorldOfMap( Doom3Entity entity ) =>
+		entity.IsWorld && entity.Mount == Host.Ident && string.Equals( entity.MapName, name, StringComparison.OrdinalIgnoreCase );
 }
 
 /// <summary>
@@ -78,6 +176,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	const float LightScale = 2;
 
 	int lightCount;
+
+	/// <summary>The records of the lights it has made (see <see cref="AddRecord"/>), which are kept with the rest too.</summary>
+	internal List<Texture> LightRecords { get; } = [];
 
 	/// <summary>Whether the map's first info_player_start has been made (see AddEntity).</summary>
 	bool startPlaced;
@@ -1784,6 +1885,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( Doom3LightRecord.StrengthFor( record ) is not { } strength )
 			return null;
 		kept.Add( record );
+		LightRecords.Add( record );
 		return strength;
 	}
 

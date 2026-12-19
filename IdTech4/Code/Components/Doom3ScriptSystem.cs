@@ -379,6 +379,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	void Update()
 	{
 		LiveMaterial.Collect();
+		MapLoader.Collect();
 		// Scene time the physics didn't run since the last update isn't game time either (see droppedTime).
 		double dropped = droppedSinceUpdate;
 		droppedSinceUpdate = 0;

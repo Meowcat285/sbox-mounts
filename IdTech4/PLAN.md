@@ -4426,14 +4426,79 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
    - The map order for all 40 maps from `nextMap` keys and mapDefs, with each map's exit checked.
    - A chain of five or more map changes in one session, to see whether the "out of storage texture slots" stall (Phase 1, package 1) still happens. If it does, it's fixed here or in a package of its own before 3b.
    - **Done 2026-12-18, section below.** The old stall is gone, but maps stay loaded after they're left; that's package 3a2.
-2. **3a2, unloading maps** (added 2026-12-18; not started, waits for the user): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
+2. **3a2, unloading maps** (added and done 2026-12-18, section below): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
 3. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
 4. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
 5. **3d, checkpoints**, on top of 3c.
 
+### Package 3a2: maps are released when they're left (2026-12-18; committed)
+
+A map that no scene has any more is released after 10 s, and built again when it's next loaded. This closes package 3a's "The leak (open)".
+
+#### Code
+
+- `MapLoader`:
+  - `Collect` runs once a second from `Doom3ScriptSystem.Update` (next to `LiveMaterial.Collect`) and looks at the maps whose scenes are built. A map is in use while any live scene, editor scenes included, has its worldspawn, enabled or not.
+  - `Release` calls the loader's own `Shutdown()`, which `SceneLoader` gives its subclasses as a protected method. It destroys the scene file, and with it the file's registration under its path. The next load then goes to the mount and builds the scene, whoever asks: our level change, a MapInstance on host or client, `Doom3MapSource`, the editor. No placeholder objects, reflection or engine change are needed.
+  - `OnSceneUnloaded` disposes the map's light records (`MapBuilder.LightRecords`) and drops the rest, as the SourceEngine mount does with its light probes. The images, materials and models are left to their weak references. If a live scene still has the map (the mount was shut down under it), what the map kept stays with that scene instead, since its lights hold only bindless indices.
+  - `BuildScene` starts with `OnSceneUnloaded`, as in the SourceEngine mount.
+
+How the other mounts do it: they all build in `BuildScene` and drop their lists in `OnSceneUnloaded`, which the engine calls when the mount goes or the game is loaded again. Quake, SourceEngine and GoldSrc in multiplayer change level with `Game.Load`, so theirs are released that way; GoldSrc playing alone swaps maps in place, as here, and releases nothing then. SourceEngine's check of `LiveScenes` before disposing (449005f5) is the pattern followed here.
+
+#### Findings
+
+- **What a map held by itself:** its light records, about 350 to 600 a map (8x1 textures), kept only by `MapLoader.kept`. With the lists cleared and a forced collection they all went (1,393 for three maps, 1,478 for the next three).
+- **The second cause is the engine's render systems for realtime reflection probes**, which the mount makes one of per area (`MapBuilder`). Clearing the cached models, the shared live materials, the sprite joints, the GUI screens and the GUIs one at a time freed few of the 64x3 stage textures (2,631 before, 2,609 after). A walk over every object reachable from the engine's static fields found the rest behind the renderer's draw caches:
+  - `MeshRenderFeature.bins` keys hold the render mesh, so its materials and their textures. Bins are only swept when a system has more than 4,096 of them, and then go after 1,024 frames unused.
+  - Realtime reflection probes are drawn by six more render systems, one per cube face. They're kept as long as the scene has a probe, and advance only when a probe is captured, about 100 frames a map. So their bins and transform slots (256 frames) age over many maps.
+  - These caches have a limit, so they level off; see the numbers below.
+- **Cached models** (`WeakLoader.AlwaysKept`, needed by `Model.LoadAsync`) still stay: 951 of base and 635 of RoE after all 39 maps. Their number is bounded by the game's files.
+- Code review finding 3 (`Doom3Light.ApplyRecord` with `kept: null`) was already fixed in f9864674. The one `null` left stores both textures in fields of the light.
+
+- **All 39 campaign maps three times over in one session** (final build; base, then RoE, by ordinary map change, about 5 to 7 s a map). All 117 loads succeeded. No collection was forced:
+
+| | Highest live | Live after the lap | Highest private memory |
+|---|---|---|---|
+| Lap 1 | 19,596 | 19,540 | 17.5 GB |
+| Lap 2 | 23,753 | 18,572 | 19.3 GB |
+| Lap 3 | 24,876 | 23,989 | 21.5 GB |
+
+  - The count rises until the collector runs a full collection, then falls to about 18,500 to 20,500. An earlier run of two laps went 17 maps without one and was at 26,727 when it ended, the highest seen.
+  - Memory was still up 2 GB in lap 3. A second run of three laps, with one full collection forced after each, shows what's really held: 16,425, 19,283 and 19,570 live, and 16.4, 20.2 and 19.8 GB. So both level off after the second lap.
+  - Before, the 36th map stopped at 32,746 live, the engine's limit. That was in the first lap, where the highest is now 19,596.
+  - Private memory didn't improve over one lap: package 3a saw 15.9 GB when it stopped at the 36th map (on the engine before the rebase), and lap 1 here peaked at 17.5 GB. What holds it wasn't broken down.
+  - It levels off, but high. What stays is the cube-face systems' 4,000 to 6,000 bins each (the main view's fall below 1,600), with about 3,900 materials the mount had let go of, and the cached models.
+  - Between collections a map adds 600 to 1,000 textures. The collector ran a full collection only every 3 to 17 maps. Calling `GC.Collect` on release would help (7 to 30 ms of pauses, 4,000 to 5,400 textures), but a mount's code may not call it: the packaged build rejects it as a prohibited API, which the offline build doesn't check.
+
+#### Verified (packaged build)
+
+The laps and the map picker's call ran on the final build. The rest ran on earlier builds that differ from it only in comments.
+
+- A, B, A on the host: mars_city2, alphalabs1, mars_city2 gave the same picture from the start, to the pixel. alphalabs1, then its level change to alphalabs2, then alphalabs1 again: four views, three identical and one 0.16 of 255 apart on average. Lights on a live record (515), models (588, none in error), colliders (758) and 1,611 collision rays were the same.
+- Same-map reload through a level change: three of the four views identical and one 0.21 apart, with the same lights and models and one collider fewer (757). The map stayed built.
+- Map open in an editor tab while the game left it: it stayed built, and the tab's 350 lights kept live records. 14 s after the tab closed it was released. Opened in the editor again after that, it was built again with all its lights.
+- Host and client, alphalabs1, alphalabs2 by level change, alphalabs1: each machine had only the current map built, the client's light records went from 555 textures of 8x1 to 398 and back to 555, and its four views matched the first visit (0.19 apart at most). A third player who joined on the revisited map had the same 516 lights on live records (no picture was compared).
+- The loader's teardown run by script on a map the game was in: its 522 records outlived two collections (counted, no picture compared).
+- The in-game map picker's call (`Game.ChangeSceneAsync`, which plays the map's scene itself, without a MapInstance), run by script: alphalabs1, admin, alphalabs1. Each map was released 13 s after it was left, and alphalabs1 came back with its lights on live records.
+- Building a released map: 1.1 to 1.9 s (admin, comm1, delta1).
+- Build: 0 errors, 87 warnings, as before.
+
+#### Not done, and assumptions
+
+- The 10 s are a choice: long enough for a same-map reload and for a client that builds the map before it has the host's scene. A map asked for after that is only built again.
+- Coming back to a map builds it again: 1.1 to 1.9 s for admin, comm1 and delta1 where the scene file used to be there at once.
+- `Shutdown()` destroys the map's thumbnail as well. It's made again when it's next asked for, but a map list that's open at that moment shows none for that map until it draws itself again. Read, not seen: the picker itself wasn't opened.
+- A whole mount shut down while a scene has one of its maps wasn't run, only the map loader's part.
+- A scene file that something holds for over 10 s without its map being in a scene would come out without lights, as its records are gone. Nothing in the engine or Sandbox was seen to do that: they ask by path when they load.
+- The client's first wait was watched only with a fast join. One that takes over 10 s between building the map and getting the scene builds the map twice; nothing in the host's scene needs what the first build made, as none of the map's objects is in it but the map source.
+- Spawn icons and the spawn menu weren't run, as model loading wasn't touched.
+- The maps were left after about 5 s. A playthrough has more time, so more collections, between maps.
+- Not looked into: the other mounts stream their textures since ec04aebc (2026-12-06, video memory); this one doesn't.
+- The engine's draw caches keep what they keep. Two things would lower the plateau: upstream freeing the cube-face systems' bins by time, or the mount not leaving a realtime probe in the scene once it's captured.
+
 ### Package 3a: `target_endLevel` and what carries over (2026-12-18; committed)
 
-`target_endLevel` goes to its `nextMap`, in place, solo and in multiplayer. Nothing from `Game.Load` was needed. One part of the package is open: maps stay loaded after they're left, and the engine runs out of textures after 35 different maps in one session (see "The leak").
+`target_endLevel` goes to its `nextMap`, in place, solo and in multiplayer. Nothing from `Game.Load` was needed. Maps stayed loaded after they were left, and the engine ran out of textures after 35 different maps in one session (see "The leak"); package 3a2 fixed that.
 
 #### Code
 
@@ -4551,7 +4616,7 @@ Run with the first version (fixed rings, and threads of things in no map ended t
 
 Read, not run: a player looking at a GUI when its map goes. `Doom3GuiFocus.Unregister` drops the focus when the GUI is disabled, and focus doesn't lock the player's input.
 
-#### The leak (open)
+#### The leak (closed by package 3a2)
 
 The stall after 3 to 4 loads is gone, but every map visited stays loaded, and that ends a long session. Two runs through the campaign maps in order both stopped at phobos3, the 36th different map: "Texture manager out of space! Can't allocate new texture! 32746 live" (the engine's table was full, at 65536 slots), and the map never loaded. The editor then had 15.9 GB of private memory. Loading a map again adds nothing, so either game fits in one session (27 and 12 maps), both in a row don't. It isn't new with this package, but level changes make it reachable in play.
 
