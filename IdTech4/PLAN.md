@@ -4434,6 +4434,60 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
+### Package 3c2: posted events hold a name and an argument (2026-12-19; committed)
+
+What an entity does later was a closure, which a save can't hold. It's now an event's name, the component it's for, its due time, its order and at most one argument. Nothing writes them into a save yet; that's 3c4. The order, timing and cancelling are as they were.
+
+**What was built**
+- `Doom3PostedEvents`: the list, one table from name to what it does, and `Write( world )` / `Restore( world, list )` as JSON. `Doom3ScriptSystem.Post` and `CancelPosted` take a name where they took a closure and a tag.
+- The names are the game's own, from the event definitions in the base and Resurrection of Evil dlls.
+- A script's `remove` is run between script threads, by the script runtime and not by this list. It was a closure too (`RunLater`) and is now a script entity and a name, run through the same table (`IScriptHost.RunPosted`).
+
+| Event | Argument | Posted by |
+|---|---|---|
+| `<triggerAction>` | activator | triggers with a delay, count triggers |
+| `<immediateremove>` | none, or the entities to remove first | triggers with a negative wait, `target_show`, `func_remove`, a script's `remove` |
+| `<timer>` | none | `trigger_timer`, timer speakers |
+| `activateTargets` | activator | `trigger_fade` |
+| `gotoFloor` | int | elevators |
+| `postArrival`, `<initguitargets>` | none | elevators |
+| `setLinearVelocity` | vector | moveables with `init_velocityDelay` |
+| `levelTrigger` | the trigger's name | a map's start |
+
+- Two differ from the game's. Its `levelTrigger` has no argument. Its idTarget_Remove (0x10097150) posts one `<immediateremove>` to each target and one to itself; the mount keeps one event with the list, as before. It only matters if the `func_remove` itself goes first: then the mount's targets stay and the game's still go.
+- **In the list**: `due` (game time in ms), `entity` (number), `event`, and the argument under `int`, `string`, `vector`, `entities`, `activator` (entity number) or `player` (SteamID).
+- **An unknown name is an error**: putting a list back throws and leaves the pending events as they were. So do an entity that isn't there and an event its entity doesn't have. At run time it's a warning in the log.
+- An activator that's neither a map entity nor a player with an owner is saved as none, with a warning.
+
+**Checked**
+- The 162 probe scripts print the same (four outputs differ only in source paths inside stack traces). They never reach `RunLater`; the maps do.
+- Traces of 14 maps, the old build in two editor sessions and the new one in a third: mc_underground, comm1, alphalabs2, cpu, monorail, caverns1, cpuboss, hellhole; erebus1, 3, 4, 6, phobos2, 3. Game frames are stepped by hand with fixed random numbers and a pinned view, and the triggers (not `trigger_touch`), targets, timers, elevators and a fifth of the timer speakers are set off in turn (`target_endLevel` is taken out). Script calls, threads and posted events are the same line for line, between the old runs and between old and new. Entity state has a few differing lines per map in either comparison (things that depend on engine frames, not game frames).
+- Every event was reached from every kind of entity that posts it; `trigger_timer`'s three posts weren't told apart. `setLinearVelocity` only came from mc_underground's own moveables, 6 times. No campaign map sets an elevator's `returnTime` or `pauseOnFloor`, so those were set by hand; a `func_remove`, `target_show` and fade were also spawned for it. A script's `remove` ran 94 times.
+- With the events written to text, read and put back every 4 frames (7368 times, up to 42 events), the event and script traces are the same too.
+- In real time: delayed triggers on comm1 and hellhole act after exactly their delay, comm1's two level triggers go off on recycling2 in its first frame, and hellhole's `startrescue` goes on after its 1 s fade. No Doom 3 errors in the log.
+- 3c1's leftover: host and client on comm1, saved, ammo changed, loaded. Both got clips, reserve and weapon in hand back. The client was polled through the load and never had a `Doom3SaveState`.
+- `dotnet build`: 0 errors, 87 warnings.
+
+**Review**: the main session read the whole diff and built it (0 errors, 87 warnings); all runs are the subagent's.
+
+**Small differences**: the moveable's body is looked up when the event runs, not when it's posted. A second script `remove` of an entity in the same frame does nothing, where it used to tell the clients twice. An event takes less memory than a closure did, from reading the code.
+
+**Found, not changed**
+- A removed entity's event that's already due can still run, because the component stays valid until the engine deletes the object. The game drops it at once. In the test that removes a `func_remove` right after activating it, its target went in 7, 6 and 7 of 14 maps (old, old, new): engine timing, the same in both builds. With the events put back every 4 frames it went in none, as `Write` leaves out events of an object that's marked destroyed. This shows in entity state only, as the recorder skips such events too. **Decided for 3c4:** `Service` takes the same rule, as the game does.
+- Entities removed well before a delayed event was due (52 a run) behave the same in every run.
+
+**For 3c3**
+- `ScriptThread.posted` and `postedFor` are part of a runtime's thread list, with no thread number. They run in the frame they're posted in; one posted outside a frame waits for the next, and can then be pending at a save.
+
+**For 3c4 and 3c5**
+- Restore the clock first: due times are absolute. Restore the events after the components' `OnStart`, which posts timers and `<initguitargets>` again; `Restore` replaces what's there, but not what's posted after it.
+- With an event goes state in fields: `nextTriggerTime`, a count trigger's `count` and `spent`, a timer's `on` and `started`, a speaker's `timerOn`, the elevator's state and floors.
+- Entities spawned at run time have to be back, with their numbers, before the events.
+- A client isn't there yet when a save is loaded, so a pending event whose activator was a client's player gets none (3c6).
+- Other delayed work a save would lose: `func_explosion` hides itself again through `Invoke( 2, ... )` in scene time; fx entities have a posted list of their own, already plain data (`FxEntity`); doors, movers and light fades keep times in fields; GUIs run on scene time, not game time. `MoverMotion`'s three delegates are set at init and hold nothing. Projectiles' fuses and `Invoke`s, weapons' brass and muzzle flashes aren't map state.
+
+**Not tested**: posted events with a client connected, beyond the load above; `Restore` in a newly loaded map; two maps in one scene; a list with an activator that can't be saved.
+
 ### Package 3c1: saves, the first stage (2026-12-19; committed)
 
 A Sandbox save of a Doom 3 map now keeps players' clips, reserve ammo, weapon in hand, the soul cube's health and Resurrection of Evil's powers, and the session's PDAs, videos, emails, objectives and level triggers. The map itself still starts from its beginning.
@@ -4464,7 +4518,7 @@ A Sandbox save of a Doom 3 map now keeps players' clips, reserve ammo, weapon in
 
 **Checked**: comm1, mc_underground, recycling1 and erebus2 alone; comm1 and recycling1 with a client connected, and comm1 with one who joined after the load. Also a fresh process, a save from before this package, flatgrass with and without a Doom 3 weapon, and a level change. `dotnet build`: 0 errors, 87 warnings.
 
-**Review**: the main session read the whole diff and built it (0 errors, 87 warnings); all runs are the subagent's. It added one thing, not run yet: the property's setter marks the component `NotNetworked`. Until then that was only done as the map started, so a client let in during the seconds before would have been sent the text.
+**Review**: the main session read the whole diff and built it (0 errors, 87 warnings); all runs are the subagent's. It added one thing, run with 3c2: the property's setter marks the component `NotNetworked`. Until then that was only done as the map started, so a client let in during the seconds before would have been sent the text.
 
 **Gaps**
 - Clients lose saved health, armor and position at a load (the engine, see above).

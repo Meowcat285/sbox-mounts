@@ -42,21 +42,13 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 		switch ( ClassName )
 		{
 			case "idTarget_Remove":
-			{
-				var targets = entity.TargetEntities().ToArray();
-				scripts?.Post( this, 0, () =>
-				{
-					foreach ( var target in targets )
-						if ( target.IsValid() )
-							target.Remove();
-					entity.Remove();
-				} );
+				// Its targets as they are now, not when the event runs.
+				scripts?.Post( entity, 0, Doom3PostedEvents.ImmediateRemove, entity.TargetEntities().ToArray() );
 				break;
-			}
 			case "idTarget_Show":
 				foreach ( var target in entity.TargetEntities().ToArray() )
 					Doom3EntitySync.Hide( target, false );
-				scripts?.Post( this, 0, entity.Remove );
+				scripts?.Post( entity, 0, Doom3PostedEvents.ImmediateRemove );
 				break;
 			case "idTarget_LockDoor":
 			{

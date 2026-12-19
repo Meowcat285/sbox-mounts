@@ -412,7 +412,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 					if ( delay == 0 )
 						body.Velocity = velocity;
 					else
-						Doom3ScriptSystem.Get( Scene )?.Post( this, delay, () => { if ( body.IsValid() ) { body.Sleeping = false; body.Velocity = velocity; } } );
+						Doom3ScriptSystem.Get( Scene )?.Post( this, delay, Doom3PostedEvents.SetLinearVelocity, velocity );
 				}
 				break;
 		}
@@ -421,6 +421,15 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		foreach ( var activatable in Components.GetAll<IDoom3Activatable>().ToArray() )
 			if ( activatable is not Component c || c.Components.GetInAncestorsOrSelf<Doom3Entity>() == this )
 				activatable.Activate( activator );
+	}
+
+	/// <summary>Wakes its physics and gives it a velocity, for the posted event (see <see cref="Activate(GameObject)"/>).</summary>
+	internal void SetLinearVelocity( Vector3 velocity )
+	{
+		if ( Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is not { } body )
+			return;
+		body.Sleeping = false;
+		body.Velocity = velocity;
 	}
 
 	/// <summary>

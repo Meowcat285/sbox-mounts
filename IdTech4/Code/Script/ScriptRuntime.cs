@@ -16,6 +16,9 @@ public interface IScriptHost
 
 	/// <summary>Told once about each event that nothing handles.</summary>
 	void UnknownEvent( ScriptEvent e, bool isSystem ) { }
+
+	/// <summary>Run an event that was posted for an entity (see <see cref="ScriptRuntime.RunLater"/>).</summary>
+	void RunPosted( ScriptEntity entity, string name ) => throw new InvalidOperationException( $"nothing runs {name}" );
 }
 
 /// <summary>Told what scripts do, to write traces that can be compared with the game's.</summary>
@@ -366,16 +369,14 @@ public sealed partial class ScriptRuntime
 	}
 
 	/// <summary>
-	/// Do something later in this frame, after the threads that are already due, as the game's events posted for now
-	/// (an entity's <c>remove</c>, idClass::Event_Remove 0x100dd400, posts its deletion for 0 ms). Outside a frame it's done
-	/// in the next. The probe's removed entity was still there for the rest of the removing thread's run and gone once
-	/// the threads already due had run.
+	/// Have the host run an event on an entity later in this frame, after the threads that are already due, as the game's
+	/// events posted for now (an entity's <c>remove</c>, idClass::Event_Remove 0x100dd400, posts its deletion for 0 ms).
+	/// Outside a frame it's done in the next. The probe's removed entity was still there for the rest of the removing
+	/// thread's run and gone once the threads already due had run.
 	/// </summary>
-	public void RunLater( Action action, object owner = null )
+	public void RunLater( ScriptEntity entity, string eventName, object owner = null )
 	{
-		if ( action is null )
-			return;
-		var entry = new ScriptThread { Name = "(posted)", Runtime = this, Owner = owner, posted = action };
+		var entry = new ScriptThread { Name = "(posted)", Runtime = this, Owner = owner, posted = eventName, postedFor = entity };
 		Schedule( entry, TimeMs );
 		threads.Add( entry );
 	}
@@ -511,16 +512,16 @@ public sealed partial class ScriptRuntime
 				}
 				if ( next is null )
 					break;
-				if ( next.posted is { } action )
+				if ( next.posted is { } posted )
 				{
 					next.IsDone = true;
 					try
 					{
-						action();
+						Host.RunPosted( next.postedFor, posted );
 					}
 					catch ( Exception ex )
 					{
-						Warn( null, $"a posted event failed: {ex.Message}" );
+						Warn( null, $"a posted event {posted} failed: {ex.Message}" );
 					}
 					continue;
 				}

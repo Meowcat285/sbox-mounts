@@ -19,8 +19,6 @@ public sealed class Doom3Speaker : Component, IDoom3Activatable, IDoom3ScriptEve
 	/// <summary>How many seconds a timer's wait varies by, either way.</summary>
 	[Property] public float Random { get; set; }
 
-	const string TimerTag = "speaker timer";
-
 	bool timerOn;
 	bool started;
 
@@ -47,10 +45,10 @@ public sealed class Doom3Speaker : Component, IDoom3Activatable, IDoom3ScriptEve
 	}
 
 	/// <summary>The next timer play: wait + random × (a random number from -1 to 1), as PostEventSec at 0x100964c5.</summary>
-	void PostTimer() => Scripts?.Post( this, Wait + Random * (System.Random.Shared.NextSingle() * 2 - 1), Timer, TimerTag );
+	void PostTimer() => Scripts?.Post( this, Wait + Random * (System.Random.Shared.NextSingle() * 2 - 1), Doom3PostedEvents.Timer );
 
 	/// <summary>The timer (0x10096660): plays, and goes again.</summary>
-	void Timer()
+	internal void Timer()
 	{
 		if ( !timerOn )
 			return;
@@ -63,7 +61,7 @@ public sealed class Doom3Speaker : Component, IDoom3Activatable, IDoom3ScriptEve
 	void StopTimer()
 	{
 		timerOn = false;
-		Scripts?.CancelPosted( this, TimerTag );
+		Scripts?.CancelPosted( this, Doom3PostedEvents.Timer );
 	}
 
 	/// <summary>

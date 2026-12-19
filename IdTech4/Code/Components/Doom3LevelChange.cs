@@ -214,7 +214,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 			var (level, trigger) = levelTriggers[i];
 			if ( !string.Equals( level, map, StringComparison.OrdinalIgnoreCase ) )
 				continue;
-			scripts.Post( world, 0, () => scripts.Find( trigger, world.GameObject )?.Activate( scripts.LocalPlayer ) );
+			scripts.Post( world, 0, Doom3PostedEvents.LevelTrigger, trigger );
 		}
 	}
 

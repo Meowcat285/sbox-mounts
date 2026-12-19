@@ -79,7 +79,7 @@ public sealed class ScriptThread
 	public Dictionary<string, string> SpawnArgs => spawnArgs ??= new( StringComparer.OrdinalIgnoreCase );
 	Dictionary<string, string> spawnArgs;
 
-	/// <summary>Whether it's something the runtime does later in the frame (<see cref="ScriptRuntime.RunLater"/>) rather than a thread.</summary>
+	/// <summary>Whether it's an event that's run later in the frame (<see cref="ScriptRuntime.RunLater"/>) rather than a thread.</summary>
 	public bool IsPosted => posted is not null;
 
 	internal ScriptValue[] stack = new ScriptValue[64];
@@ -102,7 +102,9 @@ public sealed class ScriptThread
 	internal ScriptFunction redirectFunction;
 	internal ScriptEntity redirectSelf;
 
-	internal Action posted;
+	/// <summary>An event's name and the entity it's for, if this is one (see <see cref="IsPosted"/>).</summary>
+	internal string posted;
+	internal ScriptEntity postedFor;
 
 	/// <summary>The function it's in now.</summary>
 	public ScriptFunction Function => depth > 0 ? frames[depth - 1].Function : null;

@@ -124,7 +124,7 @@ static class Doom3EntityEvents
 			// ScriptRuntime.RunLater).
 			case "remove":
 				if ( c.Runtime is { } runtime && c.Thread is { } thread )
-					runtime.RunLater( entity.Remove, thread.Owner );
+					runtime.RunLater( entity.Script, Doom3PostedEvents.ImmediateRemove, thread.Owner );
 				else
 					entity.Remove();
 				return true;

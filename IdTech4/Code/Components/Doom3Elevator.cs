@@ -87,8 +87,10 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 			return;
 		SetGuiStates( pendingFloor == 1 ? "1" : "2" );
 		// idMover's posted <initguitargets> (0x1005ca10), which idElevator keeps: "1" whatever the floor.
-		Doom3ScriptSystem.Get( Scene )?.Post( this, 0, () => SetGuiStates( "1" ) );
+		Doom3ScriptSystem.Get( Scene )?.Post( this, 0, Doom3PostedEvents.InitGuiTargets );
 	}
+
+	internal void InitGuiTargets() => SetGuiStates( "1" );
 
 	Floor FloorOf( int number ) => floors.FirstOrDefault( x => x.Number == number );
 
@@ -172,7 +174,7 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 		EnableProperDoors();
 		SetStatusGuis( currentFloor.ToString() );
 		if ( pauseOnFloor == currentFloor )
-			Doom3ScriptSystem.Get( Scene )?.Post( this, pauseTime, PostArrival, "postArrival" );
+			Doom3ScriptSystem.Get( Scene )?.Post( this, pauseTime, Doom3PostedEvents.PostArrival );
 		else
 			PostArrival();
 	}
@@ -181,17 +183,14 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 	/// postArrival (0x100636b0): opens the floor's door and the inner door, the GUIs say which floor, the controls are on
 	/// again, and with a <c>returnTime</c> it's sent back to <c>returnFloor</c> after it.
 	/// </summary>
-	void PostArrival()
+	internal void PostArrival()
 	{
 		DoorNamed( FloorOf( currentFloor )?.Door )?.Open();
 		InnerDoor?.Open();
 		SetGuiStates( currentFloor == 1 ? "1" : "2" );
 		controlsDisabled = false;
 		if ( returnTime > 0 && returnFloor != currentFloor )
-		{
-			int floor = returnFloor;
-			Doom3ScriptSystem.Get( Scene )?.Post( this, returnTime, () => GotoFloor( floor ), "gotoFloor" );
-		}
+			Doom3ScriptSystem.Get( Scene )?.Post( this, returnTime, Doom3PostedEvents.GotoFloor, returnFloor );
 	}
 
 	/// <summary>
@@ -199,13 +198,13 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 	/// it asks again 0.5 s later; otherwise every door is disabled and closed and it waits for the inner door to be shut
 	/// (<see cref="Think"/>). Doors in the mount are never blocked (they turn back from a player instead), so that's left out.
 	/// </summary>
-	void GotoFloor( int floor )
+	internal void GotoFloor( int floor )
 	{
 		if ( !Doom3EntitySync.IsAuthority || FloorOf( floor ) is null )
 			return;
 		if ( InnerDoor is { IsClosed: false } )
 		{
-			Doom3ScriptSystem.Get( Scene )?.Post( this, 0.5, () => GotoFloor( floor ), "gotoFloor" );
+			Doom3ScriptSystem.Get( Scene )?.Post( this, 0.5, Doom3PostedEvents.GotoFloor, floor );
 			return;
 		}
 		DisableAllDoors();
@@ -293,7 +292,7 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 			DoorNamed( FloorOf( currentFloor )?.Door )?.Open();
 		}
 		else if ( InnerDoor is { IsClosed: false } )
-			Doom3ScriptSystem.Get( Scene )?.Post( this, 0.5, () => GotoFloor( floor ), "gotoFloor" );
+			Doom3ScriptSystem.Get( Scene )?.Post( this, 0.5, Doom3PostedEvents.GotoFloor, floor );
 		else
 			GotoFloor( floor );
 		return true;

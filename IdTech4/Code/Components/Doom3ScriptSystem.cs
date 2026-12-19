@@ -146,18 +146,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	double time, accumulated;
 	long frame;
 
-	/// <summary>Something an entity does later, at a game time in milliseconds, as the game's posted events.</summary>
-	sealed class Posted
-	{
-		public int Due;
-		public long Order;
-		public Component Owner;
-		public string Tag;
-		public Action Action;
-	}
-
-	readonly List<Posted> posted = [];
-	long postedCount;
+	/// <summary>What entities do later (see <see cref="Post"/>). A save takes these and puts them back.</summary>
+	internal Doom3PostedEvents PostedEvents { get; } = new();
 
 	/// <summary>The scene time at which the frame count became <see cref="frame"/>.</summary>
 	double frameAt;
@@ -411,7 +401,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			UpdateDropShare( Time.Delta );
 		else
 			ContentGone();
-		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
+		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && PostedEvents.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
 		{
 			CountIdleFrames( dropped );
 			return;
@@ -465,7 +455,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 					{
 						try
 						{
-							ServicePosted( now );
+							PostedEvents.Service( now );
 						}
 						catch ( Exception ex )
 						{
@@ -1013,46 +1003,19 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>
 	/// Has an entity do something after some seconds of game time, as the game's PostEventSec / PostEventMS do: on the
 	/// host, at the start of the first script frame whose game time has reached it (0 seconds: the next frame's start).
-	/// What's posted for an owner that's gone by then is dropped, as the game drops a removed entity's events. The tag is
-	/// what <see cref="CancelPosted"/> knows it by.
+	/// What's posted for an owner that's gone by then is dropped, as the game drops a removed entity's events. The name is
+	/// one of <see cref="Doom3PostedEvents"/>, which says what it does and what argument it takes.
 	/// </summary>
-	internal void Post( Component owner, double seconds, Action action, string tag = null )
+	internal void Post( Component owner, double seconds, string name, object argument = null )
 	{
-		if ( !Runs || action is null )
+		if ( !Runs )
 			return;
 		// The game takes whole milliseconds (PostEventSec: SEC2MS).
-		int due = EventTime + (int)MathF.Round( (float)(seconds * 1000) );
-		posted.Add( new Posted { Due = due, Order = postedCount++, Owner = owner, Tag = tag, Action = action } );
+		PostedEvents.Add( EventTime + (int)MathF.Round( (float)(seconds * 1000) ), owner, name, argument );
 	}
 
-	/// <summary>Drops what an owner posted with a tag, as the game's CancelEvents.</summary>
-	internal void CancelPosted( Component owner, string tag ) =>
-		posted.RemoveAll( x => x.Owner == owner && x.Tag == tag );
-
-	/// <summary>Runs what's due, earliest first, including what that posts for now.</summary>
-	void ServicePosted( int now )
-	{
-		while ( posted.Count > 0 )
-		{
-			Posted next = null;
-			foreach ( var p in posted )
-				if ( p.Due <= now && (next is null || p.Due < next.Due || p.Due == next.Due && p.Order < next.Order) )
-					next = p;
-			if ( next is null )
-				return;
-			posted.Remove( next );
-			if ( next.Owner is not null && !next.Owner.IsValid() )
-				continue;
-			try
-			{
-				next.Action();
-			}
-			catch ( Exception ex )
-			{
-				Log.Warning( $"Doom 3: an entity's posted event failed: {ex.Message}" );
-			}
-		}
-	}
+	/// <summary>Drops an owner's posted events of a name, as the game's CancelEvents.</summary>
+	internal void CancelPosted( Component owner, string name ) => PostedEvents.Cancel( owner, name );
 
 	/// <summary>
 	/// The player that the game's "the player" stands for, such as <c>sys.trigger</c>'s activator (gamex86.dll 0x101419b0
@@ -1131,7 +1094,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		// Now, as the weapon clock that otherwise sends them may stop with the map: clients' weapons read them.
 		SendSharedGlobals();
 		// What its entities posted goes with them: an event whose owner is gone is dropped when it comes due.
-		posted.RemoveAll( x => x.Owner is not null && !x.Owner.IsValid() );
+		PostedEvents.DropGone();
 		if ( killed > 0 )
 			Log.Info( $"Doom 3 script: {world.Mount} map gone, ended {killed} of its threads" );
 	}
@@ -1355,6 +1318,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( reported.Add( e.Name ) )
 			Log.Info( $"Doom 3 script: no native for {(isSystem ? "sys." : "")}{e.Name} yet" );
+	}
+
+	public void RunPosted( ScriptEntity entity, string name )
+	{
+		// One that has been removed since has no handler, or a destroyed one.
+		if ( entity.Handler is Doom3Entity target && target.IsValid() )
+			Doom3PostedEvents.Run( target, name, null );
 	}
 
 	/// <summary>Which events scripts have called in this scene, how often, and whether anything answered them.</summary>

@@ -203,13 +203,13 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		if ( Delay > 0 )
 		{
 			nextTriggerTime += Milliseconds( Delay + RandomDelay * CRandom() );
-			Scripts?.Post( this, Delay, () => TriggerAction( activator ) );
+			Scripts?.Post( this, Delay, Doom3PostedEvents.TriggerAction, activator );
 		}
 		else
 			TriggerAction( activator );
 	}
 
-	void TriggerAction( GameObject activator )
+	internal void TriggerAction( GameObject activator )
 	{
 		var entity = Entity;
 		if ( entity is null )
@@ -221,7 +221,7 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		else
 		{
 			nextTriggerTime = Now + 1;
-			Scripts?.Post( this, 0, entity.Remove );
+			Scripts?.Post( entity, 0, Doom3PostedEvents.ImmediateRemove );
 		}
 	}
 }
@@ -250,14 +250,16 @@ public sealed class Doom3CountTrigger : Doom3TriggerBase, IDoom3Activatable
 			count = 0;
 		else
 			spent = true;
-		Scripts?.Post( this, Delay, () =>
-		{
-			if ( Entity is not { } entity )
-				return;
-			entity.Fire( activator );
-			if ( spent )
-				entity.Remove();
-		} );
+		Scripts?.Post( this, Delay, Doom3PostedEvents.TriggerAction, activator );
+	}
+
+	internal void TriggerAction( GameObject activator )
+	{
+		if ( Entity is not { } entity )
+			return;
+		entity.Fire( activator );
+		if ( spent )
+			entity.Remove();
 	}
 }
 
@@ -280,7 +282,6 @@ public sealed class Doom3TimerTrigger : Doom3TriggerBase, IDoom3Activatable
 	[Property] public string OnName { get; set; }
 	[Property] public string OffName { get; set; }
 
-	const string TimerTag = "timer";
 	bool on, started;
 
 	protected override void OnStart()
@@ -290,14 +291,14 @@ public sealed class Doom3TimerTrigger : Doom3TriggerBase, IDoom3Activatable
 		started = true;
 		on = StartOn;
 		if ( on )
-			Scripts?.Post( this, Delay, Timer, TimerTag );
+			Scripts?.Post( this, Delay, Doom3PostedEvents.Timer );
 	}
 
-	void Timer()
+	internal void Timer()
 	{
 		Entity?.ActivateTargets( GameObject );
 		if ( Wait >= 0 )
-			Scripts?.Post( this, Wait + Random * CRandom(), Timer, TimerTag );
+			Scripts?.Post( this, Wait + Random * CRandom(), Doom3PostedEvents.Timer );
 	}
 
 	static bool Named( GameObject activator, string name ) =>
@@ -313,12 +314,12 @@ public sealed class Doom3TimerTrigger : Doom3TriggerBase, IDoom3Activatable
 			if ( !Named( activator, OffName ) )
 				return;
 			on = false;
-			Scripts?.CancelPosted( this, TimerTag );
+			Scripts?.CancelPosted( this, Doom3PostedEvents.Timer );
 		}
 		else if ( Named( activator, OnName ) )
 		{
 			on = true;
-			Scripts?.Post( this, Delay, Timer, TimerTag );
+			Scripts?.Post( this, Delay, Doom3PostedEvents.Timer );
 		}
 	}
 }
@@ -413,7 +414,7 @@ public sealed class Doom3UnfinishedTrigger : Doom3TriggerBase, IDoom3Activatable
 		if ( reported.Add( ClassName ?? "" ) )
 			Log.Info( $"Doom 3: {ClassName} has no effect on players yet when activated" );
 		if ( ClassName == "idTrigger_Fade" && Entity is { } entity )
-			Scripts?.Post( this, Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "fadeTime" ) ?? "0.5", false ), () => entity.ActivateTargets( activator ) );
+			Scripts?.Post( entity, Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "fadeTime" ) ?? "0.5", false ), Doom3PostedEvents.ActivateTargets, activator );
 	}
 }
 

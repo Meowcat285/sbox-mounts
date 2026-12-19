@@ -238,7 +238,7 @@ public sealed class Doom3SaveState : Component
 			return;
 		nextLook = LookTime;
 		using var _ = ScopeRestore.Start();
-		foreach ( var (player, id) in Players() )
+		foreach ( var (player, id) in Players( Scene ) )
 		{
 			if ( !waitingPlayers.TryGetValue( id, out var saved ) || InventoryOf( player ) is not { } inventory )
 				continue;
@@ -283,10 +283,10 @@ public sealed class Doom3SaveState : Component
 	/// leaves it standing there), and so is one whose owner is still loading: after a load, a client drops the scene with
 	/// the player that Sandbox has just restored for it, and gets a new one once it's in.
 	/// </summary>
-	IEnumerable<(PlayerController Player, long Id)> Players()
+	internal static IEnumerable<(PlayerController Player, long Id)> Players( Scene scene )
 	{
 		var found = new HashSet<long>();
-		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		foreach ( var player in scene.GetAllComponents<PlayerController>() )
 		{
 			var owner = Networking.IsActive ? player.Network.Owner : Connection.Local;
 			if ( owner is not null && (owner == Connection.Local || owner.IsActive) && owner.SteamId.Value != 0 && found.Add( owner.SteamId.Value ) )
@@ -302,7 +302,7 @@ public sealed class Doom3SaveState : Component
 		var players = new JsonObject();
 		foreach ( var (id, saved) in waitingPlayers )
 			players[id.ToString()] = saved.DeepClone();
-		foreach ( var (player, id) in Players() )
+		foreach ( var (player, id) in Players( Scene ) )
 			if ( !waitingPlayers.ContainsKey( id ) && InventoryOf( player ) is { } inventory )
 				players[id.ToString()] = WritePlayer( player.GameObject, inventory, leaving );
 		return players;
