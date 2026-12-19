@@ -393,7 +393,11 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 /// <summary>
 /// A trigger class whose effect the mount doesn't have yet (<c>trigger_hurt</c>, idTrigger_Hurt; <c>trigger_fade</c>,
 /// idTrigger_Fade: player effects for later phases). It's a named entity that scripts can find, enable and disable, and
-/// activating it says once per class that nothing happens.
+/// activating it says once per class that nothing is seen of it.
+/// <para>
+/// A fade activates its targets once it's done, <c>fadeTime</c> seconds on (base 0x1009ebd0, d3xp 0x100b3e50), and that
+/// part is done here: hellhole's ending starts with a fade, whose targets are the rest of it.
+/// </para>
 /// </summary>
 [Title( "Doom 3 Unfinished Trigger" ), Category( "Doom 3" ), Icon( "sensors_off" )]
 public sealed class Doom3UnfinishedTrigger : Doom3TriggerBase, IDoom3Activatable
@@ -404,8 +408,12 @@ public sealed class Doom3UnfinishedTrigger : Doom3TriggerBase, IDoom3Activatable
 
 	public void Activate( GameObject activator )
 	{
-		if ( Doom3EntitySync.IsAuthority && reported.Add( ClassName ?? "" ) )
-			Log.Info( $"Doom 3: {ClassName} does nothing yet when activated" );
+		if ( !Doom3EntitySync.IsAuthority )
+			return;
+		if ( reported.Add( ClassName ?? "" ) )
+			Log.Info( $"Doom 3: {ClassName} has no effect on players yet when activated" );
+		if ( ClassName == "idTrigger_Fade" && Entity is { } entity )
+			Scripts?.Post( this, Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "fadeTime" ) ?? "0.5", false ), () => entity.ActivateTargets( activator ) );
 	}
 }
 

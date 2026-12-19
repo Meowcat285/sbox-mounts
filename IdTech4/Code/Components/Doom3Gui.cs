@@ -303,8 +303,9 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 
 	/// <summary>
 	/// Script commands the GUI leaves to the game: <c>resetCinematics</c> (0x540ec0: the videos of the window's background
-	/// start again from when they're next drawn) and <c>localSound</c> (0x533250: a sound played straight to the player, not
-	/// from anywhere, which only the player whose doing it was hears).
+	/// start again from when they're next drawn), <c>localSound</c> (0x533250: a sound played straight to the player, not
+	/// from anywhere, which only the player whose doing it was hears) and <c>endGame</c> (0x532e90), the end of the credits.
+	/// Every machine's copy gets to its <c>endGame</c> in its own time, so only the host's counts.
 	/// </summary>
 	void OnGuiCommand( GuiWindow window, GuiCommand.Other command )
 	{
@@ -319,6 +320,8 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 		else if ( command.Name == "localsound" && hearsLocalSounds && !Application.IsDedicatedServer
 			&& command.Arguments.FirstOrDefault() is { } shader && mount.FindSound( shader ) is { } sound )
 			Doom3Pda.PlayLocal( sound );
+		else if ( command.Name == "endgame" )
+			Doom3LevelChange.Get( Scene )?.EndGame( GuiPath );
 	}
 
 	/// <summary>Whether the event being run is the local player's doing, so its local sounds are heard here.</summary>

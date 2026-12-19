@@ -15,6 +15,11 @@ namespace IdTech4;
 /// dll reads <c>guiName</c>. The session runs the command after the frame, so the change here waits for the next update.
 /// </para>
 /// <para>
+/// Neither campaign ends through its <c>endOfGame</c> entity, though: only a camera view targets it, and a camera's activate
+/// (base 0x1001acf0, d3xp 0x1001def0) doesn't activate its targets. What ends them is <c>guis/credits.gui</c>, whose last
+/// command is <c>endGame</c> (Doom3.exe 0x532e90: <c>g_nightmare 1</c>, then <c>disconnect</c>). See <see cref="EndGame"/>.
+/// </para>
+/// <para>
 /// What the game carries to the next map, from dhewm3's <c>persistent_info</c> (doom3-player-state, 2026-12-18:
 /// mars_city1 to mc_underground, alphalabs4 to enpro, delta4 to hell1 to delta5, comm1 to recycling1 to recycling2 to
 /// monorail, and Resurrection of Evil's erebus1 to erebus2): health, armor, every ammo type, weapons, the weapon in hand,
@@ -53,6 +58,9 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	/// <summary>The next map's worldspawn once it's there, whose start the held players go to at the next update.</summary>
 	Doom3Entity arrived;
 
+	/// <summary>On the host: the game has ended on this map (see <see cref="EndGame"/>).</summary>
+	bool gameEnded;
+
 	/// <summary>On the host: a map that just started, which gets its spawn points at the next update.</summary>
 	Doom3Entity needsSpawnPoints;
 
@@ -78,8 +86,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 			return;
 		if ( Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "endOfGame" ) ?? "0", true ) != 0 )
 		{
-			// The game would set g_nightmare and go back to its main menu. Sandbox's session stays where it is.
-			Log.Info( $"Doom 3: {entity.EntityName} ends the game (endOfGame); the map stays loaded" );
+			EndGame( $"{entity.EntityName} (endOfGame)" );
 			return;
 		}
 		var nextMap = Doom3EntityEvents.Value( entity, "nextMap" );
@@ -115,6 +122,19 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	}
 
 	/// <summary>
+	/// On the host: the campaign is over, from the credits' <c>endGame</c> or an <c>endOfGame</c> entity. The game unlocks
+	/// its Nightmare skill and goes to its main menu. The mount has neither, and the session isn't its to close, so players
+	/// stay on the map and can play on. Said once a map, as either can come again.
+	/// </summary>
+	internal void EndGame( string by )
+	{
+		if ( gameEnded || !Doom3EntitySync.IsAuthority || Scene.IsEditor )
+			return;
+		gameEnded = true;
+		Log.Info( $"Doom 3: the game ends here, by {by}; the map stays loaded" );
+	}
+
+	/// <summary>
 	/// On the host: <c>target_levelTrigger</c> activated (idTarget_LevelTrigger, base gamex86.dll 0x1009a580; d3xp reads
 	/// <c>triggerName</c> at 0x100af2d7). Every player gets its <c>levelName</c> and <c>triggerName</c> added to their list
 	/// (0x100843b0), unless either is missing or empty (0x100843d0 to 0x100843f5); the same pair given twice is kept twice
@@ -143,6 +163,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		if ( !Doom3EntitySync.IsAuthority || Scene.IsEditor )
 			return;
 		needsSpawnPoints = world;
+		gameEnded = false;
 		if ( changingInstance is not null && world.Components.Get<MapInstance>( FindMode.EverythingInAncestors ) == changingInstance )
 		{
 			changingInstance = null;

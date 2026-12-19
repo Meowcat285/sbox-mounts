@@ -4430,9 +4430,96 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 3. **3a3, memory use** (asked for and done 2026-12-18, section below): what the memory is, textures streamed, released maps' JSON dropped.
 4. **3a4, idle without Doom 3 content** (asked for by the user 2026-12-18 and 19, done 2026-12-19, section below): mounts run in every game, so this one sends nothing and does next to nothing until something of Doom 3's is in the scene. Open: an engine deadlock met once in the tests.
 5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18, done 2026-12-19, section below): the engine sees translucent materials itself now; heat haze bends again on maps without fog lights, with the mount's own copy; sound distance culling stays, as it saves time. Found: the engine leaves a map's snapshot objects on clients when a `MapInstance`'s map is changed in place.
-6. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
+6. **3b, `endOfGame`** (done 2026-12-19, section below): the credits' `endGame` ends the game, not `target_endLevel`. The mount logs it and leaves everyone on the map. Neither ending can be reached in play until there are cameras and boss AI.
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
+
+### Package 3b: the end of the campaign (2026-12-19; committed)
+
+#### Findings
+
+**What ends the game is the credits GUI, not `target_endLevel`.** The last command of `guis/credits.gui` is `endGame`, which Doom3.exe (0x532e90) answers with `g_nightmare 1` and `disconnect`. Both maps also have an `endOfGame` entity, which does the same (base gamex86.dll 0x1009aa28, d3xp 0x100af848), but only a camera view targets it, and activating a camera doesn't activate its targets (base 0x1001acf0, d3xp 0x1001def0). Stopping one does, which these endings don't do. In the dhewm3 traces neither entity is ever activated.
+
+3a's exit tables gave the camera views as the exits of `hellhole` and `hell`; they're corrected now.
+
+**What starts them** (from the maps and defs, not run): killing the cyberdemon activates `cyberdeath`, a relay into nine camera animations; `startrescue` is a frame command (frame 226) of an animation in `def/map_hellhole.def`. Killing the maledict leads through the rocket, fly-in and heart cinematics to `trigger_once_death`. So even the start of both needs actors and cameras.
+
+Both endings were traced in dhewm3 with `maplogic 0`, so the maps' `main()` didn't run. Seconds count from the trigger.
+
+| `hellhole`, from `startrescue` | |
+|---|---|
+| 0 | Fade to black; at 1.0 the player is moved to 72 -1522 154 |
+| 3.0–15.0 | Ship flyby, fade back at 7.0, the rescue team comes in (two sentry bots, two marines) with sound and music |
+| 15.0–40.5 | The rescue video (`guis/movies/rescue.gui`) with its voice track |
+| 41.0–44.0 | Two radio lines, fade to black |
+| 45.5 | `ending_cam_1`, 22.5 s: hell, Betruger as the maledict |
+| 69.5 | `ending_cam_2`, 2 s; the credits music starts in it |
+| 71.5–152.5 | Credits, 81 s, then `endGame` |
+
+| `hell`, from `trigger_once_death` | |
+|---|---|
+| 0–20.7 | Three camera animations of the maledict's death. The picture goes to white during the last; McNeil's last line at 16.8 |
+| 20.7 | `trigger_credits`: camera on the credits' room, still white |
+| 24.7–165.7 | Credits with music, 141 s, coming out of the white in the first seconds, then `endGame` |
+
+On `hellhole` a key press during the credits leaves at once (`disconnect` on the camera). RoE's camera doesn't have that key. Read in the dlls, not run.
+
+**Neither ending can be reached in play yet.** The bosses have no AI and can't die (Phase 5). Started by hand, both stop at their first camera animation, because the mount has no cameras. `hellhole` stopped even earlier, at its first entity: `trigger_fade` didn't activate its targets. The game does that when the fade is over, `fadeTime` seconds on, 0.5 by default (base 0x1009ebd0, d3xp 0x100b3e50).
+
+#### Code
+
+- `Doom3UnfinishedTrigger`: `trigger_fade` activates its targets after `fadeTime`. The fade itself still isn't drawn. Of all shipped fades with targets (also in mars_city1, enpro, cpu, monorail, erebus1), only `hellhole`'s start anything but another fade.
+- `Doom3Gui`: the `endGame` command, passed to `Doom3LevelChange`.
+- `Doom3LevelChange.EndGame`: both ways of ending go here. Host only, once per map: it writes one log line and changes nothing else. A host that never looks at the credits doesn't get there, as GUIs only run while they're in view; nothing depends on it.
+
+**What players are left with:** the map, with their view and controls as they were. The mount doesn't close the session, disconnect anyone or load another map. Nightmare has nothing to unlock in Sandbox.
+
+#### Verified
+
+Packaged build. Timings below: the sbox-public checkout's editor, host alone. The rest, with multiplayer: a folder of its own with the installed engine (26.12.19-f2fd5de), since the checkout's `sbox.exe` doesn't start (`game/addons/menu/.bin/package.local.menu.dll` is missing). Build: 0 errors, 87 warnings, as before.
+
+| | Original | Mount |
+|---|---|---|
+| `hellhole`: flyby, rescue music, video, last radio line, Betruger's music | 3.00, 7.00, 15.00, 44.00, 45.40 s | 3.05, 7.05, 15.05, 44.02, 45.45 s |
+| `hell`: `trigger_credits` to credits and music | 3.98 s | 4.02 s |
+| `hell`: credits to `endGame` | 141.0 s | 141.0 s |
+
+- The mount was sampled every 0.04 s.
+- Credits on `hellhole`, triggered by hand, run to their black end and `endGame`. Text and logo were looked at, not compared with the original pixel by pixel.
+- **Once per map:** `endOfGame` by hand logs one line, and a second time nothing. A level change after it (`hellhole` to delta5) works and resets the flag.
+- **Host and client, `hellhole` from `startrescue`:** the client hears the same 12 sounds within 0.04 s of the host. The rescue video, triggered by hand, plays on both.
+- **Credits with a second client joining during them:** one log line on the host, none on either client. All three stay connected, on the map and where they stood. The credits took 81 s by the GUI's clock, as in the original. In game time it was 79.1 s, because the game clock lost 1.9 s to hitches while the client joined.
+- **The late joiner's credits start from the beginning** on their own machine, as the host's GUI history replays the trigger. They run to black, and their `endGame` does nothing.
+- **Level change with a client:** both arrive on delta5, each at a start place of their own.
+- **Other fades, with a client connected:** mars_city1's one fade with targets and five of erebus1's eight, started by hand, lead only to the next relay and fade, at their own times. No Doom 3 errors in the host's log.
+
+No graphics errors or driver events in any run.
+
+#### Review
+
+The main session read the whole diff and built it (0 errors, 87 warnings). All runs are the subagent's.
+
+#### Not tested
+
+- The endings from the boss's death, as bosses can't die yet.
+- The fades of enpro, cpu and monorail, and three of erebus1's (`trigger_fade_3`, `_5` and `_9`). By the map files they only lead to another fade too.
+- `hell` in multiplayer. RoE's credits weren't looked at in the mount.
+- A dedicated server.
+- That view and controls stay as they were is from the code: `EndGame` only logs.
+
+#### Open
+
+**The endings as the original shows them need a cinematics package** (Phase 6, after the AI of Phase 5, or before it if cinematics are wanted earlier: mars_city1 and erebus1 have the most). It takes:
+
+- `idCameraView` and `idCameraAnim`, with a reader for `.md5camera`
+- fades, and `info_player_teleport`
+- `idAnimated` actors and cinematic characters, with their frame commands
+- players held and their HUD hidden meanwhile, skipping, and what one player's skip does to the others
+- late joiners, and clearing camera and fade on a map change
+
+Fades shouldn't be drawn before cameras exist: many fades to black are only lifted by what a camera activates, and players would stay in the dark.
+
+A second exit of delta2a (`tim_target_endlevel_1`) is also behind a camera animation. Its other one, `target_endLevel_1`, isn't. No other campaign exit has only camera or AI entities leading to it by the maps' target keys (read offline; scripts weren't followed).
 
 ### Design for 3c: Sandbox saves (2026-12-19)
 
@@ -4824,7 +4911,7 @@ From the maps' `nextMap` keys. The `devname` numbers of the mapDefs in `def/` ru
 | 24 | site3 | func_static (GUI) | caverns1 |
 | 25 | caverns1 | func_elevator | caverns2 |
 | 26 | caverns2 | func_static (GUI) | hellhole |
-| 27 | hellhole | func_cameraview_3 | end of game |
+| 27 | hellhole | `endGame` of guis/credits.gui | end of game |
 
 | # | RoE map | Exit fired by | Next |
 |---|---|---|---|
@@ -4839,7 +4926,7 @@ From the maps' `nextMap` keys. The `devname` numbers of the mapDefs in `def/` ru
 | 9 | phobos3 | func_static (GUI) | phobos4 |
 | 10 | phobos4 | trigger_once | deltax |
 | 11 | deltax | trigger_relay | hell |
-| 12 | hell | nrv_ending_cameraview | end of game |
+| 12 | hell | `endGame` of guis/credits.gui | end of game |
 
 Base's 28th map, `pdas`, is a test map with no exit and no mapDef. Two exits are leftovers that nothing targets: cpu's `endlevel` (to cpu1_boss, which doesn't exist) and hellhole's `target_endlevel_1` (to delta5).
 
