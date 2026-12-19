@@ -19,14 +19,15 @@ Mode( Forward );
 Mode( Depth, S_MODE_DEPTH );
 
 #include "sbox/features.slangh"
-Feature( F_BLEND, 0..2( 0 = "Opaque", 1 = "Translucent", 2 = "Multiply" ), "Doom 3" );
+// Keep this name: the engine looks for it to see that a material made in code blends, and sorts its draws by that
+Feature( F_TRANSLUCENT, 0..2( 0 = "Opaque", 1 = "Translucent", 2 = "Multiply" ), "Doom 3" );
 Feature( F_ALPHA_TEST, 0..1, "Doom 3" );
 Feature( F_TWO_LAYERS, 0..1, "Doom 3" );
-// Heat haze, which bends a copy of the frame: the mount's own (Doom3FrameCopy.cs), since the engine of 2026-12-03 makes
-// none for models and what it binds by its own name for them is another view's or the UI's
+// Heat haze, which bends a copy of the frame: the mount's own (Doom3FogLights.cs), since smoke can still be drawn after the
+// engine takes its copy, and the haze would then cut it out
 Feature( F_HEAT_HAZE, 0..1, "Doom 3" );
 
-StaticCombo( S_BLEND, F_BLEND, Sys( ALL ) );
+StaticCombo( S_BLEND, F_TRANSLUCENT, Sys( ALL ) );
 StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
 StaticCombo( S_TWO_LAYERS, F_TWO_LAYERS, Sys( ALL ) );
 StaticCombo( S_HEAT_HAZE, F_HEAT_HAZE, Sys( ALL ) );
@@ -40,7 +41,7 @@ StaticComboRule( Allow1( S_ALPHA_TEST, S_BLEND ) );
 // What the engine sorts and passes the material by, worked out from its features per material (the engine reads an
 // attribute's first declaration, and only feature expressions, not this file's own defines): blended materials draw with
 // the translucent ones and stay out of the depth prepass
-BoolAttribute( translucent, F_BLEND ? true : false );
+BoolAttribute( translucent, F_TRANSLUCENT ? true : false );
 
 #include "sbox/system.slangh"
 #include "sbox/shading.slangh"
@@ -141,7 +142,7 @@ float g_flDeform < Default( 0.0 ); UiGroup( "Doom 3,10/69" ); >;
 float4 g_vHaze < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/70" ); >;
 
 #if ( S_HEAT_HAZE )
-	// The mount's copy of what each camera drew before anything translucent (Doom3FrameCopy.cs)
+	// The mount's copy of what the camera drew before the haze (Doom3FogLights.cs, Doom3ParticleDraw.cs)
 	Texture2D g_tFrameCopy < Attribute( "Doom3FrameCopy" ); SrgbRead( false ); >;
 #endif
 // Kept by the mount for materials made before this shader; the stages are blended in full here

@@ -17,7 +17,6 @@ public sealed partial class Doom3Weapon
 	{
 		public ModelRenderer Renderer;
 		public Doom3ModelParms Parms;
-		public SceneObject Sorted;
 	}
 
 	readonly List<WorldSprite> worldSprites = [];
@@ -44,7 +43,7 @@ public sealed partial class Doom3Weapon
 		}
 	}
 
-	/// <summary>Each frame: the sprites' blended draws sorted as translucent and the world model's parms put into them.</summary>
+	/// <summary>Each frame: the world model's parms put into the sprites.</summary>
 	void UpdateWorldSprites()
 	{
 		if ( worldSprites.Count == 0 )
@@ -55,12 +54,6 @@ public sealed partial class Doom3Weapon
 			{
 				if ( !sprite.Renderer.IsValid() )
 					continue;
-				// A run-time model that only blends draws nothing until its materials change (Doom3TranslucentDraws)
-				if ( sprite.Renderer.SceneObject is { } sceneObject && sceneObject.IsValid() && sceneObject != sprite.Sorted )
-				{
-					Doom3TranslucentDraws.Reclassify( sprite.Renderer );
-					sprite.Sorted = sceneObject;
-				}
 				var values = worldParms.Values;
 				for ( int i = 0; i < values.Length; i++ )
 					sprite.Parms.Set( i, values[i] );

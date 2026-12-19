@@ -60,9 +60,8 @@ static class TextureBuilder
 	}
 
 	/// <summary>
-	/// A texture with all of its mips, down to a pixel. Only the largest is given: the engine makes the rest from it. (The
-	/// engine of 2026-12-03 reads a whole chain's first bytes as the largest mip and makes the others itself, while its
-	/// source says chains come smallest first, so giving one chain in either order would break on one of them.)
+	/// A texture with all of its mips, down to a pixel. Only the largest is given: the engine makes the rest from it. It also
+	/// takes a whole chain, smallest first, by its source of 2026-12-19; that hasn't been tried here.
 	/// </summary>
 	public static Texture Create( string name, Image image )
 	{

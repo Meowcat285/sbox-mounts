@@ -24,7 +24,7 @@ namespace IdTech4;
 /// <para>
 /// Everything's done in gamma space, as the game's framebuffer was. Each frame the lights' state goes into one record
 /// texture (<see cref="Texels"/> texels a light); the pass loops over them in entity order. On a map without such lights
-/// no camera gets the pass.
+/// the list only draws what's drawn last (<see cref="DrawnLastTag"/>), and on one without that either no camera gets it.
 /// </para>
 /// </remarks>
 [Title( "Doom 3 Fog Lights" ), Category( "Doom 3" ), Icon( "foggy" )]
@@ -45,11 +45,17 @@ public sealed class Doom3FogLights : Component
 	/// <summary>
 	/// What the map draws after everything else (heat haze and other surfaces that read the screen, see
 	/// <c>MapBatches.BuildPostProcess</c>) is tagged so. The game draws those after the fog and blend lights (RB_STD_DrawView
-	/// 0x4be5e4: RB_STD_FogAllLights, then the post-process shader passes), so while the pass is on, cameras leave them out
-	/// and the pass draws them itself after its blit, with the frame copied again for them to bend (fog included, as the
-	/// game's <c>_currentRender</c> is taken for the first of them).
+	/// 0x4be5e4: RB_STD_FogAllLights, then the post-process shader passes), so cameras leave them out and the list draws them
+	/// itself, after the fog if there is any, with the frame copied for them to bend (fog included, as the game's
+	/// <c>_currentRender</c> is taken for the first of them). It's done in one list because the engine drops what a list binds
+	/// when its stage ends: a copy taken in an earlier stage never reaches the scene's models. The engine's own copy
+	/// (<c>bWantsFBCopyTexture</c>) does, but it's taken for the first reader in the translucent pass, and smoke that the
+	/// camera is inside can be drawn after that, so haze cuts holes in it (Mars City 2's vents).
 	/// </summary>
 	public const string DrawnLastTag = "doom3_drawn_last";
+
+	/// <summary>What the copy that heat haze bends is bound as. Keep in step with <c>surface.shader</c>.</summary>
+	public const string ScreenAttribute = "Doom3FrameCopy";
 
 	CommandList list;
 	Material material;
@@ -65,11 +71,14 @@ public sealed class Doom3FogLights : Component
 	readonly List<Renderer> drawnLast = [];
 	RealTimeSince sinceScan;
 	bool scanned;
+	/// <summary>Whether the list, as it's recorded, has the fog pass in it.</summary>
+	bool recordedFog;
 
 	static Texture fogImage, fogEnterImage;
 
 	// Profiler scopes, under the engine's IdTech4.Doom3FogLights.PreRender.
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeCollect = new( "Doom3FogLights.Collect" );
+	static readonly Sandbox.Diagnostics.ProfileScope ScopeScan = new( "Doom3FogLights.ScanDrawnLast" );
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeWrite = new( "Doom3FogLights.Write" );
 
 	protected override void OnPreRender()
@@ -95,19 +104,22 @@ public sealed class Doom3FogLights : Component
 					lights.Add( light );
 			}
 		}
-		if ( lights.Count == 0 )
+		bool changed;
+		using ( ScopeScan.Start() )
+			changed = ScanDrawnLast();
+		bool fog = lights.Count > 0 && MakeFog();
+		if ( !fog && drawnLast.Count == 0 )
 		{
 			Detach();
 			return;
 		}
-		lights.Sort( ( a, b ) => a.EntityNumber.CompareTo( b.EntityNumber ) );
-		if ( !Make() )
-			return;
-		if ( ScanDrawnLast() )
-			Record();
+		if ( list is null || changed || fog != recordedFog )
+			Record( fog );
 
-		using ( ScopeWrite.Start() )
+		if ( fog )
 		{
+			using var profile = ScopeWrite.Start();
+			lights.Sort( ( a, b ) => a.EntityNumber.CompareTo( b.EntityNumber ) );
 			int count = Math.Min( lights.Count, MaxLights );
 			Array.Clear( data );
 			for ( int i = 0; i < count; i++ )
@@ -117,7 +129,7 @@ public sealed class Doom3FogLights : Component
 			records.Update<float>( data );
 		}
 
-		// Cameras come and go (the player's is made after the map), so each is given the pass when it's first seen
+		// Cameras come and go (the player's is made after the map), so each is given the list when it's first seen
 		foreach ( var camera in Scene.GetAllComponents<CameraComponent>() )
 		{
 			if ( cameras.Add( camera ) )
@@ -129,9 +141,10 @@ public sealed class Doom3FogLights : Component
 		cameras.RemoveWhere( x => !x.IsValid() );
 	}
 
-	bool Make()
+	/// <summary>What the fog pass needs, made the first time there's a light for it. Gives whether it's there.</summary>
+	bool MakeFog()
 	{
-		if ( list is not null )
+		if ( records is not null )
 			return true;
 		material ??= Material.FromShader( "shaders/idtech4/foglight.shader" );
 		if ( material is null )
@@ -140,25 +153,26 @@ public sealed class Doom3FogLights : Component
 		records = Texture.Create( Texels, MaxLights + 1, ImageFormat.RGBA32323232F ).WithName( "doom3 fog light records" ).WithData( data ).Finish();
 		fogImage ??= FogImages.Fog();
 		fogEnterImage ??= FogImages.FogEnter();
-		list = new CommandList( "Doom 3 fog and blend lights" );
-		scanned = false;
-		ScanDrawnLast();
-		Record();
 		return true;
 	}
 
-	/// <summary>What the list does: copy the frame, the blit, then what's drawn last over a new copy.</summary>
-	void Record()
+	/// <summary>What the list does: with fog, copy the frame and the blit; then what's drawn last over a new copy.</summary>
+	void Record( bool fog )
 	{
+		list ??= new CommandList( "Doom 3 fog lights and heat haze" );
 		list.Reset();
-		list.Attributes.GrabFrameTexture( FrameAttribute );
-		list.Attributes.Set( RecordsAttribute, records );
-		list.Attributes.Set( FogAttribute, fogImage );
-		list.Attributes.Set( EnterAttribute, fogEnterImage );
-		list.Blit( material );
+		recordedFog = fog;
+		if ( fog )
+		{
+			list.Attributes.GrabFrameTexture( FrameAttribute );
+			list.Attributes.Set( RecordsAttribute, records );
+			list.Attributes.Set( FogAttribute, fogImage );
+			list.Attributes.Set( EnterAttribute, fogEnterImage );
+			list.Blit( material );
+		}
 		if ( drawnLast.Count == 0 )
 			return;
-		list.Attributes.GrabFrameTexture( Doom3FrameCopy.Attribute );
+		list.Attributes.GrabFrameTexture( ScreenAttribute );
 		foreach ( var renderer in drawnLast )
 			list.DrawRenderer( renderer );
 	}
@@ -200,6 +214,7 @@ public sealed class Doom3FogLights : Component
 		Detach();
 		list = null;
 		drawnLast.Clear();
+		scanned = false;
 		records?.Dispose();
 		records = null;
 	}

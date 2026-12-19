@@ -891,14 +891,14 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	/// <summary>Where what's made of a material is drawn among the rest, lowest first, as the game sorts them.</summary>
 	internal float SortOf( string name ) =>
-		Decls.FindMaterial( name ) is { } decl && FindMaterial( name ) is { } material ? decl.SortOrder( material.GetFeature( "F_BLEND" ) != 0 ) : 0;
+		Decls.FindMaterial( name ) is { } decl && FindMaterial( name ) is { } material ? decl.SortOrder( material.GetFeature( "F_TRANSLUCENT" ) != 0 ) : 0;
 
 	/// <summary>
 	/// Whether what's made of a material is drawn after everything else, which is when the game copies the screen for
 	/// what draws with it. Only what's drawn over what's behind it can be: the engine draws the rest first anyway.
 	/// </summary>
 	internal bool IsPostProcess( string name ) =>
-		FindMaterial( name ) is { } material && material.GetFeature( "F_BLEND" ) != 0 && SortOf( name ) >= MaterialDecl.PostProcessSort;
+		FindMaterial( name ) is { } material && material.GetFeature( "F_TRANSLUCENT" ) != 0 && SortOf( name ) >= MaterialDecl.PostProcessSort;
 
 	/// <summary>
 	/// Whether a map draws surfaces of a material after everything else, apart from the model that they're in. Sprites

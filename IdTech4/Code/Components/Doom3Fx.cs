@@ -302,7 +302,6 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		public Doom3Particles Particles;
 		public ModelRenderer Renderer;
 		public Doom3ModelParms Parms;
-		public bool Sorted;
 		public float ModelValue = 1;
 	}
 
@@ -449,7 +448,6 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 			// Parm 4 is on the game's clock, as the fx's own time is: its materials read the game's time too (see Animate).
 			slot.Parms.Set( 4, -timeMs * 0.001f );
 			slot.Parms.SetTimeOffset( GameClockOffset );
-			slot.Sorted = false;
 			Scripts?.Animate( this );
 		}
 		slot.ModelObject = go;
@@ -581,7 +579,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 	/// <summary>Profiler scope for an fx's per-frame lights and draws (under Doom3Scripts.Animate per frame).</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeAnimate = new( "Doom3Fx.Animate" );
 
-	/// <summary>Each update: lights whose material reads the time or sound are worked out again; new models' blended draws sorted translucent.</summary>
+	/// <summary>Each update: lights whose material reads the time or sound are worked out again, and models' materials get their parms.</summary>
 	bool IDoom3Animated.Animate( int time )
 	{
 		if ( !this.IsValid() )
@@ -596,13 +594,6 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 			{
 				DrawLight( slot, time, "Animate" );
 				keep = true;
-			}
-			if ( slot.Renderer.IsValid() && !slot.Sorted )
-			{
-				// The engine draws nothing of a new model that only blends until its materials change (see Doom3TranslucentDraws).
-				slot.Sorted = Doom3TranslucentDraws.Reclassify( slot.Renderer ) || slot.Renderer.SceneObject is { } so && so.IsValid() && slot.Renderer.Model?.Materials.All( x => x?.GetFeature( "F_BLEND" ) == 0 ) == true;
-				keep |= !slot.Sorted;
-				slot.Parms?.Apply( Game );
 			}
 			// A model's materials that read the time follow the game's clock, which parts from the scene's (a client steering
 			// to the host's, a slow frame), as long as the model is there.

@@ -30,12 +30,6 @@ public sealed partial class Doom3Weapon
 	readonly Doom3ModelParms viewParms = new();
 	readonly Doom3ModelParms worldParms = new();
 
-	/// <summary>
-	/// Sorting a model's blended draws as translucent (see <see cref="Doom3TranslucentDraws.Reclassify"/>) is done once per scene
-	/// object, which a renderer can make again: the ones it was done for.
-	/// </summary>
-	SceneObject viewSorted, worldSorted;
-
 	/// <summary>Each world model's turn in the hand (see <see cref="HandTurn"/>), by mount and idle animation file.</summary>
 	static readonly Dictionary<(string Mount, string Path), Rotation> handTurns = [];
 
@@ -93,25 +87,13 @@ public sealed partial class Doom3Weapon
 		nozzleGlowAt = Doom3ParticleSystem.SmokeNow;
 	}
 
-	/// <summary>Each frame: the models' blended draws sorted as translucent, and their parms put into their materials.</summary>
+	/// <summary>Each frame: the models' parms put into their materials.</summary>
 	void UpdateModelParms()
 	{
-		if ( ViewModel.IsValid() && ViewModel.GetComponent<SkinnedModelRenderer>( true ) is { } view )
-		{
-			if ( view.SceneObject is { } sceneObject && sceneObject.IsValid() && sceneObject != viewSorted )
-			{
-				Doom3TranslucentDraws.Reclassify( view );
-				viewSorted = sceneObject;
-			}
+		if ( ViewModel.IsValid() && ViewModel.GetComponent<SkinnedModelRenderer>( true ).IsValid() )
 			viewParms.Apply( Game );
-		}
-		if ( WorldModel.IsValid() && WorldModel.GetComponent<SkinnedModelRenderer>( true ) is { } world )
+		if ( WorldModel.IsValid() && WorldModel.GetComponent<SkinnedModelRenderer>( true ).IsValid() )
 		{
-			if ( world.SceneObject is { } sceneObject && sceneObject.IsValid() && sceneObject != worldSorted )
-			{
-				Doom3TranslucentDraws.Reclassify( world );
-				worldSorted = sceneObject;
-			}
 			worldParms.Apply( Game );
 			UpdateWorldSprites();
 		}
@@ -177,7 +159,6 @@ public sealed partial class Doom3Weapon
 	protected override void DestroyViewModel()
 	{
 		viewParms.Release();
-		viewSorted = null;
 		// Its screens and their light are under it.
 		screens.Clear();
 		guiLight = null;
@@ -188,7 +169,6 @@ public sealed partial class Doom3Weapon
 	protected override void DestroyWorldModel()
 	{
 		worldParms.Release();
-		worldSorted = null;
 		RemoveWorldSprites();
 		base.DestroyWorldModel();
 	}

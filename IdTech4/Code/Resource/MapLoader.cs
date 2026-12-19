@@ -315,11 +315,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			AddReflections( world );
 			AddSky( world );
 		}
-		// The copy of what's drawn that heat haze bends
-		world.AddComponent<Doom3FrameCopy>();
-		// The engine leaves models that only blend undrawn until their materials change (see the component)
-		world.AddComponent<Doom3TranslucentDraws>();
-		// Fog and blend lights (it draws nothing on a map without them)
+		// Fog and blend lights, and heat haze after them (it draws nothing on a map without either)
 		world.AddComponent<Doom3FogLights>();
 		AddTonemapping( world );
 

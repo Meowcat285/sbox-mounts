@@ -73,7 +73,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 			MakeNative( drawn, texture );
 		else if ( mount.FindMaterial( decl.Name ) is { } material )
 		{
-			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_BLEND" ) != 0, decl.ReadsScreen, decl.Deform == DeformKind.Sprite );
+			mesh = new Doom3ParticleMesh( owner.Scene.SceneWorld, material, stage, material.GetFeature( "F_TRANSLUCENT" ) != 0, decl.ReadsScreen, decl.Deform == DeformKind.Sprite );
 			// Added the same way as the sprites add (see AddExponent); anything else as the shader turns it
 			if ( OnlyAdds( decl ) )
 				mesh.AddExponent = AddExponent;
@@ -355,9 +355,8 @@ public sealed class Doom3ParticleDraw : IDisposable
 
 /// <summary>
 /// One stage's quads, made each time it's drawn for the camera drawing it (so they face whichever camera that is) with the
-/// stage's material, through the mount's shader. Translucent by its flags, so the engine sorts it among what's
-/// translucent and keeps it out of the depth prepass (the mount's materials aren't seen as translucent by themselves;
-/// see <see cref="Doom3TranslucentDraws"/>).
+/// stage's material, through the mount's shader. Translucent by its flags, since the engine sorts a custom object by those
+/// and not by what it draws with.
 /// </summary>
 internal sealed class Doom3ParticleMesh : SceneCustomObject
 {
@@ -379,10 +378,9 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 
 	/// <summary>
 	/// Whether its material reads the screen (<c>_currentRender</c>: heat haze). The game copies the screen for such a surface
-	/// when it's drawn, after what came before it (the earlier stages of the same explosion included); the mount's camera copy
-	/// (<see cref="Doom3FrameCopy"/>) is taken before anything translucent and isn't bound for a custom object's draw, so with
-	/// it alone the haze draws nothing at all (rocketexplosion's <c>textures/sfx/vpring3</c>, seen 2026-12-10). It's copied
-	/// here instead, just before the quads are drawn.
+	/// when it's drawn, after what came before it (the earlier stages of the same explosion included), so it's copied here, just
+	/// before the quads are drawn (rocketexplosion's <c>textures/sfx/vpring3</c>). The engine's own copy
+	/// (<c>Flags.WantsFrameBufferCopy</c>) is made once a view, for the first that reads it, and would miss those stages.
 	/// </summary>
 	readonly bool readsScreen;
 
@@ -524,7 +522,7 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		{
 			// What's been drawn so far in this view, the size of the view, as the shader's haze wants it
 			using ( ScopeGrab.Start() )
-				Graphics.GrabFrameTexture( Doom3FrameCopy.Attribute, Graphics.Attributes );
+				Graphics.GrabFrameTexture( Doom3FogLights.ScreenAttribute, Graphics.Attributes );
 		}
 		Graphics.Attributes.Set( "Doom3AddExponent", AddExponent );
 		// The quads are nearer than the game's by the depth hack; heat haze bends by the true distance

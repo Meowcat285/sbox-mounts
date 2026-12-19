@@ -4429,10 +4429,66 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 2. **3a2, unloading maps** (added and done 2026-12-18, section below): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
 3. **3a3, memory use** (asked for and done 2026-12-18, section below): what the memory is, textures streamed, released maps' JSON dropped.
 4. **3a4, idle without Doom 3 content** (asked for by the user 2026-12-18 and 19, done 2026-12-19, section below): mounts run in every game, so this one sends nothing and does next to nothing until something of Doom 3's is in the scene. Open: an engine deadlock met once in the tests.
-5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18): `F_BLEND` renamed so the engine sees translucent materials, sound distance culling, the engine's frame copy for heat haze. Audit: `Docs/engine-workarounds-2026-12-18.md`. Its texture item was done in 3a3.
+5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18, done 2026-12-19, section below): the engine sees translucent materials itself now; heat haze bends again on maps without fog lights, with the mount's own copy; sound distance culling stays, as it saves time. Open: a client can keep flatgrass's sun after a change to a Doom 3 map.
 6. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
 7. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
 8. **3d, checkpoints**, on top of 3c.
+
+### Package 3a5: engine workarounds that can go (2026-12-19; committed, not yet installed in Steam's folder)
+
+Audit: `Docs/engine-workarounds-2026-12-18.md`. Engine 26.12.19-f2fd5de, source read at sbox-public 3911a06e4 (the installed build isn't in that checkout).
+
+#### Findings
+
+- **Translucent draws:** the renderer takes a material as blended if a feature called `F_TRANSLUCENT` or `F_ADDITIVE_BLEND` is on and selects code. The mount's was called `F_BLEND`, so none of Mars City 1's 116 blended materials counted. Renamed, all 116 do.
+- **The old override also drew something twice:** on models whose haze is drawn last, an invisible stand-in takes the haze's place. The override put the haze material back on it (one draw each on Mars City 1's two dropships and its hangar).
+- **Haze didn't bend on maps without fog lights**, before this package. `Doom3FrameCopy` bound its copy in a command list after the sky, but the engine now gives each camera stage attributes of its own and drops them when the stage ends, so no model saw it. With the bend multiplied by 20, Mars City 2's windows still didn't move. Maps with fog lights were right, since the fog pass copies and draws in one list. When this broke isn't known.
+- **The engine's own copy isn't good enough:** it bends, but it's taken for the first reader in the translucent pass. Smoke that the camera is inside can be drawn after that, and haze then cuts holes in it (Mars City 2's vents; dhewm3 has none).
+- **Sounds:** the engine no longer mixes the newest 64 sounds but the loudest, so culling isn't needed to keep near sounds audible. It still saves time.
+
+#### Code
+
+- `surface.shader` and the C# that reads it: `F_BLEND` is now `F_TRANSLUCENT`, same values (0, 1, 2). The material's `translucent` attribute stays; scene objects go by it.
+- `Doom3TranslucentDraws` is gone, with its calls in `Doom3Fx`, `Doom3Projectile`, `Doom3Weapon` and `MapLoader` and the fields that served them.
+- `Doom3FogLights` draws haze on every map that has it: the fog pass if there are fog or blend lights, then a copy of the frame, then what's tagged `doom3_drawn_last`. `Doom3FrameCopy` is gone. New profiler scope: `Doom3FogLights.ScanDrawnLast`.
+- `Doom3ParticleMesh` still copies the frame for itself: the game copies it after the earlier stages of the same explosion, and the engine's copy is made once a view.
+- `Doom3SoundEmitter.CullByDistance` stays. Comments corrected there, in `TextureLoader.Create`, `MapBatches.BuildPostProcess` and the shader.
+
+#### Verified
+
+Packaged build in a folder of its own. Build: 0 errors, 87 warnings, as before.
+
+| | Before | After |
+|---|---|---|
+| Blended draws sorted as translucent, Mars City 1 / 2 | 574 / 947, by the override | 571 / 947, without it (the 3 are the doubled haze) |
+| Row of test models on flatgrass, no override, first frame | 0 of 10 | 10 of 10 |
+| GPU, Mars City 2 at the start, 1138×551 | 0.94 ms (one capture; the two before it, 1.87 and 2.27, were soon after the load) | 0.95 to 0.98 ms (three) |
+| Median frame there | 5.4 to 5.6 ms (9.2 in the first capture) | 4.8 to 5.2 ms (within the noise) |
+| `Doom3FogLights` and `Doom3FrameCopy`, CPU a frame | 0.003 ms | 0.03 ms (looking for haze objects twice a second) |
+
+- **Pictures, same cameras:** 16 on Mars City 1 and 11 on Mars City 2 are the same for the rename alone, apart from lights that flicker, smoke and the sky. Glass, a decal in front of glass, a multiply material, plasma bolts, the BFG's ball and the view models match. The editor's view without play: 590 of 590 draws, glass right.
+- **Haze:** Mars City 2's windows now bend as in dhewm3, with no holes in the smoke. Haze in fog (Mars City 1) is unchanged.
+- **Sound culling, on and off:** Mars City 1: 8 to 16 sounds against 102 to 104. Mars City 2: 40 to 50 against 261 to 264. Without it the main thread takes about 0.2 to 0.3 ms more a frame on Mars City 2. Every sound in range had a voice both ways, on the host and on a client.
+- **Multiplayer** (flatgrass, Mars City 2): the host, a client and a late joiner see each other's plasma guns and bolts, glass and haze. The late joiner came after the first client had left, to keep video memory down while the user was playing.
+- **Flatgrass:** no messages, no camera tag, 198 ns for one call of every callback, 0 bytes. The tags go when a map is left.
+- **An old save that names a removed component** loads with a "Missing Component" warning and nothing else.
+
+#### Review
+
+The main session read the whole diff, built it (0 errors, 87 warnings), looked at the haze pictures against dhewm3 and checked in the engine's source that `Doom3FogLights` doesn't run in scenes being edited, so its camera tag isn't saved there. All runs are the subagent's.
+
+#### Not tested
+
+- A fog light switched on or off during play, which now records the list again.
+- The expansion's maps, and a map without any haze.
+- An fx that draws a mesh: none of the models that the shipped fx name is in the game's files.
+- The engine's copy for particles.
+
+#### Open
+
+- **A client keeps flatgrass's sun and sky** when the host changes from flatgrass to a Doom 3 map in the same scene, so the map is far too bright for it. A client that joins later is fine. Seen once; the cause wasn't looked for.
+- Haze doesn't bend in the editor's own view, or on a Doom 3 model placed on another game's map (the second by reading).
+- `ScanDrawnLast` takes about 0.5 ms twice a second. Having haze objects register themselves would remove that.
 
 ### Package 3a4: nothing sent and nothing done without Doom 3 content (2026-12-19; committed)
 
@@ -4516,7 +4572,7 @@ The main session read the whole diff, built it (0 errors, 87 warnings) and check
 **Proposals**
 
 - Let `Doom3Ammo` and `Doom3Light` drop their scene, or hold it weakly.
-- `Doom3FogLights` adds its tag to cameras only with content, but does so in editor scenes too, where it could be saved.
+- `Doom3FogLights` adds its tag to cameras only with content. It isn't an `ExecuteInEditor` component, so it doesn't run in scenes being edited.
 - Fix the deadlock in the engine, or report it: `KeepPresentingIdle` shouldn't hold `keepLock` while it submits, or waits on these locks shouldn't run queued tasks.
 
 **Only installed, not used**

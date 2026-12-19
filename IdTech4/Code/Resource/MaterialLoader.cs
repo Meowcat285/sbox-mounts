@@ -114,7 +114,7 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 		bool isTested = !isTranslucent && (layers.Any( x => x.Diffuse?.AlphaTest is not null ) || stages.Any( x => x.AlphaTest is not null ));
 
 		SetFeature( "F_RENDER_BACKFACES", decl.IsTwoSided || decl.IsBackSided || decl.Deform is DeformKind.Sprite or DeformKind.Tube ? 1 : 0 );
-		SetFeature( "F_BLEND", isMultiplied ? 2 : isTranslucent ? 1 : 0 );
+		SetFeature( "F_TRANSLUCENT", isMultiplied ? 2 : isTranslucent ? 1 : 0 );
 		SetFeature( "F_ALPHA_TEST", isTested ? 1 : 0 );
 		SetFeature( "F_TWO_LAYERS", layers.Length > 1 ? 1 : 0 );
 		SetFeature( "F_HEAT_HAZE", haze is not null && isTranslucent && layers.Length < 2 ? 1 : 0 );

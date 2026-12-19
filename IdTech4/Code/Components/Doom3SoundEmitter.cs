@@ -18,9 +18,10 @@ namespace IdTech4;
 /// and from then on the host's state replaces it. Clients that join are sent every emitter the host has changed.
 /// </para>
 /// <para>
-/// Playing: only on machines with audio, only sounds within their max distance of the listener (the engine mixes the newest 64
-/// sounds of a mixer whatever their distance, Sandbox.Engine MixingThread.cs, so a map's hundreds of loops can't all hold a
-/// sound), started and stopped as the listener moves, at the place in the file that the game time gives. Nothing plays in the
+/// Playing: only on machines with audio, only sounds within their max distance of the listener, started and stopped as the
+/// listener moves, at the place in the file that the game time gives. That's to save time, not voices: the engine gives the 64
+/// loudest sounds of a mixer a voice (MixingThread.cs), so near ones are heard either way, but the rest still cost their
+/// updates (Mars City 2 without it: 260 sounds for 45, 0.2 to 0.3 ms more a frame on the main thread). Nothing plays in the
 /// editor's scene when it isn't playing, and nothing acts before <see cref="OnStart"/>: the engine builds a mount map in a scene
 /// of its own and saves it.
 /// </para>

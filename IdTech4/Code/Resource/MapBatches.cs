@@ -37,7 +37,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		if ( Decls.FindMaterial( name ) is not { } decl || decl.Deform != DeformKind.None || decl.IsSky )
 			return false;
 		var material = mount.FindMaterial( name );
-		return material is not null && material.GetFeature( "F_BLEND" ) == 0 && material.GetFeature( "F_HEAT_HAZE" ) == 0;
+		return material is not null && material.GetFeature( "F_TRANSLUCENT" ) == 0 && material.GetFeature( "F_HEAT_HAZE" ) == 0;
 	}
 
 	/// <summary>
@@ -222,6 +222,9 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 	/// So what reads it is one object, and its bounds are everywhere so that the camera is always in them and it's last.
 	/// Otherwise decals and other glass that are drawn after the copy, behind glass that's drawn after them, are lost.
 	/// What moves (breakable glass, doors) has bounds like that too, so that whatever reads the screen is drawn last.
+	/// That isn't enough for smoke the camera is inside, which ties with it, so the fog lights' list draws these objects
+	/// itself over a copy of its own (<see cref="Doom3FogLights.DrawnLastTag"/>). The bounds still order them in views without
+	/// that list, such as the editor's own camera, where haze doesn't bend.
 	/// </summary>
 	public void BuildPostProcess()
 	{
@@ -266,7 +269,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 		kept.Add( model );
 
 		var go = new GameObject( false, "post process" ) { IsStatic = true };
-		// Drawn by the fog pass after its blit, where there is one (see Doom3FogLights.DrawnLastTag)
+		// Drawn by the fog lights' list, over a copy of the frame (see Doom3FogLights.DrawnLastTag)
 		go.Tags.Add( Doom3FogLights.DrawnLastTag );
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = model;

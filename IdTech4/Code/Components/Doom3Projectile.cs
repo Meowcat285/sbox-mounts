@@ -72,8 +72,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	/// <summary>What's drawn of it on this machine: its model and the BFG's second one, each on an object of its own.</summary>
 	ModelRenderer model, modelTwo;
-	/// <summary>The scene objects whose blended draws were sorted as translucent (see <see cref="SortVisuals"/>).</summary>
-	SceneObject modelSorted, modelTwoSorted;
 	Doom3ModelParms modelParms;
 	float[] spinParms;
 
@@ -475,14 +473,12 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	}
 
 	/// <summary>
-	/// Each frame on every machine: the models' blended draws sorted as translucent, their parms, the BFG's spin, and where a
-	/// proxy draws them.
+	/// Each frame on every machine: the models' parms, the BFG's spin, and where a proxy draws them.
 	/// </summary>
 	void UpdateVisuals( in StraightPath path )
 	{
 		if ( exploded )
 			return;
-		SortVisuals();
 		modelParms?.Apply( Game );
 
 		// idBFGProjectile::Think (gamex86.dll 0x1008c2d0), while it flies: the ball's angles are (a, a, 0) with
@@ -725,27 +721,6 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
 	bool FliesStraight => LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
 		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) && !IsSoulCube( straight );
-
-	/// <summary>
-	/// Has the engine draw the models' blended surfaces, once per scene object (a renderer can make its scene object again).
-	/// The engine draws nothing of a new object whose run-time model only blends until its materials change (see
-	/// <see cref="Doom3TranslucentDraws"/>): every bolt, ball and tracer the game draws with sprites and tubes is such a model,
-	/// so otherwise none is seen. The maps' worldspawn runs that fix only every half second, which a bolt rarely lives
-	/// through, and flatgrass has none. <see cref="Doom3TranslucentDraws.Reclassify"/> also has the draws sorted as translucent.
-	/// </summary>
-	void SortVisuals()
-	{
-		if ( model.IsValid() && model.SceneObject is { } a && a.IsValid() && a != modelSorted )
-		{
-			Doom3TranslucentDraws.Reclassify( model );
-			modelSorted = a;
-		}
-		if ( modelTwo.IsValid() && modelTwo.SceneObject is { } b && b.IsValid() && b != modelTwoSorted )
-		{
-			Doom3TranslucentDraws.Reclassify( modelTwo );
-			modelTwoSorted = b;
-		}
-	}
 
 	protected override void OnFixedUpdate()
 	{
