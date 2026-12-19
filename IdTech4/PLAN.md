@@ -4429,7 +4429,7 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 2. **3a2, unloading maps** (added and done 2026-12-18, section below): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
 3. **3a3, memory use** (asked for and done 2026-12-18, section below): what the memory is, textures streamed, released maps' JSON dropped.
 4. **3a4, idle without Doom 3 content** (asked for by the user 2026-12-18 and 19, done 2026-12-19, section below): mounts run in every game, so this one sends nothing and does next to nothing until something of Doom 3's is in the scene. Open: an engine deadlock met once in the tests.
-5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18, done 2026-12-19, section below): the engine sees translucent materials itself now; heat haze bends again on maps without fog lights, with the mount's own copy; sound distance culling stays, as it saves time. Open: a client can keep flatgrass's sun after a change to a Doom 3 map.
+5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18, done 2026-12-19, section below): the engine sees translucent materials itself now; heat haze bends again on maps without fog lights, with the mount's own copy; sound distance culling stays, as it saves time. Found: the engine leaves a map's snapshot objects on clients when a `MapInstance`'s map is changed in place.
 6. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
 7. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
 8. **3d, checkpoints**, on top of 3c.
@@ -4486,7 +4486,7 @@ The main session read the whole diff, built it (0 errors, 87 warnings), looked a
 
 #### Open
 
-- **A client keeps flatgrass's sun and sky** when the host changes from flatgrass to a Doom 3 map in the same scene, so the map is far too bright for it. A client that joins later is fine. Seen once; the cause wasn't looked for.
+- **A client keeps flatgrass's sun and sky** when the host gives its `MapInstance` a Doom 3 map in the same scene, so the map is far too bright for it. A client that joins later is fine. Seen once. By reading the engine (3911a06e4), not the mount: `MapInstance.UnloadMap` on a client skips children whose `NetworkMode` is `Snapshot`, as all of flatgrass's are, and the host sends no removal for them. The menu's map change (`Game.ChangeSceneAsync`) gives clients a new scene, so it shouldn't happen there; not run. Doom 3 map to Doom 3 map isn't affected (its objects are `Never`).
 - Haze doesn't bend in the editor's own view, or on a Doom 3 model placed on another game's map (the second by reading).
 - `ScanDrawnLast` takes about 0.5 ms twice a second. Having haze objects register themselves would remove that.
 
