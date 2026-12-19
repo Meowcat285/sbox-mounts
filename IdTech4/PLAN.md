@@ -4486,7 +4486,7 @@ The main session read the whole diff, built it (0 errors, 87 warnings), looked a
 
 #### Open
 
-- **A client keeps flatgrass's sun and sky** when the host gives its `MapInstance` a Doom 3 map in the same scene, so the map is far too bright for it. A client that joins later is fine. Seen once. By reading the engine (3911a06e4), not the mount: `MapInstance.UnloadMap` on a client skips children whose `NetworkMode` is `Snapshot`, as all of flatgrass's are, and the host sends no removal for them. The menu's map change (`Game.ChangeSceneAsync`) gives clients a new scene, so it shouldn't happen there; not run. Doom 3 map to Doom 3 map isn't affected (its objects are `Never`).
+- **A client keeps flatgrass's sun and sky** when the host gives its `MapInstance` a Doom 3 map in the same scene, so the map is far too bright for it. A client that joins later is fine. Seen once. By reading the engine (3911a06e4), not the mount: `MapInstance.UnloadMap` on a client skips children whose `NetworkMode` is `Snapshot`, as all of flatgrass's are, and the host sends no removal for them. The menu's map change (`Game.ChangeSceneAsync`) gives clients a new scene, so this cause doesn't cover it, but the user sees objects persist on that route too, without the mount (2026-12-19); cause not found by reading, not run. Doom 3 map to Doom 3 map isn't affected (its objects are `Never`).
 - Haze doesn't bend in the editor's own view, or on a Doom 3 model placed on another game's map (the second by reading).
 - `ScanDrawnLast` takes about 0.5 ms twice a second. Having haze objects register themselves would remove that.
 
