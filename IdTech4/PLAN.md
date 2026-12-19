@@ -4431,8 +4431,37 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 4. **3a4, idle without Doom 3 content** (asked for by the user 2026-12-18 and 19, done 2026-12-19, section below): mounts run in every game, so this one sends nothing and does next to nothing until something of Doom 3's is in the scene. Open: an engine deadlock met once in the tests.
 5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18, done 2026-12-19, section below): the engine sees translucent materials itself now; heat haze bends again on maps without fog lights, with the mount's own copy; sound distance culling stays, as it saves time. Found: the engine leaves a map's snapshot objects on clients when a `MapInstance`'s map is changed in place.
 6. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
-7. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
+7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
+
+### Design for 3c: Sandbox saves (2026-12-19)
+
+Research, with file and line: `Docs/sandbox-saves-research-2026-12-19.md`. It was done by reading, and what it marks [I] hasn't been run.
+
+**The problem.** Sandbox saves the difference between the scene and its file, and leaves a map's objects out. So the save has the map's name and the players, and nothing of the Doom 3 map. Loading either leaves the map as it is (alone, same map, nothing different on the map's object) or starts it over. Clips and reserve ammo aren't kept for any weapon, Sandbox's own included.
+
+**Chosen: save everything, scripts included, in stages.** Finishing a Doom 3 map depends on its scripts. Saving entities without them costs most of the work and can leave a map that can't be finished; saving only the players restarts the map each time. That last one is the first stage, and what's left if the rest doesn't pass its tests.
+
+- **Where it's kept:** a component on the `MapInstance`'s own object with one string property, as GoldSrc's `CheckpointLoader` does. It needs no reference to Sandbox. Not networked.
+- **Only on a Doom 3 map.** With a Doom 3 weapon on another map nothing is added: the component would go into saves of maps that aren't the mount's, and make each of their loads a full one. Ammo is lost there as it is for Sandbox's own weapons.
+- **Its text never reads the same twice.** If it equals the saved text, Sandbox keeps the map as it is and never hands the text back. So each load on a Doom 3 map is a full load.
+- **On load:** the map is built, its start scripts are held back, and no game frame runs until the clock, entities, scripts and posted events are in place. Players' ammo is set when Sandbox has given their weapons back.
+- **If the text can't be used** (other format, or a function on a saved stack has changed since): the map starts over, players keep their things, and one line is logged.
+
+| # | What | Landing check |
+|---|---|---|
+| 3c1 | What the research only inferred is tried first. Then spawned and unbound entities are kept out of the save file, the component, and players and session: clips, reserve ammo, weapon in hand, PDAs, level triggers | Same before and after a load, alone and with a client |
+| 3c2 | Posted events by name instead of closures | Entity and script traces don't change |
+| 3c3 | Writing and reading the script VM | Offline: the probe scripts, saved and restored at every frame, print the same |
+| 3c4 | Clock, held start, placement, movers, doors, elevators, triggers, speakers. Off by default | The continuation test below |
+| 3c5 | Pickups, physics props, lights, parms, sounds, fx, GUIs | The same |
+| 3c6 | Loading with a client, joining after a load; then on by default | Host, client and late joiner |
+
+**The continuation test.** Saving, loading and saving again only shows that what's written is restored, not what was never written. So a map is also run for N frames without a break, then again with a save and load at frame k, and the two are compared at frame N: entity state, script trace, entity trace. On maps with long scripted sequences. It stays off by default until this passes.
+
+**Checked in the original before 3c4 and 3d:** whether clips and powerups survive a save, whether scripts and movers go on exactly, and when the game saves by itself.
+
+**Decided for the user, to be confirmed by them:** a save goes on inside the map; a save whose scripts no longer match restarts the map with a log line; powerups do what the original's saves do; checkpoints (3d) are for one player only, as in GoldSrc, since each load sends every client through a loading screen.
 
 ### Package 3a5: engine workarounds that can go (2026-12-19; committed, not yet installed in Steam's folder)
 
