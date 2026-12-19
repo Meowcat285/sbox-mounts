@@ -82,7 +82,12 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 			return;
 		var offset = OffsetAt( scripts.GameTimeAt( Time.NowDouble ) );
 		if ( offset == Angles.Zero )
+		{
+			// Over, with nothing of Doom 3's left to kick again: it goes, rather than be asked for every frame from now on.
+			if ( !scripts.HasContent )
+				GameObject.Destroy();
 			return;
+		}
 		view.Rotation *= Rotation.From( offset );
 	}
 }

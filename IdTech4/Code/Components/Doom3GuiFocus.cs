@@ -26,7 +26,7 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.I
 	/// </summary>
 	void Component.INetworkListener.OnDisconnected( Connection channel )
 	{
-		if ( channel is null )
+		if ( channel is null || guis.Count == 0 )
 			return;
 		foreach ( var gui in guis.ToArray() )
 			if ( gui.IsValid() )

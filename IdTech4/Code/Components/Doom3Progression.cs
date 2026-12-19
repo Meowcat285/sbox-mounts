@@ -4,9 +4,9 @@ namespace IdTech4;
 /// What the players of a session have found, shared by all of them (user, 2026-12-11: progression belongs to the session,
 /// not to whoever picked it up): the PDAs (<c>pda</c> decl names, in the order they were found), the video disks
 /// (<c>video</c> decls) and, for Phase 4, emails given apart from a PDA and the objectives. The host owns it and sends the
-/// whole of it to everyone whenever it changes; a client asks for it once it's there (a joiner too), so it doesn't depend on
-/// a Doom 3 map being loaded (Sandbox's own maps have none). What each player's PDA screen shows of it (page, selection,
-/// what's been read, playback) is that player's own (<see cref="Doom3Pda"/>).
+/// whole of it to everyone whenever it changes, and to a client with the state it asks for (<see cref="Doom3EntitySync"/>),
+/// which it does on a Doom 3 map and, on any other, once the host has a Doom 3 weapon such as the PDA. What each player's
+/// PDA screen shows of it (page, selection, what's been read, playback) is that player's own (<see cref="Doom3Pda"/>).
 /// <para>
 /// In the game these are the player's inventory (idInventory's PDA and video names, base gamex86.dll: idPlayer +0x138C and
 /// +0x13AC), which GivePDA (0x10082410) adds to: a PDA with no name is <c>personal</c>, one already found isn't added again,
@@ -37,25 +37,11 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 	/// <summary>Goes up with every change, so screens showing it know to look again.</summary>
 	public int Version { get; private set; }
 
-	/// <summary>On a client: whether the host's store has arrived.</summary>
-	bool received;
-	RealTimeSince sinceAsked = 100;
-
 	public Doom3Progression( Scene scene ) : base( scene )
 	{
-		Listen( Stage.StartUpdate, 0, Update, "Doom3Progression" );
 	}
 
 	static bool IsHostHere => !Networking.IsActive || Networking.IsHost;
-
-	void Update()
-	{
-		// A client (a joiner too) asks the host for the store, again every few seconds until it comes.
-		if ( Scene.IsEditor || IsHostHere || received || sinceAsked < 5 || Connection.Local is null )
-			return;
-		sinceAsked = 0;
-		Doom3Weapon.HostSendProgression();
-	}
 
 	/// <summary>
 	/// On the host: a PDA found (GivePDA): <c>personal</c> for no name, nothing if it's been found already; its videos come
@@ -90,8 +76,17 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 	void Changed()
 	{
 		Version++;
-		if ( Networking.IsActive && Networking.IsHost )
-			Doom3Weapon.BroadcastProgression( Write() );
+		Send();
+	}
+
+	/// <summary>
+	/// On the host: the whole store, if there's anything in it, to the clients that messages go to now (everyone, or
+	/// <c>Rpc.FilterInclude</c>'s).
+	/// </summary>
+	internal void Send()
+	{
+		if ( Version > 0 && Networking.IsActive && Networking.IsHost )
+			Doom3Weapon.ReceiveProgression( Write() );
 	}
 
 	// Sent as one string: each list on a line of its own, entries split by unit separators, an objective's parts by record separators.
@@ -120,7 +115,6 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 			var parts = entry.Split( Part );
 			objectives.Add( (parts.ElementAtOrDefault( 0 ) ?? "", parts.ElementAtOrDefault( 1 ) ?? "", parts.ElementAtOrDefault( 2 ) ?? "") );
 		}
-		received = true;
 		Version++;
 	}
 }

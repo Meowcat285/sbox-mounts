@@ -55,8 +55,18 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 
 	void LookAtDoors()
 	{
-		if ( mapWorld.IsValid() && map is not null )
-			UpdateDoors( map );
+		if ( mapWorld is null )
+			return;
+		if ( mapWorld.IsValid() )
+		{
+			if ( map is not null )
+				UpdateDoors( map );
+			return;
+		}
+		// The map went, and perhaps nobody asks again (see MapNow), so it's let go of here.
+		mapWorld = null;
+		map = null;
+		views.Clear();
 	}
 
 	/// <summary>What the map's areas are, once found; null when there's nothing to go by.</summary>

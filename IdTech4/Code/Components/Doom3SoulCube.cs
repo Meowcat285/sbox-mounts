@@ -102,7 +102,8 @@ public sealed class Doom3SoulCube : GameObjectSystem<Doom3SoulCube>, IDamageable
 
 	void IDamageable.IEvents.OnDied( IDamageable.DeathEvent e )
 	{
-		if ( !Networking.IsHost || !e.Victim.IsValid() || e.Victim.Components.Get<BaseNpc>() is null )
+		// Raised for every death in every game: without a Doom 3 weapon nobody has a cube to charge.
+		if ( Doom3EntitySync.Get( Scene ) is not { HasWeapons: true } || !Networking.IsHost || !e.Victim.IsValid() || e.Victim.Components.Get<BaseNpc>() is null )
 			return;
 		var info = e.DamageInfo;
 		if ( info.Weapon is null || info.Tags.Has( DamageTag ) )

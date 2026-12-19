@@ -15,11 +15,19 @@ namespace IdTech4;
 /// <item>Whether scripts hid or showed it, removed it, and whether a rotater is on and how far it has turned.</item>
 /// <item>About once a second, the host's game clock, which clients follow (see <see cref="Doom3ScriptSystem.SetFrame"/>).</item>
 /// </list>
+/// When it's sent: on a Doom 3 map, a message every fixed update. Off one, while the host's scene has a Doom 3 weapon or
+/// something a weapon spawned, a message when something changed and with each game clock. With nothing of Doom 3's, only
+/// what's still queued (the map went, the last spawn was removed), then nothing, as the host may be running a game that
+/// has no use for this mount, with players who haven't got it: each message is an error in their log.
+/// <para>
 /// A client asks for everything whenever its worldspawn is there (when its map is, and again if the worldspawn was
-/// disabled and enabled); the host answers it alone with every entity that's moved or been rebound since it was
-/// spawned, hidden, shown or removed, every rotater, its game frame count and the history of its GUIs. What arrives for
-/// an entity that isn't there yet (the map loads on its own) is kept and given to it when it is. The scene is taken to
-/// hold one Doom 3 map.
+/// disabled and enabled), and once for each of the host's loads without a Doom 3 map, when a message tells it of one. So
+/// it never asks a host without the mount, unless it has a Doom 3 map itself. The host answers it alone with every
+/// entity that's moved or been rebound since it was spawned, hidden, shown or removed, every rotater, its game frame
+/// count and the history of its GUIs, and sends the PDA store (<see cref="Doom3Progression"/>) and the script globals
+/// that weapons read after it. What arrives for an entity that isn't there yet (the map loads on its own) is kept and
+/// given to it when it is. The scene is taken to hold one Doom 3 map.
+/// </para>
 /// <para>
 /// A message (<see cref="Doom3Entity.ReceiveSync"/>) is a byte, 1 for the whole state for a client that joined (then
 /// the host's frame count, a long, and the scene time it reached it at, a double) or 0 for changes (then the host's scene
@@ -297,6 +305,21 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// <summary>Entities whose parms or light state is queued for the next message, so it's queued once (see <see cref="QueueState"/>).</summary>
 	readonly HashSet<(byte Tag, int Number)> queuedStates = [];
 
+	/// <summary>The Doom 3 weapons in the scene, held, put away or lying about (see <see cref="SendChanges"/>).</summary>
+	readonly HashSet<Doom3Weapon> weapons = [];
+
+	/// <summary>Whether a Doom 3 weapon is in the scene, held, put away or lying about.</summary>
+	internal bool HasWeapons => weapons.Count > 0;
+
+	/// <summary>
+	/// A weapon is in the scene: lying there (first enabled) or, on the host, given to a player. One given straight from its
+	/// prefab stays disabled until it's taken out, so the engine doesn't awake it before that.
+	/// </summary>
+	internal void WeaponMade( Doom3Weapon weapon ) => weapons.Add( weapon );
+
+	/// <summary>A weapon was destroyed.</summary>
+	internal void WeaponGone( Doom3Weapon weapon ) => weapons.Remove( weapon );
+
 	/// <summary>On the host: when the game clock was last sent, in scene time.</summary>
 	double clockSent = double.NegativeInfinity;
 
@@ -316,6 +339,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	readonly List<(double At, double Delay)> delays = [];
 	double delay, appliedDelay;
 	bool hasDelay;
+
+	/// <summary>
+	/// On a client: until when (real time) the shortest delay is taken as it is rather than slewed to: just after the host
+	/// starts sending again, when nothing is being played back (see <see cref="NoteStart"/>).
+	/// </summary>
+	double settleUntil;
 
 	/// <summary>
 	/// On a client: the host's game time being played back. Snapshots are kept by the game time the host sent them at, and
@@ -587,6 +616,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			builtLoad = hostLoad;
 			awaiting = false;
+			// The map it was told to load may never come (it failed here): that mustn't keep it from the host's next one.
+			switching = false;
 			StateOfNoMap();
 			return;
 		}
@@ -967,8 +998,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeChanges = new( "Doom3EntitySync.WriteChanges" );
 
 	/// <summary>
-	/// Each fixed update on the host: what moved or was rebound since the last message, the other changes, and now and
-	/// then the game clock, in one message of this fixed update's time.
+	/// Each fixed update on the host: now and then the game clock, what moved or was rebound since the last message and the
+	/// other changes, in one message of this fixed update's time. Nothing with no Doom 3 content in the scene, and off a
+	/// Doom 3 map only a message that has something in it.
 	/// </summary>
 	void SendChanges()
 	{
@@ -979,10 +1011,23 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			queuedKeys.Clear();
 			return;
 		}
+		var scripts = Doom3ScriptSystem.Get( Scene );
+		// Its map went for another Doom 3 map that hasn't started: that may have failed, or been given up for something else.
+		if ( mapName is { Length: > 0 } && !hostWorld.IsValid() )
+			HostMapLeft();
+		// Between two Doom 3 maps too, as HostMapLeft keeps the old one's name until the next starts.
+		bool onMap = hostWorld.IsValid() || mapName is { Length: > 0 };
+		bool content = onMap || weapons.Count > 0 || Doom3Spawner.Get( Scene ) is { HasLive: true };
+		if ( !content && changes.Count == 0 && scripts is not { GlobalsChanged: true } )
+		{
+			// The first message after this is stamped with its scene time, as the first of all is.
+			hasStamp = false;
+			return;
+		}
 		double now = Time.NowDouble;
 		double stamp = Stamp( now );
 		// The game time movers are sent at, which the message is also stamped with for playing them back (see playback).
-		float? gameTime = Doom3ScriptSystem.Get( Scene )?.GameTimeAt( now );
+		float? gameTime = scripts?.GameTimeAt( now );
 		var stream = ByteStream.Create( 256 );
 		try
 		{
@@ -990,6 +1035,20 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			stream.Write( stamp );
 			stream.Write( gameTime is { } ms ? ms / 1000.0 : now );
 			stream.Write( mapLoad );
+			int empty = stream.Length;
+			// The clock and the map before the rest: the first message after a quiet time may spawn something, which a client
+			// builds by the game clock, and one that joined meanwhile can't tell what load this is without its record 14.
+			if ( now - clockSent >= ClockInterval && scripts is not null )
+			{
+				clockSent = now;
+				var (frame, at) = scripts.Clock;
+				stream.Write( ClockTag );
+				stream.Write( frame );
+				stream.Write( at );
+				// The map too, for a client that missed the message it was first in.
+				if ( mapName is not null )
+					WriteChange( ref stream, MapChange() );
+			}
 			using ( ScopeTransforms.Start() )
 			foreach ( var t in tracked.Values )
 			{
@@ -1019,23 +1078,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			changes.Clear();
 			queuedStates.Clear();
 			queuedKeys.Clear();
-			if ( Doom3ScriptSystem.Get( Scene ) is { GlobalsChanged: true } withGlobals )
+			if ( scripts is { GlobalsChanged: true } )
 			{
-				withGlobals.GlobalsChanged = false;
-				WriteGlobals( ref stream, withGlobals );
+				scripts.GlobalsChanged = false;
+				WriteGlobals( ref stream, scripts );
 			}
-			if ( now - clockSent >= ClockInterval && Doom3ScriptSystem.Get( Scene ) is { } scripts )
-			{
-				clockSent = now;
-				var (frame, at) = scripts.Clock;
-				stream.Write( ClockTag );
-				stream.Write( frame );
-				stream.Write( at );
-				// The map too, for a client that missed the message it was first in.
-				if ( mapName is not null )
-					WriteChange( ref stream, MapChange() );
-			}
-			// Sent even with nothing in it (22 bytes, every fixed update): clients' playback never passes the newest message's
+			// Off a map nothing moves that clients play back (what weapons spawn stays where it is), so an empty message has no use.
+			if ( !onMap && stream.Length == empty )
+				return;
+			// On a map it's sent even with nothing in it (every fixed update): clients' playback never passes the newest message's
 			// game time, so on a quiet map a mover's last place was the newest for up to a second (till the next game clock),
 			// playback waited there, and the next move a moment later was played back that much late, closing at 10% a
 			// second (Mars City 1, a door opened 0.5 s after another stopped: up to 923 ms behind, 151 ms on average).
@@ -1160,7 +1211,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			stream.Write( EndTag );
 			var data = stream.ToArray();
 			using ( Rpc.FilterInclude( connection ) )
+			{
 				Doom3Entity.ReceiveSync( data );
+				Doom3Progression.Get( Scene )?.Send();
+				Doom3ScriptSystem.Get( Scene )?.SendAllSharedGlobals();
+			}
 		}
 		finally
 		{
@@ -1267,6 +1322,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			{
 				double hostTime = stream.Read<double>();
 				hostGame = stream.Read<double>();
+				if ( delays.Count == 0 || RealTime.NowDouble - delays[^1].At > DelayWindow )
+					NoteStart();
 				NoteDelay( hostTime );
 				NoteGame( hostTime, hostGame );
 			}
@@ -1426,6 +1483,25 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 	}
 
+	/// <summary>
+	/// On a client: the first message, or the first after the host sent nothing for a while (<see cref="DelayWindow"/>), as it
+	/// does with no Doom 3 content. The host's game rate is taken from here on: across the gap it would have in it whatever
+	/// held the host up meanwhile, such as loading the map that the messages start for. <see cref="newestGame"/> is kept, as
+	/// it's what shows <see cref="NoteGame"/> that this message isn't a late one.
+	/// </summary>
+	void NoteStart()
+	{
+		rateWindow.Clear();
+		gameRate = 1;
+		settleUntil = RealTime.NowDouble + 0.5;
+	}
+
+	/// <summary>
+	/// On a client: whether the host sent anything in the last <see cref="DelayWindow"/> seconds. It's silent while it has no
+	/// Doom 3 content, and <see cref="NoteStart"/> starts the clocks again when it isn't any more.
+	/// </summary>
+	bool Receiving => delays.Count > 0 && RealTime.NowDouble - delays[^1].At <= DelayWindow;
+
 	/// <summary>How long a message from the host took to arrive (see <see cref="delays"/>).</summary>
 	void NoteDelay( double hostTime )
 	{
@@ -1439,7 +1515,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		delay = double.PositiveInfinity;
 		foreach ( var (_, d) in delays )
 			delay = Math.Min( delay, d );
-		if ( !hasDelay || Math.Abs( delay - appliedDelay ) > DelaySnap )
+		if ( !hasDelay || now < settleUntil || Math.Abs( delay - appliedDelay ) > DelaySnap )
 			appliedDelay = delay;
 		hasDelay = true;
 	}
@@ -1756,6 +1832,14 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( Scene.IsEditor )
 			return;
+		if ( moving.Count == 0 && !Receiving )
+		{
+			// Nothing to play back and nothing to time it by: playback and the frame times start again with the next message.
+			hasPlayback = wasMoving = false;
+			lastFrameReal = -1;
+			droppedSinceFrame = 0;
+			return;
+		}
 		double slew = DelaySlew * Time.Delta;
 		appliedDelay += Math.Clamp( delay - appliedDelay, -slew, slew );
 		AdvancePlayback();
@@ -1927,6 +2011,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	void PlaceForPhysics()
 	{
+		if ( moving.Count == 0 && !Receiving )
+		{
+			lastStepAt = -1;
+			playbackClock.Reset();
+			return;
+		}
 		if ( !IsAuthority && !Scene.IsEditor )
 			CountPhysicsStep();
 		if ( moving.Count == 0 || !hasPlayback || IsAuthority || Scene.IsEditor )

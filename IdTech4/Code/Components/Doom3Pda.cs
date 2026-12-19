@@ -188,11 +188,12 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 
 	void Update()
 	{
+		if ( openFor is null )
+			return;
 		using var _ = ScopeUpdate.Start();
 		if ( !openFor.IsValid() )
 		{
-			if ( openFor is not null )
-				openFor = null;
+			openFor = null;
 			if ( screen.IsValid() && screen.Enabled )
 				screen.Enabled = false;
 			return;

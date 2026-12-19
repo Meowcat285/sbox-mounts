@@ -116,6 +116,20 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>The worldspawns of the maps in this scene, which own the threads their maps start.</summary>
 	readonly List<Doom3Entity> worlds = [];
 
+	/// <summary>The enabled Doom 3 entities of this scene, named or not (see <see cref="HasContent"/>).</summary>
+	readonly HashSet<Doom3Entity> present = [];
+
+	/// <summary>Whether a Doom 3 map is in this scene, enabled or not.</summary>
+	internal bool HasWorld => worlds.Count > 0;
+
+	/// <summary>
+	/// Whether anything of Doom 3's that needs the clocks and scripts is in this scene: a map, an entity (made at run time,
+	/// outside any map, included) or a weapon, held, put away or lying about. A mount's scene systems run in every scene of
+	/// every game, so this is what they go by to do nothing in one that has none of it. It looks for nothing: entities and
+	/// weapons register themselves.
+	/// </summary>
+	internal bool HasContent => present.Count > 0 || worlds.Count > 0 || Doom3EntitySync.Get( Scene ) is { HasWeapons: true };
+
 	readonly List<IDoom3Physics> physics = [];
 	readonly List<Doom3Rotating> rotaters = [];
 
@@ -300,6 +314,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( Scene.IsEditor )
 			return;
+		if ( physics.Count == 0 && !HasContent )
+		{
+			// Time dropped with nothing of Doom 3's here is nobody's: counting starts again with the first step that has some.
+			lastStepAt = -1;
+			physicsClock.Reset();
+			return;
+		}
 		CountPhysicsStep();
 		if ( physics.Count == 0 )
 		{
@@ -378,15 +399,18 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	void Update()
 	{
+		// These free what's left of content that has gone, so they run without any, and return at once with nothing to free.
 		LiveMaterial.Collect();
 		MapLoader.Collect();
+		if ( Scene.IsEditor )
+			return;
 		// Scene time the physics didn't run since the last update isn't game time either (see droppedTime).
 		double dropped = droppedSinceUpdate;
 		droppedSinceUpdate = 0;
-		if ( !Scene.IsEditor )
+		if ( HasContent )
 			UpdateDropShare( Time.Delta );
-		if ( Scene.IsEditor )
-			return;
+		else
+			ContentGone();
 		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && posted.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
 		{
 			CountIdleFrames( dropped );
@@ -565,6 +589,29 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		}
 	}
 
+	/// <summary>
+	/// With no content (see <see cref="HasContent"/>): the physics' drop share starts again from none, and the runtimes are
+	/// let go once no thread is left in them (one that belongs to no map can outlive what started it). What comes next makes
+	/// its own, as the first map or weapon of a scene does.
+	/// </summary>
+	void ContentGone()
+	{
+		rawDropped = dropShare = 0;
+		slowPhysics = false;
+		DropIdle( runtimes );
+		DropIdle( weaponRuntimes );
+	}
+
+	static void DropIdle( Dictionary<string, ScriptRuntime> from )
+	{
+		if ( from.Count == 0 )
+			return;
+		foreach ( var runtime in from.Values )
+			if ( runtime.Threads.Count > 0 )
+				return;
+		from.Clear();
+	}
+
 	/// <summary>A step of the update threw: warned once per step, and the update goes on with the next.</summary>
 	void Failed( string what, Exception ex )
 	{
@@ -595,9 +642,6 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	/// <summary>On the host, what was last sent of each shared global; on a client, what the host sent.</summary>
 	readonly Dictionary<(string Mount, int Index), float> sentGlobals = [], receivedGlobals = [];
-
-	/// <summary>On the host, the clients that have been sent every shared global (see <see cref="SendSharedGlobals"/>).</summary>
-	readonly HashSet<Guid> globalsSentTo = [];
 
 	int[] SharedGlobalIndices( string mount, ScriptProgram program )
 	{
@@ -644,18 +688,16 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				Doom3Weapon.BroadcastSharedGlobal( mount, index, value );
 			}
 		}
+	}
 
-		// A client that's in the game since the last send gets what was sent so far (it joined after the change).
-		foreach ( var connection in Connection.All )
-		{
-			if ( connection == Connection.Local || !connection.IsActive || !globalsSentTo.Add( connection.Id ) )
-				continue;
-			using ( Rpc.FilterInclude( connection ) )
-			{
-				foreach ( var ((mount, index), value) in sentGlobals )
-					Doom3Weapon.BroadcastSharedGlobal( mount, index, value );
-			}
-		}
+	/// <summary>
+	/// On the host, every shared global sent so far, to the clients that messages go to now: to one that asks for the state
+	/// (<see cref="Doom3EntitySync.SendState"/>), which may have joined after they changed.
+	/// </summary>
+	internal void SendAllSharedGlobals()
+	{
+		foreach ( var ((mount, index), value) in sentGlobals )
+			Doom3Weapon.BroadcastSharedGlobal( mount, index, value );
 	}
 
 	/// <summary>A shared global as the host sent it (see <see cref="SendSharedGlobals"/>).</summary>
@@ -734,6 +776,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			return;
 		// Powers run out on the host, even while the artifact that gave them is put away, dropped or gone.
 		Doom3Powers.Get( Scene )?.UpdateHost();
+		// The weapon clock is this machine's alone and only weapons read it, so it stands still until there's one.
+		if ( weapons.Count == 0 && weaponRuntimes.Count == 0 && Doom3WeaponTrace.Active is null && !HasContent )
+			return;
 		weaponAccumulated = Math.Min( weaponAccumulated + Time.Delta, FrameTime * MaxFramesPerUpdate );
 		while ( weaponAccumulated >= FrameTime )
 		{
@@ -889,7 +934,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// explosion (env_grenade_explodeinhand, env_bfg_overcharge, spawned by its script with its parm 4 at minus the game
 	/// time) stood on the host at age -0.016 s with no particle drawn; on a client, which takes the host's clock as running
 	/// on from the frame it last sent (<see cref="FollowHost"/>), the same explosion was 98 s old and drew nothing either
-	/// (play-test fixes round 1). A client keeps following the host's clock here too.
+	/// (play-test fixes round 1). A client keeps following the host's clock here too. They're counted with nothing of
+	/// Doom 3's in the scene as well: the host's first message about new content is sent from a fixed update, before the
+	/// next update here, and has the frame count in it.
 	/// </summary>
 	void CountIdleFrames( double dropped )
 	{
@@ -915,9 +962,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( Runs )
 			return;
+		// The first record, or the first after the host sent none for a while (it does with no Doom 3 content in the scene).
+		bool starts = !hasHostClock || hostAt - hostFrameAt > MaxClockGap;
 		// How fast the host's game time went against its scene time since the last record: below 1 while it's too slow
 		// for its physics to keep up (see droppedTime). Taken as 1 from 0.97 up, so a normal host's clock is followed unscaled.
-		if ( hasHostClock && hostAt - hostFrameAt > 0.2 && hostFrame >= this.hostFrame )
+		if ( starts )
+			hostRate = 1;
+		else if ( hostAt - hostFrameAt > 0.2 && hostFrame >= this.hostFrame )
 		{
 			double rate = (hostFrame - this.hostFrame) * FrameTime / (hostAt - hostFrameAt);
 			hostRate = rate >= 0.97 ? 1 : Math.Clamp( rate, 0.1, 1 );
@@ -925,7 +976,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		this.hostFrame = hostFrame;
 		hostFrameAt = hostAt;
 		hasHostClock = true;
+		// At once rather than at the next update: the rest of the message may spawn something, which starts by this clock.
+		if ( starts )
+			FollowHost();
 	}
+
+	/// <summary>Seconds of the host's scene time between two clock records past which it's taken to have sent none, and no rate is taken.</summary>
+	const double MaxClockGap = 3;
 
 	/// <summary>
 	/// On a client, before running this update's frames: where the host's frame count is now is the last one it sent,
@@ -1071,6 +1128,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				&& !worlds.Any( x => x.IsValid() && string.Equals( x.Mount, ident, StringComparison.OrdinalIgnoreCase ) ) )
 				runtime.ResetGlobals();
 		}
+		// Now, as the weapon clock that otherwise sends them may stop with the map: clients' weapons read them.
+		SendSharedGlobals();
 		// What its entities posted goes with them: an event whose owner is gone is dropped when it comes due.
 		posted.RemoveAll( x => x.Owner is not null && !x.Owner.IsValid() );
 		if ( killed > 0 )
@@ -1140,6 +1199,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	internal void Register( Doom3Entity entity )
 	{
+		present.Add( entity );
 		if ( string.IsNullOrEmpty( entity.EntityName ) )
 			return;
 		spawned.Add( entity.EntityName );
@@ -1153,6 +1213,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 
 	internal void Unregister( Doom3Entity entity )
 	{
+		present.Remove( entity );
 		if ( !string.IsNullOrEmpty( entity.EntityName ) && entities.TryGetValue( entity.EntityName, out var list ) )
 			list.Remove( entity );
 	}

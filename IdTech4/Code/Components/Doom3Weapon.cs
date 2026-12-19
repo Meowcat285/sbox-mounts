@@ -347,6 +347,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// </summary>
 	protected override void OnAdded( BaseInventoryComponent inventory )
 	{
+		Doom3EntitySync.Get( Scene )?.WeaponMade( this );
 		// The base seeds what's carried only when there's none of it yet, and fills the clip from nothing.
 		bool isNew = UsesPrimaryClip && Clip1 < 0;
 		if ( isNew )

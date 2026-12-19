@@ -453,20 +453,9 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 	/// <summary>Tests only (frame time with and without, set by reflection): nothing is worked out or drawn while set.</summary>
 	internal static bool Disabled { get; set; }
 
-	/// <summary>How long this update took on the main thread, smoothed over about 100 frames, in milliseconds (tests, read by reflection).</summary>
-	internal static double UpdateMs { get; private set; }
-
 	void Update()
 	{
-		long started = System.Diagnostics.Stopwatch.GetTimestamp();
-		UpdateParticles();
-		double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-		UpdateMs += (ms - UpdateMs) * 0.01;
-	}
-
-	void UpdateParticles()
-	{
-		if ( Application.IsDedicatedServer )
+		if ( systems.Count == 0 && smokes.Count == 0 && wounds.Count == 0 || Application.IsDedicatedServer )
 			return;
 		if ( Disabled )
 		{
@@ -532,8 +521,24 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 					entry.Draws[s].Set( perStage[s], identity, context );
 			}
 		}
+		// The smoke of what has gone is drawn to its end, then its objects go too.
+		if ( smokes.Count > 0 && wounds.Count == 0 && Doom3ScriptSystem.Get( Scene ) is not { HasContent: true } && !AnySmoke() )
+			foreach ( var (key, entry) in smokes )
+			{
+				if ( entry.Holder.IsValid() )
+					entry.Holder.Destroy();
+				deadSmokes.Add( key );
+			}
 		if ( deadSmokes.Count > 0 )
 			DropSmokes();
+	}
+
+	bool AnySmoke()
+	{
+		foreach ( var entry in smokes.Values )
+			if ( entry.Smoke.Singles.Count > 0 )
+				return true;
+		return false;
 	}
 
 	void DropSmokes()

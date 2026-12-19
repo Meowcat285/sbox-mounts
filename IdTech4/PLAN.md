@@ -4428,11 +4428,103 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
    - **Done 2026-12-18, section below.** The old stall is gone, but maps stay loaded after they're left; that's package 3a2.
 2. **3a2, unloading maps** (added and done 2026-12-18, section below): a left map's textures, materials and models are freed, and a map visited twice still has its lights and models. Starts with the second cause in 3a's "The leak". Landing check: both campaigns' maps in one session.
 3. **3a3, memory use** (asked for and done 2026-12-18, section below): what the memory is, textures streamed, released maps' JSON dropped.
-4. **3a4, RPCs without Doom 3 content** (reported by the user 2026-12-18): a client asks the host for the PDA store every 5 s until it's answered, and a host sends an entity message every fixed update, in any game. Both should wait until the session has something of Doom 3's.
+4. **3a4, idle without Doom 3 content** (asked for by the user 2026-12-18 and 19, done 2026-12-19, section below): mounts run in every game, so this one sends nothing and does next to nothing until something of Doom 3's is in the scene. Open: lag on a first map load, and an engine deadlock met in the tests.
 5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18): `F_BLEND` renamed so the engine sees translucent materials, sound distance culling, the engine's frame copy for heat haze. Audit: `Docs/engine-workarounds-2026-12-18.md`. Its texture item was done in 3a3.
 6. **3b, `endOfGame`**: `guiName` is dropped, as neither game reads it. What's left is whether the last map should do more than log a line.
 7. **3c, Sandbox saves**: research first (how Sandbox's save system stores a scene, what GoldSrc's `MapState.Checkpoint` does), then a design for the user before any code.
 8. **3d, checkpoints**, on top of 3c.
+
+### Package 3a4: nothing sent and nothing done without Doom 3 content (2026-12-19; committed)
+
+#### Findings
+
+- **What was sent:** in any session, on any map, the host sent `ReceiveSync` about 46 times a second (1,931 in 42 s, 70 KB) and each client that joined exchanged `RequestSync`, `HostSendProgression` and `ReceiveProgression`. A client without the mount logged 936 "Unknown Static RPC type" errors in about 20 s.
+- **What else ran:** 22 callbacks a frame, which kept clocks, sync stamps and playback going. `Doom3LightCull` added its tag to the main camera's `RenderExcludeTags` in every scene of every game, editor scenes included. That property is saved with the scene.
+- **The tag is in saved files:** `doom3_light_culled` is in two scenes of another project on this PC, `largescenegi/Assets/scenes/gi_terrain.scene` (line 318) and `gi_test.scene` (line 1109). They weren't edited. The tag does nothing there and can be taken off the camera by hand.
+- **Only installed, not used:** see the last part.
+
+#### Code
+
+- **The rule:** a scene has content while it has a Doom 3 map, an enabled Doom 3 entity or a Doom 3 weapon (held, put away or lying about). `Doom3ScriptSystem.HasContent` is the one answer. Entities and weapons register themselves, so nothing searches the scene.
+- `Doom3EntitySync.SendChanges`: without content the host sends nothing, apart from changes still waiting. The first message after that starts with the clock and the map.
+- `Doom3EntitySync.SendState`: a client asks for the state when the first message reaches it, and gets the PDA store and the shared script globals with it. They used to be sent on joining.
+- `Doom3EntitySync.Interpolate`, `PlaceForPhysics`: nothing is timed while nothing moves and nothing has come from the host for 2 s.
+- `Doom3LightCull`: the camera gets the tag only while a map is in a scene that's being played, and loses it with the map.
+- `Doom3ScriptSystem`: without content the weapon clock stands still, the physics' step count starts again, and script runtimes with no threads left are dropped.
+- `Doom3Areas` lets go of a map that has gone. `Doom3Particles` destroys the smoke objects of content that has gone, and its `Stopwatch` timing is removed. `Doom3ViewKick` destroys its object.
+- `Doom3Crosshair`, `Doom3Pda`, `Doom3Powers`, `Doom3SoulCube`, `Doom3GuiFocus` and `MapLoader.Collect` return before doing anything when they have nothing to work on. That covers the hooks that other games raise: damage, deaths and disconnects.
+- **Still runs:** `CountIdleFrames`, the game's frame count. The host's first message about new content is sent from a fixed update, before the next update, and carries that count. A spawn's age is worked out from it too.
+
+#### Verified
+
+Final packaged build, engine 26.12.19, one host (the editor) and at most two clients, 40 fps cap. Build: 0 errors, 87 warnings, as before.
+
+| Flatgrass, nothing of Doom 3's | Before | After |
+|---|---|---|
+| Messages, host and one client, join included | about 46 a second | 0 both ways (host 44 s, client 26 s) |
+| Time in the mount's scopes (profiler, 400 frames) | 9.1 ms | 8.8 ms |
+| One call of every callback | 609 ns | 185 ns |
+| Allocated by one call of every callback | 0 | 0 |
+| Camera's excluded tags | viewer, doom3_light_culled | viewer |
+
+- **Where the time went:** 406 of the 609 ns was `Doom3Particles` timing itself.
+- **The profiler doesn't show the gain.** At about 1 µs a scope it mostly measures the scopes themselves, and its totals vary with single slow calls (0.35 ms in `Doom3Scripts` in this run). The "before" total also has five scopes inside others. The figure from direct calls is the one to compare. Either way the mount costs under 0.03 ms a frame.
+- **After leaving alphalabs1:** 164 ns, tag gone, and no entities, worlds, runtimes, smoke or areas kept. A profiler run started a few seconds after leaving shows `Doom3Scripts` with a median of 2 µs, one call of 5.7 ms and 130 KB allocated in 10 s. That fits `MapLoader.Collect`, which looks for the map once a second and releases it when no scene has had it for 10 s. By reading, it returns at once after that; no profile was taken later.
+- **After idling:** the first weapon (a plasma gun, its clock at 60 a second) worked, and so did alphalabs1, loaded twice. Light culling took out 184 of 205 lights on erebus1. The game clock ran at 0.996 to 1.007 of real time.
+- **The rule, with one client** (messages from the host): nothing: 0. A PDA that was given but never drawn: 11 in 10 s, then 0 once destroyed. A live spawn: 7 in 6 s, then 1 and 0. alphalabs1: 252 in 5 s. After leaving: 4 in 6 s, then 0.
+- **Weapons keep it going:** players who carry Doom 3 weapons to another map still cost one message a second.
+- **Flatgrass to erebus1 and back, twice, one client:** 0 messages after leaving. On the second load movers were 95 ms behind on average and 118 at most; on the settled map 108 and 131. No steps back.
+- **Level change erebus1 to erebus2 through `target_endLevel`:** the host had no map for 6.9 s. `levelChangeNext` stayed set until the new map started and no "no map" record was made.
+- **Late joiner on erebus2 as the second client:** 1,596 lines of state (places, hidden, lights on or off, five GUIs' values, focus and windows shown, PDA store) equal the host's, apart from a piston and a spinner that were moving. Both clients' movers were about 119 ms behind on average, 191 at most.
+- **Flatgrass with plasma guns, PDAs and a live spawn:** the client there and a late joiner had the same weapons, clips, spawn and PDA store as the host, and saw every projectile. Clocks were within 0.13 s.
+
+**The editor hung once, in the engine.** It was a fresh editor with one client going from flatgrass to erebus1, on the build from before the idle changes. The runs stopped there. The stacks show a deadlock:
+
+1. The main thread destroys flatgrass's terrain (`Scene.ProcessDeletes`, `Terrain.DestroyInternal`, `GpuBuffer.Dispose`) and waits for the queue's `SubmitLock` in `Device.Submit`.
+2. `ExpirableSynchronizationContext.Wait` runs queued tasks while it waits, so `MapInstance.LoadMapAsync` and the whole map build run inside that wait.
+3. A prefab made there destroys its scene, which joins the frame thread and waits for `keepLock` in `StopKeepPresenting`.
+4. The frame thread holds `keepLock` in `KeepPresentingIdle` and waits for `SubmitLock` in `PresentAgain`.
+
+`Device.Submit` also takes `HandleLock` and `recentSubmissions` while it holds `SubmitLock`, and the stacks don't tell which of the three each thread waits for. If the main thread waits for an inner one, it already has `SubmitLock` and these two threads make the whole cycle. If it waits for `SubmitLock` itself, the capture doesn't show the owner. The engine's source that was read is 15c3d861b; the running engine was c194eac.
+
+None of the mount's locks are involved. Its map load was the queued task that ran in step 2, and any load that gets there and destroys a scene could do the same. On the final build, 7 map loads in one editor (5 from flatgrass with a client connected) and one level change went through.
+
+Whether this is behind the freeze of 2026-12-18 isn't known. Both happened while going between flatgrass and a Doom 3 map, and the engine's comment on `KeepPresenting` says some drivers reset the GPU when presenting stops during a load. Against it: this time nothing was presented for minutes and Windows logged no GPU event, and on 2026-12-18 it logged event 141.
+
+#### Review
+
+The main session read the whole diff, built it (0 errors, 87 warnings) and checked that the powers' early return changes nothing (`PowersOf` reads only registered artifacts). All runs are the subagent's.
+
+#### Not done, and assumptions
+
+- **First load lag, open, and the first thing to check for a regression:** on the first load of erebus1 movers were 686 ms behind on average and 886 at most, against 177 and 435 on 2026-12-18. The test opened the doors 9 s after the host's load and the client's map was ready after 12.9 s, so most of that is the client catching up and it isn't a fair figure for lag. Once settled it was 95 to 108 ms on average and 131 at most, against 88 to 91 and 99 on 2026-12-18. That day had no 40 fps cap and another engine build. The hang came in the run meant to compare the two builds.
+- What the idle change leaves as it was during silence: `usualFrame`, `heldLead`, `waits` and the slew of `appliedDelay`. By reading, old `waits` go at the next message, `NoteStart` makes `appliedDelay` follow the measured delay at once for 0.5 s, and playback already started afresh whenever nothing moved. `heldLead` and `usualFrame` aren't reset and settle within frames to a few seconds.
+- To compare: `mp/ab.sh <label> <mount folder>` in the scratchpad, with `mountbackup/IdTech4_3a4` (before the idle changes) and `IdTech4_3a4_final`.
+- **Changed and only read, not run:** the crosshair and PDA screens, an artifact's powers and invulnerability, the soul cube on a death, GUI focus when a player leaves, `ViewKick` removing its object, smoke removed after its weapon has gone, and the tag staying off in an editor scene (the scene that was looked at has no camera of its own).
+- The peer without the mount wasn't run on the final build. With the RPC part, in the editor's build, it logged no errors in 47 s; the final build sends nothing in that case.
+- The trigger can't be pulled from a script, so shots were fired through `PrimaryAttack`, as NPCs do.
+- A client registers a weapon once it's drawn, so one with only a put-away weapon counts as having no content. Only the host decides what's sent.
+- The disabled screen objects of the crosshair and PDA stay once used. They cost nothing a frame, and the PDA's holds what was viewed.
+- Windows' `LiveKernelReports\WATCHDOG` folder can't be read without elevation. The event log was used instead.
+
+**Other things looked at for the idle rule**
+
+- System constructors only register callbacks.
+- No callback searches a scene, loads a file or logs without content. `MapLoader.Collect` is the exception while a built map hasn't been released, which includes a Doom 3 map open in the editor.
+- `Doom3Ammo` (`playersScene`, `players`) and `Doom3Light` (`frustumCamera`) keep the last scene they were used in referenced from static fields.
+- The engine warned three times that a closed "sandbox" scene was still referenced after 30 s. It doesn't say by what. At least one was on a client that had had nothing of Doom 3's, so those two fields don't explain it. The same warning is in the s&box logs of 2026-12-18.
+
+**Proposals**
+
+- Let `Doom3Ammo` and `Doom3Light` drop their scene, or hold it weakly.
+- `Doom3FogLights` adds its tag to cameras only with content, but does so in editor scenes too, where it could be saved.
+- Fix the deadlock in the engine, or report it: `KeepPresentingIdle` shouldn't hold `keepLock` while it submits, or waits on these locks shouldn't run queued tasks.
+
+**Only installed, not used**
+
+- The game enables every installed mount at startup unless `config/mounts.json` turns it off. For this one that takes 1 ms and 0.1 MB: it checks that the game is installed and that the folders have pk4 files. The 2.4 MB DLL is loaded and its types registered.
+- Game files are read at the first lookup of any of the mount's resources. A client that had only been on flatgrass had read none.
+- That first lookup takes about 0.2 s for each game and keeps 48 MB (Doom 3, 26,240 resources) and 57 MB (Resurrection of Evil, 6,275), with files already in Windows' cache. Scripts are compiled when first needed, in 0.15 to 0.19 s.
 
 ### Package 3a3: what the memory is, and what was cut (2026-12-18; committed)
 

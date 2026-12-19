@@ -194,6 +194,12 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		base.OnDisabled();
 	}
 
+	protected override void OnAwake()
+	{
+		base.OnAwake();
+		Doom3EntitySync.Get( Scene )?.WeaponMade( this );
+	}
+
 	/// <summary>Enabled again while it's still the active item: its script starts over, raising it.</summary>
 	protected override void OnEnabled()
 	{
@@ -216,6 +222,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// </summary>
 	protected override void OnDestroy()
 	{
+		Doom3EntitySync.Get( Scene )?.WeaponGone( this );
 		CheckOwnerDied();
 		StopPowerupSounds();
 		Doom3Powers.Get( Scene )?.RemoveArtifact( this );

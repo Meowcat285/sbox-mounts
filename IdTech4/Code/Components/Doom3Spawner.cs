@@ -67,6 +67,9 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 	/// <summary>The entities made at run time that are still there, in the order they were made.</summary>
 	internal IEnumerable<Spawned> Live => live.Values.Where( x => x.Entity.IsValid() ).OrderBy( x => x.Number );
 
+	/// <summary>Whether anything made at run time is still there.</summary>
+	internal bool HasLive => live.Count > 0;
+
 	/// <summary>
 	/// <c>sys.spawn</c> on the host: make an entity from a thread's spawn args (which have its <c>classname</c>), or null with
 	/// a warning if no entityDef has that name, as idGameLocal::SpawnEntityDef does (0x10038108: "Unknown classname '%s'%s.").

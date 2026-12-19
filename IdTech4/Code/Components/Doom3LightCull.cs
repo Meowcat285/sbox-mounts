@@ -138,21 +138,20 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 
 	void Cull()
 	{
-		var camera = Scene.Camera;
+		// Without a map the camera is another game's, which nothing here may change. Nor is an editor scene's: its excluded
+		// tags are saved with the scene.
+		if ( Scene.IsEditor || Doom3ScriptSystem.Get( Scene ) is not { HasWorld: true } || Doom3Areas.Get( Scene ) is not { HasMap: true } areas
+			|| Scene.Camera is not { IsValid: true } camera )
+		{
+			Release();
+			return;
+		}
 		if ( camera != tagCamera )
 		{
 			if ( tagCamera.IsValid() )
 				tagCamera.RenderExcludeTags.Remove( Tag );
 			tagCamera = camera;
-			if ( camera.IsValid() )
-				camera.RenderExcludeTags.Add( Tag );
-		}
-		var areas = Doom3Areas.Get( Scene );
-		if ( !camera.IsValid() || areas is not { HasMap: true } )
-		{
-			UncullAll();
-			areas?.SetVisitor( null, null );
-			return;
+			camera.RenderExcludeTags.Add( Tag );
 		}
 
 		using var _ = ScopeCull.Start();
@@ -195,6 +194,22 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 			else if ( !e.Culled && e.SinceSeen > OffDelay )
 				SetCulled( e, true );
 		}
+	}
+
+	/// <summary>The map went (or the camera did): the lights left out are put back, the camera gets its tags back and nothing of the map is kept.</summary>
+	void Release()
+	{
+		if ( tagCamera is null && entries.Count == 0 )
+			return;
+		UncullAll();
+		if ( tagCamera.IsValid() )
+			tagCamera.RenderExcludeTags.Remove( Tag );
+		tagCamera = null;
+		Doom3Areas.Get( Scene )?.SetVisitor( null, null );
+		entries.Clear();
+		always.Clear();
+		(lit, connected, areaLights) = ([], null, []);
+		(setChangesAt, procAt) = (int.MinValue, null);
 	}
 
 	static void SetCulled( Entry e, bool culled )

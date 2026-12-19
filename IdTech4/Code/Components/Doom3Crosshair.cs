@@ -71,6 +71,8 @@ public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 
 	void Update()
 	{
+		if ( wantedBy is null )
+			return;
 		using var _ = ScopeUpdate.Start();
 		bool show = !Scene.IsEditor && wantedTime == Time.NowDouble && wantedBy.IsValid()
 			&& Doom3GuiFocus.Get( Scene )?.Focused is null && Doom3Pda.Get( Scene )?.IsOpen != true;
@@ -78,6 +80,8 @@ public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 		{
 			if ( screen.IsValid() && screen.Enabled )
 				screen.Enabled = false;
+			// A weapon that still wants it asks again (it does every frame)
+			wantedBy = null;
 			return;
 		}
 		if ( mount != game || gui is null )

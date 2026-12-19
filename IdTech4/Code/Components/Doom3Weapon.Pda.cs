@@ -118,21 +118,9 @@ public sealed partial class Doom3Weapon
 
 	// ---- The session's progression (Doom3Progression), over the network: plain strings, as mount types can't be sent.
 
-	/// <summary>From a client: send it the store.</summary>
-	[Rpc.Host]
-	internal static void HostSendProgression()
-	{
-		if ( Sandbox.Game.ActiveScene is not { } scene || Rpc.Caller is not { } caller || Doom3Progression.Get( scene ) is not { } store )
-			return;
-		using ( Rpc.FilterInclude( caller ) )
-			ReceiveProgression( store.Write() );
-	}
-
-	/// <summary>From the host: the whole store, to everyone after a change.</summary>
-	internal static void BroadcastProgression( string data ) => ReceiveProgression( data );
-
+	/// <summary>From the host: the whole store, to everyone after a change or to one client with the state it asked for.</summary>
 	[Rpc.Broadcast( NetFlags.HostOnly )]
-	static void ReceiveProgression( string data )
+	internal static void ReceiveProgression( string data )
 	{
 		if ( Networking.IsHost || Sandbox.Game.ActiveScene is not { } scene )
 			return;

@@ -124,7 +124,7 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	/// </summary>
 	internal void UpdateHost()
 	{
-		if ( !Networking.IsHost || owned.Count == 0 && !anyOn )
+		if ( owned.Count == 0 && !anyOn || !Networking.IsHost )
 			return;
 		using var _ = ScopeHost.Start();
 		float now = Time.Now;
@@ -198,7 +198,7 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	/// </summary>
 	void IDamageable.IEvents.OnDamaging( IDamageable.DamageEvent e )
 	{
-		if ( !Networking.IsHost || e.Cancelled || e.DamageInfo is not { } info || info.Damage >= float.MaxValue )
+		if ( artifacts.Count == 0 || !Networking.IsHost || e.Cancelled || e.DamageInfo is not { } info || info.Damage >= float.MaxValue )
 			return;
 		if ( Has( e.Victim, Invulnerability ) )
 			e.AcceptedDamage = 0;
@@ -207,7 +207,7 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	/// <summary>On every machine, for its own player only: berserk's speed and the screen effect.</summary>
 	void UpdateLocal()
 	{
-		if ( Scene.IsEditor )
+		if ( artifacts.Count == 0 && spedUp is null && screen is null || Scene.IsEditor )
 			return;
 		using var _ = ScopeLocal.Start();
 		int mask = 0;

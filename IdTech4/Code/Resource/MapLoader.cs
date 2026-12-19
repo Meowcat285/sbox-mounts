@@ -99,6 +99,8 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 	/// </remarks>
 	public static void Collect()
 	{
+		if ( built.Count == 0 )
+			return;
 		var now = RealTime.NowDouble;
 		if ( now < nextCheck )
 			return;
