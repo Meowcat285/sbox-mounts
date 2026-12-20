@@ -4571,7 +4571,7 @@ All in `scratchpad\3d\`:
 2. `doom3_checkpoints` on by default?
 3. A thumbnail for the menu entry? It would need a camera render at arrival, adding to the arrival hitch.
 
-**Review** (mine): I read both rounds' diffs and `Doom3Checkpoints.cs` whole, built it (0 errors, 87 warnings) and saw no process of the agent's left; only the user's s&box runs. The test results and the Doom3.exe readings above are the agent's; I reran none. The user decided on 2026-12-20: Sandbox's respawn on death, checkpoints listed in Sandbox's load menu, none for maps opened from that menu, and testing went on after the deadlock. Solo only and on by default are still to be confirmed.
+**Review** (mine): I read both rounds' diffs and `Doom3Checkpoints.cs` whole, built it (0 errors, 87 warnings) and saw no process of the agent's left; only the user's s&box runs. The test results and the Doom3.exe readings above are the agent's; I reran none. The user decided on 2026-12-20: Sandbox's respawn on death, checkpoints listed in Sandbox's load menu, none for maps opened from that menu, and testing went on after the deadlock. The user confirmed solo only and on by default the same day, after comparing with GoldSrc's checkpoints (solo only, always on).
 
 ### Package 3c6: loading with other players, then on by default (2026-12-20; committed)
 
@@ -5076,7 +5076,7 @@ Research, with file and line: `Docs/sandbox-saves-research-2026-12-19.md`. It wa
 
 **Checked in the original before 3c4 and 3d:** whether clips and powerups survive a save, whether scripts and movers go on exactly, and when the game saves by itself.
 
-**Decided for the user, to be confirmed by them:** a save goes on inside the map; a save whose scripts no longer match restarts the map with a log line; powerups do what the original's saves do; checkpoints (3d) are for one player only, as in GoldSrc, since each load sends every client through a loading screen.
+**Decided for the user, to be confirmed by them:** a save goes on inside the map; a save whose scripts no longer match restarts the map with a log line; powerups do what the original's saves do; checkpoints (3d) are for one player only, as in GoldSrc, since each load sends every client through a loading screen. (The last one, with checkpoints on by default, was confirmed by the user on 2026-12-20; the first three still aren't.)
 
 ### Package 3a5: engine workarounds that can go (2026-12-19; committed, not yet installed in Steam's folder)
 
