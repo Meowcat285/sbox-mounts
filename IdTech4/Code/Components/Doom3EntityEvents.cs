@@ -221,23 +221,10 @@ static class Doom3EntityEvents
 						go.Components.Get<Doom3BindPosition>()?.Destroy();
 				}
 				return true;
-			// 0x1001f5c0 → Unbind 0x1001e100.
+			// 0x1001f5c0.
 			case "unbind":
-			{
-				go.Components.Get<Doom3BindPosition>()?.Destroy();
-				// Back under the map's own parent (the MapInstance's object, or the scene), and kept out of the network
-				// snapshot: as a root object of its own it would otherwise be sent to clients that join, which have their own
-				// copy of it already (mc_underground's bridge floor pieces, unbound by its script, were doubled on a late
-				// joiner).
-				if ( !Doom3EntitySync.IsNetworked( go ) )
-					go.NetworkMode = NetworkMode.Never;
-				// And out of the saved scene, where its master's flag kept it until now: a Sandbox save would put a copy of it
-				// beside the one that the map loads with. Only a map's entities, as a player's own objects are saved.
-				if ( entity.Number >= 0 )
-					go.Flags |= GameObjectFlags.NotSaved;
-				go.SetParent( Doom3EntitySync.MapParentOf( go ), true );
+				entity.Unbind();
 				return true;
-			}
 			case "restorePosition":
 			{
 				// gamex86.dll 0x1001f8f0: back to its "origin" key, turned by its "rotation" key or else its "angle" yaw.

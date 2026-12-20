@@ -69,7 +69,9 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 	/// <summary>The kick's angles at a game time (AngleOffset).</summary>
 	public Angles OffsetAt( float timeMs )
 	{
-		if ( timeMs >= finishMs )
+		// One from well ahead of now is from before the clock went back (a save was loaded): over too, where the curve would give
+		// it a huge angle. A little ahead can be the drawing time just before the frame it came in.
+		if ( timeMs >= finishMs || timeMs < lastImpulseMs - 150 )
 			return Angles.Zero;
 		float d = finishMs - timeMs;
 		float scale = d * d * KickAmplitude;

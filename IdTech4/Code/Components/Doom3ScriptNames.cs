@@ -16,7 +16,7 @@ sealed class Doom3ScriptNames : IScriptStateNames
 	{
 		this.world = world;
 		foreach ( var entity in world.Scene.Components.GetAll<Doom3Entity>( FindMode.EverythingInSelfAndDescendants ) )
-			if ( entity.Number >= 0 && !entity.GameObject.IsDestroyed && system.WorldOf( entity.GameObject ) == world )
+			if ( entity.Number >= 0 && !Doom3Entity.IsGone( entity.GameObject ) && system.WorldOf( entity.GameObject ) == world )
 				entities[entity.Number] = entity;
 	}
 

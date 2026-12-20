@@ -342,8 +342,9 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <summary>
 	/// Remove the entity, on the host, and have clients remove theirs. As ~idEntity does (base gamex86.dll 0x1002f0d0): its
 	/// object's destructor runs at once and its object is freed (0x1002f189, see <see cref="ScriptRuntime.Destruct"/>), then
-	/// <c>SIG_REMOVED</c> is raised (0x1002f1cd), then it's gone. Threads running its methods aren't ended (the game doesn't;
-	/// the probe's went on with its fields at 0), but scripts find nothing by it from now on.
+	/// <c>SIG_REMOVED</c> is raised (0x1002f1cd), then what's bound to it goes too, then it's gone. Threads running its
+	/// methods aren't ended (the game doesn't; the probe's went on with its fields at 0), but scripts find nothing by it from
+	/// now on.
 	/// </summary>
 	public void Remove()
 	{
@@ -360,8 +361,61 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			// component, is let go so they don't keep the destroyed GameObject's components reachable until they end.
 			script.Handler = null;
 		}
+		RemoveBound( system );
 		Doom3EntitySync.Get( Scene )?.Removed( this );
 		GameObject.Destroy();
+	}
+
+	/// <summary>
+	/// What's bound to it directly is unbound, and its own removal posted for now (RemoveBinds, 0x1001e260), so it goes in the
+	/// same frame once the threads that are due have run, and what's bound to that after it. A dhewm3 probe had the same
+	/// order: the master, its children as they were bound, then their children, each with its destructor and its signal.
+	/// </summary>
+	void RemoveBound( Doom3ScriptSystem system )
+	{
+		// Not a map's own object, which everything in the map is under without being bound to it.
+		if ( IsWorld )
+			return;
+		foreach ( var bound in GameObject.Components.GetAll<Doom3Entity>( FindMode.EverythingInDescendants ).Where( x => x.Number >= 0 && Doom3EntitySync.MasterOf( x.GameObject ) == this ).ToArray() )
+		{
+			bound.Unbind();
+			if ( system?.ExistingRuntimeFor( bound ) is { } runtime )
+				runtime.RunLater( bound.Script, Doom3PostedEvents.ImmediateRemove, system.WorldOf( bound.GameObject ) );
+			else
+				bound.Remove();
+		}
+	}
+
+	/// <summary>Let go of its master, staying where it is (Unbind, 0x1001e100).</summary>
+	internal void Unbind()
+	{
+		var go = GameObject;
+		go.Components.Get<Doom3BindPosition>()?.Destroy();
+		// Back under the map's own parent (the MapInstance's object, or the scene), and kept out of the network
+		// snapshot: as a root object of its own it would otherwise be sent to clients that join, which have their own
+		// copy of it already (mc_underground's bridge floor pieces, unbound by its script, were doubled on a late
+		// joiner).
+		if ( !Doom3EntitySync.IsNetworked( go ) )
+			go.NetworkMode = NetworkMode.Never;
+		// And out of the saved scene, where its master's flag kept it until now: a Sandbox save would put a copy of it
+		// beside the one that the map loads with. Only a map's entities, as a player's own objects are saved.
+		if ( Number >= 0 )
+			go.Flags |= GameObjectFlags.NotSaved;
+		go.SetParent( Doom3EntitySync.MapParentOf( go ), true );
+	}
+
+	/// <summary>
+	/// Whether an object is gone as far as the game is concerned: destroyed, or under something that is. The engine keeps a
+	/// destroyed object until the end of its frame, which can be a few game frames on, and marks only the object itself.
+	/// </summary>
+	internal static bool IsGone( GameObject go )
+	{
+		if ( !go.IsValid() )
+			return true;
+		for ( ; go is not null; go = go.Parent )
+			if ( go.IsDestroyed )
+				return true;
+		return false;
 	}
 
 	/// <summary>

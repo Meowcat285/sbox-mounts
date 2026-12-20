@@ -51,19 +51,10 @@ public sealed partial class Doom3SaveState
 		var found = new Dictionary<int, Doom3Entity>();
 		var scripts = Doom3ScriptSystem.Get( Scene );
 		foreach ( var entity in Scene.Components.GetAll<Doom3Entity>( FindMode.EverythingInSelfAndDescendants ) )
-			if ( entity.Number >= 0 && !IsGoing( entity.GameObject ) && scripts.WorldOf( entity.GameObject ) == world
+			if ( entity.Number >= 0 && !Doom3Entity.IsGone( entity.GameObject ) && scripts.WorldOf( entity.GameObject ) == world
 				&& entity.Components.GetInAncestors<PlayerController>( true ) is null )
 				found[entity.Number] = entity;
 		return found;
-	}
-
-	/// <summary>Whether it's removed, or bound to something that is: the engine deletes that later, and what's bound to it only then.</summary>
-	static bool IsGoing( GameObject go )
-	{
-		for ( ; go is not null; go = go.Parent )
-			if ( go.IsDestroyed )
-				return true;
-		return false;
 	}
 
 	/// <summary>The map part, or null with <see cref="SavesMap"/> off. Throws inside a game frame, where half of it has been run.</summary>
@@ -72,7 +63,7 @@ public sealed partial class Doom3SaveState
 		if ( !SavesMap || !world.IsValid() || world.SpawnTime is not { } spawned || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
 			return null;
 		// A map that's being unloaded would be saved with everything in it gone.
-		if ( IsGoing( world.GameObject ) )
+		if ( Doom3Entity.IsGone( world.GameObject ) )
 			return null;
 		// First, as it's what throws.
 		var threads = scripts.WriteScripts( world ) ?? throw new InvalidOperationException( "the map has no scripts" );
@@ -154,6 +145,7 @@ public sealed partial class Doom3SaveState
 	{
 		map = null;
 		madeAgain = null;
+		stood.Clear();
 		if ( !SavesMap || waiting is null || Scene is null || Scene.IsEditor || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
 			return;
 		try
@@ -178,7 +170,13 @@ public sealed partial class Doom3SaveState
 	/// </summary>
 	internal void PutMapBack()
 	{
-		if ( map is null || !world.IsValid() )
+		if ( map is null )
+			return;
+		// Those of other machines move their own.
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+			if ( !player.IsProxy )
+				stood.TryAdd( player, player.WorldPosition );
+		if ( !world.IsValid() )
 			return;
 		using var _ = ScopeRestore.Start();
 		Action apply;
@@ -203,6 +201,7 @@ public sealed partial class Doom3SaveState
 		{
 			apply();
 			map = waiting = null;
+			PutPlayersBack();
 		}
 		catch ( Exception ex )
 		{
@@ -212,6 +211,26 @@ public sealed partial class Doom3SaveState
 			reloading = true;
 			Instance.UnloadMap();
 		}
+	}
+
+	/// <summary>
+	/// Where this machine's players were as the save was loaded. Until the map is put back its movers are where they start,
+	/// which can be inside a player who was on a lift, and the physics pushes them out (45 units on commoutside's).
+	/// </summary>
+	readonly Dictionary<PlayerController, Vector3> stood = [];
+
+	void PutPlayersBack()
+	{
+		foreach ( var (player, position) in stood )
+		{
+			if ( !player.IsValid() )
+				continue;
+			player.WorldPosition = position;
+			if ( player.Body.IsValid() )
+				player.Body.Velocity = 0;
+			player.Transform.ClearInterpolation();
+		}
+		stood.Clear();
 	}
 
 	void MakeAgain()
@@ -226,6 +245,10 @@ public sealed partial class Doom3SaveState
 		{
 			int number = (int)one["n"];
 			var keys = KeysOf( one["keys"] );
+			// Only a class that the game could have spawned it as (see Doom3Spawner.Spawn); one with none would be made as an empty object.
+			var className = keys.GetValueOrDefault( "classname" ) ?? "";
+			if ( world.Game.Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is null )
+				throw new InvalidOperationException( $"entity {number} is a \"{className}\", which this game doesn't have" );
 			if ( number < world.MapEntityCount || Doom3Spawner.Get( Scene ).Build( world.Game, world, number, keys ) is not { } entity )
 				throw new InvalidOperationException( $"entity {number} ({keys.GetValueOrDefault( "classname" )}) can't be made again" );
 			madeAgain.Add( entity );
@@ -307,6 +330,11 @@ public sealed partial class Doom3SaveState
 			foreach ( var (number, entity) in entities )
 				if ( !gone.Contains( number ) )
 					RestoreEntity( sync, spawner, entity, records.GetValueOrDefault( number ) ?? [] );
+			// What collides is there at once too, where it would otherwise get there in the next physics step and take whoever is
+			// on the way with it.
+			foreach ( int number in records.Keys )
+				if ( entities[number].IsValid() )
+					entities[number].Transform.ClearInterpolation();
 			putScripts();
 			putEvents();
 			Log.Info( $"Doom 3: {world.MapName} goes on from frame {frame} of its save: {records.Count} entities changed, {gone.Count} gone, {madeAgain.Count} made again, "
@@ -325,7 +353,7 @@ public sealed partial class Doom3SaveState
 
 	static void Unbind( GameObject go )
 	{
-		// As the script event does it (see Doom3EntityEvents, "unbind").
+		// As Doom3Entity.Unbind does it, but for Doom3BindPosition, which RestoreEntity sees to.
 		if ( !Doom3EntitySync.IsNetworked( go ) )
 			go.NetworkMode = NetworkMode.Never;
 		go.Flags |= GameObjectFlags.NotSaved;

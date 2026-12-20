@@ -571,7 +571,9 @@ public sealed partial class ScriptRuntime
 			case ScriptWait.Frame:
 				return thread.dueMs <= now;
 			case ScriptWait.Entity:
-				if ( thread.WaitEntity is not null && !thread.WaitEntity.IsRemoved && thread.WaitEntity.Handler?.IsBusy == true )
+				// A mover that's removed as it's waited for never says that it's done, so the thread waits for good (dhewm3, removed
+				// itself or along with its master: `3c4\dh\bound\probe2`).
+				if ( thread.WaitEntity is { } entity && (entity.IsRemoved || entity.Handler?.IsBusy == true) )
 					return false;
 				thread.Wait = ScriptWait.None;
 				Schedule( thread, now );

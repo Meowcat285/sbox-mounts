@@ -110,9 +110,8 @@ sealed class Doom3PostedEvents
 			if ( next is null )
 				return;
 			events.Remove( next );
-			// The game cancels a removed entity's events; the engine keeps it until the end of its frame, which can be a few game
-			// frames on.
-			if ( !next.Owner.IsValid() || next.Owner.GameObject.IsDestroyed )
+			// The game cancels a removed entity's events.
+			if ( !next.Owner.IsValid() || Doom3Entity.IsGone( next.Owner.GameObject ) )
 				continue;
 			try
 			{
@@ -149,8 +148,7 @@ sealed class Doom3PostedEvents
 		var list = new JsonArray();
 		foreach ( var p in events.OrderBy( x => x.Due ).ThenBy( x => x.Order ) )
 		{
-			// A removed entity is still valid until the engine's next frame, but it isn't in the save.
-			if ( !p.Owner.IsValid() || p.Owner.GameObject.IsDestroyed || EntityOf( p.Owner.GameObject ) is not { } entity || !IsIn( world, entity ) )
+			if ( !p.Owner.IsValid() || Doom3Entity.IsGone( p.Owner.GameObject ) || EntityOf( p.Owner.GameObject ) is not { } entity || !IsIn( world, entity ) )
 				continue;
 			if ( entity.Number < 0 )
 			{
@@ -221,11 +219,11 @@ sealed class Doom3PostedEvents
 				saved["vector"] = new JsonArray( v.x, v.y, v.z );
 				break;
 			case Doom3Entity[] entities:
-				saved["entities"] = new JsonArray( entities.Where( x => x.IsValid() && !x.GameObject.IsDestroyed && x.Number >= 0 ).Select( x => (JsonNode)x.Number ).ToArray() );
+				saved["entities"] = new JsonArray( entities.Where( x => x.IsValid() && !Doom3Entity.IsGone( x.GameObject ) && x.Number >= 0 ).Select( x => (JsonNode)x.Number ).ToArray() );
 				break;
 			case GameObject activator:
 				// One that's gone counts as none, as it does for what it activates.
-				if ( !activator.IsValid() || activator.IsDestroyed )
+				if ( Doom3Entity.IsGone( activator ) )
 					break;
 				if ( EntityOf( activator ) is { Number: >= 0 } entity )
 					saved["activator"] = entity.Number;

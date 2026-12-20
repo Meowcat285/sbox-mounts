@@ -4434,22 +4434,30 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
-### Package 3c4: a save goes on where the map was (2026-12-19; committed as a partial package: see "Next steps")
+### Package 3c4: a save goes on where the map was (2026-12-19, finished 2026-12-20; committed)
 
 With `doom3_save_map 1` on the host, a Sandbox save of a Doom 3 map keeps where the map is, and loading it goes on from that game frame: scripts, movers, doors, lifts, triggers, delayed events. It's off by default, as lights, sounds, fx, GUIs and pickups don't follow yet (3c5). Off, saves are written and read as after 3c1.
 
 **In the original** (dhewm3 as a black box, agenttest room, save and load in a new process)
 - A mover speeding up, one at full speed, an opening door, a light fade and a counting thread are the same in every common frame. A delayed relay, `sys.wait` and `waitFor` end at the same millisecond. Whether a sound fade is kept wasn't settled.
 - It saves by itself only after a level change by `target_endLevel`, in the new map once the player has spawned (`Autosave_<map>`). Not for the console's `map`. Nothing in scripts, maps or defs asks for it, and `com_disableAutoSaves` turns it off. A new game from the menu wasn't tried.
+- What's bound to a removed entity goes with it, in the same tic once the threads that are due have run: the master, then its children in the order they were bound, then theirs, each with its destructor and then its `SIG_REMOVED`. Their pending events never come. The disassembly says the same (`~idEntity` 0x1002f0d0, RemoveBinds 0x1001e260: unbind each child and post its `remove` for 0 ms).
+- A thread in `sys.waitFor` on a mover that gets removed, directly or with its master, waits for good. `sys.waitFor` on nothing, or on an entity that's gone, ends the thread: "Entity not found for event 'waitFor'. Terminating thread."
 
 **What was built**
 - `Doom3SaveState.Map.cs`: the `map` part, and holding and putting back the map.
 - `Doom3StateFields.cs`: `IDoom3Saved`, one method per component that names each field once. The same code writes, checks and reads. Movers, doors, elevators, rotaters, triggers, speakers and activators have it.
 - `Doom3ScriptSystem.Hold` / `IsHeld` / `SetClock`: game time stands still from the moment a save with a `map` part is read until the map is back. No game frame runs and no trigger goes off.
 - Scripts and posted events are put back in two halves: `Prepare` reads and checks everything or throws, and gives an action that only sets things.
-- `Doom3PostedEvents.Service` drops events of an object already marked destroyed, as decided after 3c2. This applies with the switch off too.
+- `Doom3Entity.IsGone` is the one test for "gone" (destroyed, or under something that is), used by the map part, `Doom3ScriptNames` and `Doom3PostedEvents`. `ScriptRuntime.Write` gets its numbers through `Doom3ScriptNames`.
+- The players stay where the save has them while the map is held and put back, and what collides is teleported to its place. Before that, a player on commoutside's lift was pushed 45 units aside.
 
-**The order**: the map is built and started as always, with its time held. In the next update what was made at run time is made again under its numbers. In the one after, everything is checked, and then set: clock and `SpawnTime`, the spawner's next number, binds, places, removals, each entity's state, scripts, events.
+**Changes in play, with the switch off too** (each as the original does it)
+- `Doom3Entity.Remove` removes what's bound to it: unbound at once, and its own removal run later in the frame. Until now bound entities had no destructor, no removed signal and kept their events, and went when the engine deleted the master a few game frames later.
+- The two `sys.waitFor` cases above. Until now both let the thread go on.
+- `Doom3PostedEvents.Service` drops events of an entity that's gone, as decided after 3c2.
+
+**The order**: the map is built and started as always, with its time held. In the next update what was made at run time is made again under its numbers. In the one after, everything is checked, and then set: clock and `SpawnTime`, the spawner's next number, binds, places, removals, each entity's state, scripts, events, and last where the players stand.
 
 **The part**: `version`, `count` (the map's entities), `frame`, `spawned`, `next`, `gone` (numbers), `made` (number and keys), `entities`, `scripts` (3c3), `events` (3c2). A record in `entities` has `n` and what differs: `at`, `turn`, `master`, `keepsTurn`, `off`, `hidden`, `model`, `keys`, and a component's state under `mover`, `door`, `elevator`, `rotating`, `trigger`, `speaker` or `activator`.
 
@@ -4457,60 +4465,64 @@ With `doom3_save_map 1` on the host, a Sandbox save of a Doom 3 map keeps where 
 
 **A save inside a game frame**: writing the scripts throws there, so the save has no `map` part and the log says so. Sandbox doesn't save inside one; this is from reading, not run.
 
-**Checked** (the editor from the checkout, ac2ca5bcf, unless it says otherwise). Three small changes came late: entities without a number go into `gone`; what's bound to a removed entity counts as gone; no `map` part while the map is being unloaded. Each result says which build it's from.
-- **Continuation test**, stepped by hand with fixed random numbers: 16 maps straight through, and again with seven saves each, every one loaded into the map built anew. For eight of them the frames were picked with doors, lifts, movers and delayed events under way. mc_underground, comm1, alphalabs2, cpu, commoutside, alphalabs3, monorail, caverns1, cpuboss, hellhole, erebus1, 3, 4, 6, phobos2, 3. On the build with the first change; mc_underground, comm1 and cpu again with the second.
-  - No mover, door, trigger, elevator or place differs, apart from the sign of a zero in `Doom3Rotating.placed`.
-  - Script calls, threads and posted events are the same on 13 maps. On mc_underground, erebus3 and erebus4 one or two `startSoundShader` calls give another length. All four shaders have `no_dups`, which skips the file the entity is playing, and that isn't saved before 3c5. On erebus3 the timing supports this; for the others it's inferred.
-  - cpu: two statics bound to a removed wall went one sample (6 frames) later in one of five comparisons. The wall goes in the same frame both ways, and the engine deletes what's bound to it later.
-  - Saving again before the first frame gave the same text all 119 times, and so did 12 engine frames later.
-- **Real Sandbox saves and loads** in real time, about 360 game frames compared after each. commoutside (lift under way), alphalabs3 (crane), mc_underground (3 doors, 28 movers) and phobos2 (doors, delayed relay) with the second change; comm1 and erebus1 on an earlier build. All the same except movers whose script calls `sys.random`, whose generator isn't saved: comm1's, commoutside's `gratelight_mover` and the two hell doors (and their thread), mc_underground's `redthing_mover`. They agree in the stepped runs, where the generator is fixed.
-- comm1's entities made at run time come back once, under the same numbers.
-- **Unusable state** on comm1 (first change): version, entity count, missing entity, missing master, bad value, a state for a component that isn't there, unknown event, changed script, empty, no part, and setting it failing half way (forced from outside). The map starts over, nothing is there twice, players keep their things, time goes on. A made entity of an unknown class was refused only because its record had a mover's state; the class itself isn't checked. The state given to another Doom 3 map or to flatgrass: ignored with a log line, and time goes on.
-- **Switch off**, final build, comm1: save and load as after 3c1, and the file has the same 81820 bytes as with 3c3's code. The text with the switch on, less its `map` part, is the same as with it off. First change: a level change and a save made during one. Before it: a save made with it on loaded with it off, and the reverse (mc_underground).
-- With it on: a level change and a save during one (no `map` part) work (before the first change).
-- **Flatgrass**, switch on: no component, and the mount's per-frame code takes 230 ns together.
-- **One host, one client** (sbox_run's engine f2fd5de, first change), comm1. Off: weapons, clips, ammo and PDAs as in 3c1. On: the same, and every entity is on the client, with nothing that stands still in another place, also for a client that joins after the load. What was moving on the host wasn't compared. Sandbox's player without an owner stays behind after a load, falling, in both positions, as 3c1 saw.
-- `dotnet build --no-incremental`, final code: 0 errors, 87 warnings.
+**Checked** on the final code (afterwards only a comment changed), in the editor from the checkout, engine dbda62e66, unless it says otherwise.
+- **Continuation test**, stepped by hand with fixed random numbers: 10 maps straight through, and again with seven saves each (eight sets of frames picked with doors, lifts, movers and delayed events under way), every one loaded into the map built anew. mc_underground, comm1, alphalabs2, cpu, commoutside, alphalabs3, erebus1, 3, 4, phobos2. (A further six maps passed on 2026-12-19's build: monorail, caverns1, cpuboss, hellhole, erebus6, phobos3.)
+  - Script calls, threads and posted events are the same on 7 maps. On mc_underground, erebus3 and erebus4 one or two `startSoundShader` calls give another length. The shaders have `no_dups`, which skips the file the entity is playing, and that isn't saved before 3c5. On erebus3 the timing supports this; for the others it's inferred.
+  - No mover, door, trigger, elevator or place differs, apart from the sign of a zero in `Doom3Rotating.placed`. What else differs is on 3c5's list.
+  - Saving again before the first frame gave the same text all 70 times, and so did 12 engine frames later.
+- **The same straight runs against 2026-12-19's build**, for the changes in play: the same script calls on 8 of the 10 maps (phobos2 was given other level triggers, so its posted events can't be compared). On commoutside and alphalabs2 a thread ends at a `waitFor`, both times because the test calls script functions in an order the game doesn't (one after its mover was removed, one from another map's script). In every map's own script, what it waits for by name is a mover or door that the mount makes, or is missing in the original's map too (cpu, delta2a, hellhole, monorail, recycling1).
+- **Bound to a removed one**: a spawned child and grandchild, the child held by a script variable, each with a delayed event, and the child in another event's argument. The master removed, saved at once, loaded: it goes on, all three are gone, the variable reads as null, and the event that was left runs. On cpu the same with a map's own wall and a static bound to it.
+- **Real Sandbox saves and loads** in real time, about 360 game frames compared after each: phobos2 the same; mc_underground (3 doors, 28 movers) and commoutside the same except movers whose script calls `sys.random`, whose generator isn't saved (`redthing_mover`; `gratelight_mover` and the two hell doors).
+- **On a moving lift** (commoutside): the player is at the same place after the load and rides on. For about 0.3 s they're up to 11 units above the floor, as a save doesn't keep a player's speed.
+- **In a new process**: the lift's save, loaded by an editor started after it.
+- **The console**: `doom3_save_map 1` typed as a command takes effect in the editor and in `sbox.exe`.
+- **Unusable state** on comm1: version, entity count, missing entity, missing master, bad value, a state for a component that isn't there, unknown class, unknown event, changed script, empty, no part, and setting it failing half way (forced from outside). The map starts over, nothing is there twice, players keep their things, time goes on, and the log says why. The state given to another Doom 3 map or to flatgrass: ignored with a log line, and time goes on.
+- **Level change** from comm1, and a save during it, with the switch on and off: both load into the next map's start with the players' things.
+- **Switch off**: save and load as after 3c1, and comm1's file has the same 81820 bytes. A save made with it on loads with it off (phobos2, from its beginning).
+- **Flatgrass**: the mount's per-frame code takes 205 ns together.
+- **One host, one client** (Steam's engine 7363f78 of 2026-12-20, in sbox_run), comm1, off and on: both players get weapons, clips, ammo and PDAs back. On: the same 2248 entities on both, and nothing that stands still is in another place. A removed entity's 14 bound ones are gone on the client too.
+- **The look** after a load on comm1 is the same as before it (two screenshots), so the new engine's change to render attributes doesn't show there.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
 
-**Size and time**: 9 to 78 KB (mc_underground; 3c1's state is about 1 KB). Writing takes 1 to 7 ms, once 43.5 ms. A whole Sandbox save took 15 to 100 ms, once 779 ms on mc_underground, which wasn't looked into. In the save file the text takes about 1.5 times its length. Putting back takes 2 to 30 ms.
+**Size and time**: the text is 13 to 78 KB (mc_underground; 3c1's state is under 1 KB). Writing it takes 1 to 16 ms, now and then up to 36. The first time in a process it takes about 45, most likely its compiling. Putting back takes 5 to 60 ms.
+
+**The 779 ms save** of 2026-12-19 didn't come back in some 35 saves. The first save of a process takes 106 ms on mc_underground without the map part and 129 ms with it; 70 and 86 ms of that is the JIT compiling Sandbox's and the engine's code. Later ones take 15 to 60 ms. So the map part accounts for tens of milliseconds at most; what took the rest that time isn't known. This was measured with a stopwatch and the runtime's JIT and GC counters, not the engine's profiler. Sandbox has no autosave (no such code in its addon), and the component isn't sent to clients, so nothing but a save writes the state.
 
 **Found on the way**
 - The engine ignores a new place that's nearly the old one, for position and rotation apart. After a load the last digits differed, which adds up, so places are moved away first and then set.
 - A script runtime outlives a load and keeps its own time. When the clock went back, new threads waited until the old time came. `SetClock` sets it.
 - Right after `UnloadMap` the component is still there and everything in the map is marked destroyed. A state read then had all 2283 entities as gone, and loading it would have given an empty map. There's no `map` part then now.
-- What's bound to a removed entity isn't marked destroyed until the engine deletes both. A save in between listed the master as gone and the moved child as still bound to it, which the load would have refused. Such children now count as gone. Checked on cpu by removing a wall and saving at once.
+- A collider that's moved by its object is swept to the new place in the next physics step, pushing what's on the way. `Transform.ClearInterpolation()` afterwards makes the engine teleport it.
+- After a load the clock jumps back and then forward. Everything that reads it is listed in `3c4\state-list.md`. Only `Doom3ViewKick` needed a change (70 degrees of kick if the clock went back under it), and on a host a load drops that object anyway. Nothing was found that matters with the switch off.
 
 **For 3c5**
 - `3c4\state-list.md` has every piece of state with what happens to it; `3c4\evidence\gaps_<map>.txt` has the entities and properties that differ. They're `Doom3Light`, `Doom3ShaderParms`, `Doom3SoundEmitter`, `Doom3Fx` (some `func_fx` that had gone stay), GUIs, global parms, and the speed of physics props.
 - Light state changes the game: on alphalabs2 a light that didn't know it was broken broke again and set off its targets a second time.
 - Most weapons lying in a map have no `Doom3Entity`, so no number. One that was taken lies there again after a load (7 of mc_underground's 8). They need a number first.
 - `no_dups` needs the files an emitter is playing.
+- Lights, sounds, particles and fx of the rebuilt map start at the map's start frame and then see the clock jump to the save's, as if they had played on since the map began.
+- Places that 3c5 puts back for anything that collides need `ClearInterpolation` too, and physics props can be pushed by movers while the map is held, as the players were.
 
 **Known defects** (with the switch on)
-- `Doom3ScriptNames` and `Doom3PostedEvents` still go by an entity's own `IsDestroyed`, while the map part counts what's bound to a removed one as gone. A save in the moment between a removal and the engine deleting it, with a script or event holding an entity that was made at run time and bound to the removed one, should be refused on load, and the map starts over. From reading, not seen. `IsGoing` in `Doom3SaveState.Map.cs` is the test to share; check what `ScriptRuntime.Write` does with an entity that has no number but isn't `IsRemoved`.
 - Weapons taken from the map lie there again (see 3c5).
+- A player on something moving hangs in the air for a moment after a load (see above).
+- Movers driven by `sys.random` go elsewhere than they would have without the load.
 
-**For 3c6**: a client gets the restored map as any late joiner does. Places and binds that were put back aren't announced to clients beyond what the sync system compares by itself. Not looked at: clients while the host's clock jumps back, movers under way, lights and sounds on clients, two clients, other maps, a client that triggers something while the map is held.
+**For 3c6**: each machine keeps its own players still, and a client's aren't, as it doesn't know that the map is held. A client gets the restored map as any late joiner does. Places and binds that were put back aren't announced to clients beyond what the sync system compares by itself. Not looked at: clients while the host's clock jumps back, movers under way, lights and sounds on clients, two clients, other maps, a client that triggers something while the map is held.
 
 **For 3d**: the autosave belongs after a level change by `target_endLevel`, once players have spawned in the new map. Its name is the new map's.
 
 **Not tested**
-- `doom3_save_map 1` typed in a console. Every run set the property by reflection.
-- A save loaded in a later editor session, or with other game files; two maps in one scene; GUIs after a load; a player on a moving lift.
+- A save with other game files; two maps in one scene; GUIs after a load.
 - A map that never loads, or the component destroyed, while time is held: both let go, from reading.
-- Everything else that reads the game clock after it jumps. Particles, effects, sounds, lights, GUI and view kick code reads `GameTime` or `EventTime`; what belongs to the map is built anew with it, what outlives a load wasn't gone through one by one (`Doom3ParticleSystem`, `Doom3ViewKick`, `Doom3EntitySync`'s clocks). The script runtime was the one that showed up.
-- Whether the original removes bound entities together with their master, and whether it keeps a sound fade or its random generator.
-
-**Next steps**
-1. Settle the first known defect: ask dhewm3 what happens to bound entities, share `IsGoing`, test with `cs\going.cs` and a spawned child held by a script.
-2. Go through the clock readers that outlive a load.
-3. Rerun on the final build what's marked with an earlier one, at least `cs\fail.cs`, the level change and one host with one client. `sbox_run\mounts` and the checkout have the final build.
-4. Try the console variable by hand.
-5. Then 3c5.
+- A client's clock jumping with the host's, from reading only.
+- Destructors and removed signals of bound entities in the mount: their order is from the code, only that they go and when was seen.
+- In dhewm3, `if ( e )` on a held entity that's gone took the true branch while `!e` was 1. Not looked into, nor what the mount does.
+- Whether the original keeps a sound fade or its random generator.
 
 **Test tools** in `scratchpad\3c4\mp`: `ed.sh start|wait|stop|ps`, `sand.sh <map>`, `run.sh host <script>`; `contp.sh <maps>` (continuation at picked frames), `cont.sh <maps> <frames> <ks>`, `reals.sh < <list>` (real saves), `cs\fail.cs`, `wrong.cs`, `going.cs`, `unload.cs`, `switch.cs`. Multiplayer is in `3c4\mpr` (`trio.sh` compares host and client). A copy of the code is in `3c4\code_copy`.
 
-**Review**: I read the whole diff and built it (0 errors, 87 warnings); no s&box or dhewm3 process was left running. From reading, the switch off leaves 3c3's behavior except for `Service` dropping a removed entity's events. All test results above are the subagent's; I didn't rerun any. The switch stays off until the defects and steps above are settled and 3c5 and 3c6 are done.
+**Review**: I read both diffs (f46cd3e3 and what finished the package) and built them (0 errors, 87 warnings). The test results above are the subagent's; I didn't rerun any. Left for 3c5: the `if ( e )` question, as scripts test entities that way.
 
 ### Package 3c3: the script VM's state as JSON (2026-12-19; committed)
 

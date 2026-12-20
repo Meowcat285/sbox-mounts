@@ -15,8 +15,13 @@ public sealed partial class ScriptRuntime
 		SetSystemNative( "waitFrame", static ( ref ScriptCall c ) => c.Thread.WaitFrame() );
 		SetSystemNative( "waitFor", static ( ref ScriptCall c ) =>
 		{
-			var entity = c.Entity( 0 );
-			if ( entity?.Handler?.StartWaiting() == true )
+			// None, or a removed one: "Entity not found for event 'waitFor'. Terminating thread." in dhewm3 (`3c4\dh\bound\probe4`).
+			if ( c.Entity( 0 ) is not { } entity )
+			{
+				c.Runtime.Fail( c.Thread, "Entity not found for event 'waitFor'. Terminating thread." );
+				return;
+			}
+			if ( entity.Handler?.StartWaiting() == true )
 				c.Thread.WaitUntilIdle( entity );
 		} );
 		SetSystemNative( "waitForThread", static ( ref ScriptCall c ) =>
