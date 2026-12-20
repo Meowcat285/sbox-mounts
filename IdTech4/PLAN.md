@@ -4431,8 +4431,8 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 4. **3a4, idle without Doom 3 content** (asked for by the user 2026-12-18 and 19, done 2026-12-19, section below): mounts run in every game, so this one sends nothing and does next to nothing until something of Doom 3's is in the scene. Open: an engine deadlock met once in the tests.
 5. **3a5, engine workarounds that can go** (approved by the user 2026-12-18, done 2026-12-19, section below): the engine sees translucent materials itself now; heat haze bends again on maps without fog lights, with the mount's own copy; sound distance culling stays, as it saves time. Found: the engine leaves a map's snapshot objects on clients when a `MapInstance`'s map is changed in place.
 6. **3b, `endOfGame`** (done 2026-12-19, section below): the credits' `endGame` ends the game, not `target_endLevel`. The mount logs it and leaves everyone on the map. Neither ending can be reached in play until there are cameras and boss AI.
-7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
-8. **3d, checkpoints**, on top of 3c.
+7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages, all done by 2026-12-20 (sections below); map state is saved by default. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
+8. **3d, checkpoints**, on top of 3c (done 2026-12-20, section below): the original's autosave after a level change, solo only, listed in Sandbox's load menu.
 
 ### Package 3d: checkpoints (2026-12-20; committed)
 
