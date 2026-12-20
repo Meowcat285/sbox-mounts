@@ -77,7 +77,7 @@ public sealed class ScriptThread
 	/// them (0x101411db).
 	/// </summary>
 	public Dictionary<string, string> SpawnArgs => spawnArgs ??= new( StringComparer.OrdinalIgnoreCase );
-	Dictionary<string, string> spawnArgs;
+	internal Dictionary<string, string> spawnArgs;
 
 	/// <summary>Whether it's an event that's run later in the frame (<see cref="ScriptRuntime.RunLater"/>) rather than a thread.</summary>
 	public bool IsPosted => posted is not null;

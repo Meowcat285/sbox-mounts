@@ -199,10 +199,10 @@ public static class ScriptDumper
 	/// The name of field <paramref name="index"/> when what pushed its entity says which object type it's of (self, or a
 	/// local, global, field or cast of an object type), as <c>type::field</c>; or null when it doesn't.
 	/// </summary>
-	static string FieldName( ScriptProgram program, ScriptFunction function, int pc, int index ) =>
+	internal static string FieldName( ScriptProgram program, ScriptFunction function, int pc, int index ) =>
 		FindField( FieldOwner( program, function, pc ), index ) is var (owner, field) ? $"{owner.Name}::{field.Name}  ({field.Type})" : null;
 
-	static (ScriptObjectType Owner, ScriptField Field)? FindField( ScriptObjectType type, int index )
+	internal static (ScriptObjectType Owner, ScriptField Field)? FindField( ScriptObjectType type, int index )
 	{
 		for ( var t = type; t is not null; t = t.Base )
 			foreach ( var field in t.Fields )

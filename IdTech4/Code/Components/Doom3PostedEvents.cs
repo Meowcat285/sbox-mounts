@@ -132,6 +132,9 @@ sealed class Doom3PostedEvents
 		throw new InvalidOperationException( $"{owner.GetType().Name} has no event {name}" );
 	}
 
+	/// <summary>Whether there's an event of a name.</summary>
+	public static bool Knows( string name ) => handlers.ContainsKey( name ?? "" );
+
 	static Handler[] HandlersOf( string name ) =>
 		handlers.GetValueOrDefault( name ?? "" ) ?? throw new InvalidOperationException( $"there's no event called \"{name}\"" );
 

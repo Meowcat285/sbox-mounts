@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using IdTech4.Scripting;
 
 namespace IdTech4;
@@ -1268,6 +1269,27 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		}
 		var thread = runtime.Start( target, self, default, null, WorldOf( entity.GameObject ) );
 		thread.Cause = $"{entity.EntityName} {cause}";
+	}
+
+	/// <summary>The state of a map's scripts for a save (see <see cref="ScriptRuntime.Write"/>), or null if it has none.</summary>
+	internal JsonObject WriteScripts( Doom3Entity world )
+	{
+		if ( inFrame )
+			throw new ScriptStateException( "a game frame is running: the scripts' state can only be written between frames" );
+		return ExistingRuntimeFor( world )?.Write( new Doom3ScriptNames( world, this ) );
+	}
+
+	/// <summary>
+	/// Puts a map's scripts back as <see cref="WriteScripts"/> gave them, in place of what they're doing now. Due times are
+	/// kept as they are, so the game clock has to be the save's, and every entity of the save has to be there under its
+	/// number. Throws if it can't be done, and then nothing has changed.
+	/// </summary>
+	internal void RestoreScripts( Doom3Entity world, JsonObject saved )
+	{
+		if ( inFrame )
+			throw new ScriptStateException( "a game frame is running: the scripts' state can only be put back between frames" );
+		var runtime = RuntimeFor( world ) ?? throw new ScriptStateException( $"the scripts of {world.Mount} don't compile" );
+		runtime.Restore( saved, new Doom3ScriptNames( world, this ) );
 	}
 
 	/// <summary>The runtime of an entity's mount in this scene if one was made, without making it.</summary>

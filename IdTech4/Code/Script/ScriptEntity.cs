@@ -91,6 +91,20 @@ public class ScriptEntity
 		return taken;
 	}
 
+	/// <summary>Who waits for each of its signals, for a save (see <see cref="ScriptRuntime.Write"/>).</summary>
+	internal IEnumerable<(int Signal, int Thread, ScriptFunction Function)> Signals =>
+		(signals ?? []).SelectMany( ( list, signal ) => (list ?? []).Select( x => (signal, x.Thread, x.Function) ) );
+
+	/// <summary>Its object, with its fields' values, and who waits for its signals, from a save.</summary>
+	internal void SetState( ScriptObjectType type, ScriptValue[] fields, List<(int Signal, int Thread, ScriptFunction Function)> waiting )
+	{
+		ObjectType = type;
+		Fields = fields;
+		signals = null;
+		foreach ( var (signal, thread, function) in waiting )
+			((signals ??= new List<(int, ScriptFunction)>[SignalCount])[signal] ??= []).Add( (thread, function) );
+	}
+
 	public ScriptField FindField( string name ) => ObjectType?.FindField( name );
 
 	public ScriptValue GetField( string name ) => FindField( name ) is { } field ? Fields[field.Index] : default;

@@ -4434,6 +4434,61 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
+### Package 3c3: the script VM's state as JSON (2026-12-19; committed)
+
+A map's scripts can be written to JSON between two game frames and put back, into the same runtime or a new one. Nothing calls it yet; 3c4 puts it into `Doom3SaveState`.
+
+**What was built**
+- `ScriptRuntime.Write( names )` and `Restore( state, names )` (`Script/ScriptRuntime.State.cs`). Inside a game frame both throw.
+- `IScriptStateNames`: the host numbers and finds entities and thread owners, so the VM doesn't know `Doom3Entity`. `Doom3ScriptNames` does it for a map by `Doom3Entity.Number`.
+- `Doom3ScriptSystem.WriteScripts( world )` and `RestoreScripts( world, saved )`, for 3c4. `WriteScripts` is null if the map's game has no script runtime.
+
+**The format**: `version`, `time`, `frame`, `nextThread`, `scheduled`, `globals`, `threads`, `entities`, `removed`.
+- Globals and object fields go by name with their type, and only if they differ from what they start as.
+- A thread has its number, name, cause, owner, wait, due time, order, spawn args, frames and stack. Events posted with `RunLater` are entries in the same list, as they share its order.
+- `entities` has those with a script object or somebody waiting for a signal.
+- An entity is its number. One that's gone is its place in `removed`, so values that held the same one still compare equal.
+- NaN and the infinities go as their bits, a string that isn't valid Unicode as its characters.
+- Each function on a stack has a hash of its code with it (FNV-1a, 64 bits, over names and values rather than list positions). Signals only need the function's name, as they start it from its beginning.
+- `sys.random`'s generator can't be written: a load goes on with a new one.
+
+What can't be used throws a `ScriptStateException` that names the thread, global or entity, and nothing has changed. Everything is read and looked up first; after that only lists and fields are set.
+
+**A disabled entity** counts as removed to scripts but still has its number. No place found in the mount, in Sandbox's own code or in the engine's inventory disables a map entity during play: hiding turns off its renderers, lights and colliders, a weapon or ammo that's taken stops being a map entity first, and the spawner does it for a moment while making one. Its object and signals are saved anyway, as it costs nothing. Whether it's disabled isn't: after a load it counts as removed only if it's disabled again (see below).
+
+**Checked offline** (a harness around the VM's own source files)
+- The 162 probe scripts, written and read into a new runtime with new entities twice a frame (31,320 times): same output as without. 87 of them run, 75 test compile errors. The 87 were also carried on in a new process every 13 frames (1,218 processes): same.
+- A script made for what they miss (NaN, -0, held entities that are gone, signals, posted events, spawn args, nested calls, waits for threads and entities, owned threads): same both ways.
+- 24 kinds of unusable state, and writing inside a frame, with a weapon's thread, with an owner that has no number: each says what's wrong and changes nothing.
+- Hashes: the same in two processes for all 1,713 functions of the base game and 2,578 of RoE, all different from each other. Another hash for a changed constant, string, entity name, operator or condition; for locals renamed, swapped or added; for another global or one of another type; for a field moved or renamed; for a called function with other parameters or another result. The same one for comments, for other functions, globals and object types in front, and for a change inside a called function.
+
+**Checked in s&box** (all in the editor from the checkout at ac2ca5bcf, nothing on Steam's engine)
+- 39 maps, every map of both games except `pdas`: stepped by hand as in 3c2, with scripts and posted events written, read into a new runtime and put back every 4 frames, about 19,600 times in all. Script calls, threads and posted events are the same as in a run without, line for line. For 3c2's 14 maps the runs without are also the same as 3c2's, from before the engine update.
+- Entity state has the few differing lines per map that 3c2 had too. Two runs stand out, both through lights: a plain one of delta2b (about 700 lines) and one of hell1 with round trips (1,832 lines: five lights whose moving texture was followed in that run only). Repeated, delta2b twice plain and once with round trips, hell1 twice each, all agree with each other to within 80 lines. So it comes and goes with or without the round trips; the cause wasn't found.
+- commoutside's lift and alphalabs3's crane, which only GUIs start, were driven by their script functions. The lift is the campaign's only use of signals. Its signal was saved 192 times and raised once, and the lift stopped the same way in both runs.
+- A state written on caverns1 with one entity disabled and one removed, and read after the map was loaded anew and the first disabled there again by hand: two globals with the same entity still compare equal, both count as removed, the disabled one has its signal, and it's back for scripts once it's enabled.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
+
+**Size and time**: the most on any map is 8,024 characters (mc_underground, 27 threads), then cpu with 7,901 (29 threads) and caverns2 with 7,721 (32 threads). Writing takes 0.1 to 1.7 ms on average by map, at most 12.7 ms. Parsing and putting back takes 0.1 to 0.9 ms, at most 10.3 ms. Most of it seems to go to finding the map's entities, as it follows their number more than the text's length. These were scripted runs, not a player's.
+
+**Review**: the main session read the whole diff and built it (0 errors, 87 warnings); all runs are the subagent's.
+
+**Not explained**: before the engine update the editor ended once, at about 19:01, after at least 200 round trips on mc_underground. There was no crash record, graphics error or shutdown line. It may have been closed by hand for the update. After the update the same map ran four times with round trips (609 each) without trouble.
+
+**For 3c4**
+- Order: the game clock; then every entity under its number, those spawned at run time included; then the movers' state; then the scripts; then the posted events. A thread waiting for an entity goes on as soon as that entity isn't busy, so its mover has to be moving again before the first game frame.
+- Spawned entities matter already on comm1, whose script holds `func_mover`s it spawned. Without them the scripts' state is refused ("global map_comm1::pipe1 is entity 2283, which isn't there").
+- They need the same numbers, not just to be there. comm1's script spawns six of them 3 s after the map starts and more later, and the spawner counts on from the map's last number, so a fresh start can give a saved number to another entity. `Doom3Spawner.nextNumber` has to come back too.
+- `RestoreScripts` replaces every thread of the runtime, but not what the new map's start has already spawned, bound or set. Best is not to run that start at all when there's a state to put back; after it, it mustn't run again.
+- If anything can be disabled at a save, disable it again before the scripts are read: `Restore` doesn't do it, and a rebuilt map has it enabled.
+- All of a game's scripts share one runtime, so its state includes threads that belong to no map.
+- An error leaves what the new map's scripts were doing, so a save that can't be used can fall back to a fresh start of the map.
+- `sys.trace`'s last result isn't saved. The one map script that reads it does so in the same frame. The AI scripts need checking when they run.
+- Weapons have runtimes of their own, which aren't written.
+- Raise `StateVersion` if an instruction's meaning changes: the hashes don't show that.
+
+**Not tested**: a state written to a real Sandbox save; a real map carried on in a later session or after a load (only its state was looked at); two maps in one scene; clients; script objects of a real map, as no campaign map makes any yet.
+
 ### Package 3c2: posted events hold a name and an argument (2026-12-19; committed)
 
 What an entity does later was a closure, which a save can't hold. It's now an event's name, the component it's for, its due time, its order and at most one argument. Nothing writes them into a save yet; that's 3c4. The order, timing and cancelling are as they were.
