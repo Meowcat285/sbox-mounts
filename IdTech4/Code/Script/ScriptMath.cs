@@ -91,11 +91,15 @@ public static class ScriptMath
 		_ => throw new InvalidOperationException( $"{op} isn't a unary operator" ),
 	};
 
-	/// <summary>Whether a condition of a kind holds: see <see cref="ScriptCompiler"/>'s conditions.</summary>
+	/// <summary>
+	/// Whether a condition of a kind holds: see <see cref="ScriptCompiler"/>'s conditions. An entity variable holds while it
+	/// was ever given an entity, one that has been removed since too, where <c>!</c> on it is true (dhewm3 probe 2026-12-20:
+	/// <c>if</c>, <c>while</c>, <c>for</c> and <c>do</c>, on globals, locals, fields and returned values).
+	/// </summary>
 	public static bool IsTrue( in ScriptValue value, int kind ) => (ScriptTypeKind)kind switch
 	{
 		ScriptTypeKind.String => value.String.Length > 0,
-		ScriptTypeKind.Entity or ScriptTypeKind.Object => value.Entity is not null,
+		ScriptTypeKind.Entity or ScriptTypeKind.Object => value.Ref is ScriptEntity,
 		_ => value.X != 0,
 	};
 

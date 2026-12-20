@@ -801,6 +801,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				item.NetworkMode = NetworkMode.Never;
 				AddInfo( entity, item, entityName, number, spawnClass, hidden );
 			}
+			else
+				item.AddComponent<Doom3MapItem>().Number = number;
 			item.Enabled = true;
 			Remember( item );
 			return item;

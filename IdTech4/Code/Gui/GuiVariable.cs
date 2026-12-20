@@ -21,6 +21,10 @@ public sealed class GuiVariable
 	GuiVariable link;
 	string stateLink;
 
+	/// <summary>Whether a script has set or moved it, and the variable it was set to follow, if it was.</summary>
+	bool changed;
+	string followed;
+
 	public GuiVariable( GuiVariableKind kind, params float[] initial )
 	{
 		Kind = kind;
@@ -140,11 +144,16 @@ public sealed class GuiVariable
 	{
 		value = (value ?? "").Trim();
 		Clear();
+		changed = true;
+		followed = null;
 		if ( value.StartsWith( '$' ) || value.StartsWith( "gui::", StringComparison.OrdinalIgnoreCase ) )
 		{
 			Follow( GuiRef.Parse( value ), gui, window );
 			if ( link is not null || stateLink is not null )
+			{
+				followed = value;
 				return;
+			}
 		}
 		if ( Kind == GuiVariableKind.Text )
 		{
@@ -188,9 +197,14 @@ public sealed class GuiVariable
 		for ( int i = 0; i < current.Length; i++ )
 			current[i] = Read( gui, i );
 		Clear();
+		changed = true;
+		followed = null;
 		current.CopyTo( values, 0 );
 		return (start, end);
 	}
+
+	/// <summary>For a save: what <see cref="Set"/> makes it this again with, or null while it's as the file has it.</summary>
+	internal string Saved( GuiInstance gui ) => changed ? followed ?? ReadText( gui ) : null;
 
 	/// <summary>Puts it <paramref name="fraction"/> of the way through a transition.</summary>
 	internal void MoveBetween( float[] from, float[] to, float fraction )

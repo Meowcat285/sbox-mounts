@@ -130,18 +130,14 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		if ( entity.SpawnClass == "idExplodable" )
 		{
 			// idExplodable's Event_Activate (0x10051530): parms 0-3 to 1, parm 4 to minus the time in seconds, parm 5 to 0,
-			// shown, and removed 2 s later (EV_Remove posted for 2000 ms, 0x100515cc); hidden again here. Its def_damage
-			// radius damage, snd_explode and its targets' activation aren't done.
+			// shown, and removed 2 s later (EV_Remove posted for 2000 ms, 0x100515cc). Its def_damage radius damage,
+			// snd_explode and its targets' activation aren't done.
 			for ( int i = 0; i < 4; i++ )
 				parms.SetParm( i, 1 );
 			parms.SetParm( 4, -time * 0.001f );
 			parms.SetParm( 5, 0 );
 			Doom3EntitySync.Hide( entity, false );
-			Invoke( 2, () =>
-			{
-				if ( entity.IsValid() )
-					Doom3EntitySync.Hide( entity, true );
-			} );
+			Doom3ScriptSystem.Get( Scene )?.Post( entity, 2, Doom3PostedEvents.ImmediateRemove, null );
 			return;
 		}
 		// idFuncSplat's Event_Activate (0x10053460) is idFuncEmitter's (0x100531c0) followed by its splat decals

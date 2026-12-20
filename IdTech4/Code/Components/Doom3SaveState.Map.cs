@@ -12,10 +12,11 @@ namespace IdTech4;
 /// Entities are known by <see cref="Doom3Entity.Number"/>, and only what differs from the map as it's built is written:
 /// <c>frame</c> and <c>spawned</c>, the game clock and the time the map started; <c>next</c>, the number the next entity made
 /// gets; <c>gone</c>, the numbers no longer there; <c>made</c>, what was made at run time (number and keys); <c>entities</c>,
-/// a record for each that changed; <c>scripts</c> (<see cref="Scripting.ScriptRuntime.Write"/>) and <c>events</c>
+/// a record for each that changed; <c>items</c>, the weapons and ammo lying about (<see cref="Doom3MapItem"/>);
+/// <c>globals</c>, the global shader parms; <c>scripts</c> (<see cref="Scripting.ScriptRuntime.Write"/>) and <c>events</c>
 /// (<see cref="Doom3PostedEvents.Write"/>). A record has <c>at</c>, <c>turn</c> and <c>master</c> (where it is in what it's
-/// bound to), <c>keepsTurn</c>, <c>off</c>, <c>hidden</c>, <c>model</c>, <c>keys</c>, and the state of its components by
-/// name (<see cref="IDoom3Saved"/>).
+/// bound to), <c>keepsTurn</c>, <c>off</c>, <c>hidden</c>, <c>model</c>, <c>keys</c>, <c>body</c> for what physics moves,
+/// and the state of its components by name (<see cref="IDoom3Saved"/>), its light's and GUIs' too.
 /// </para>
 /// <para>
 /// All of it is put back or none: scripts going on in a map whose doors are shut again would wait for ever. The map is built
@@ -28,10 +29,10 @@ namespace IdTech4;
 public sealed partial class Doom3SaveState
 {
 	/// <summary>Whether saves keep where a map is. Only the host's counts.</summary>
-	[ConVar( "doom3_save_map", Help = "Experimental: saves keep where a Doom 3 map is (scripts, movers, triggers), so that a loaded one goes on from there" )]
+	[ConVar( "doom3_save_map", Help = "Experimental: saves keep where a Doom 3 map is (scripts, movers, lights, sounds, props, pickups, GUIs), so that a loaded one goes on from there" )]
 	public static bool SavesMap { get; set; }
 
-	const int MapVersion = 1;
+	const int MapVersion = 2;
 
 	/// <summary>What a load brought of the map, until it's put back.</summary>
 	JsonObject map;
@@ -57,6 +58,35 @@ public sealed partial class Doom3SaveState
 		return found;
 	}
 
+	/// <summary>The weapons and ammo lying loose in the map, by number.</summary>
+	Dictionary<int, GameObject> MapItems()
+	{
+		var found = new Dictionary<int, GameObject>();
+		var scripts = Doom3ScriptSystem.Get( Scene );
+		foreach ( var item in Scene.Components.GetAll<Doom3MapItem>( FindMode.EverythingInSelfAndDescendants ) )
+			if ( item.Number >= 0 && !Doom3Entity.IsGone( item.GameObject ) && scripts.WorldOf( item.GameObject ) == world
+				&& item.Components.GetInAncestors<PlayerController>( true ) is null )
+				found[item.Number] = item.GameObject;
+		return found;
+	}
+
+	/// <summary>The scene's GUIs by the entity they belong to.</summary>
+	ILookup<Doom3Entity, Doom3Gui> GuisByEntity() =>
+		Scene.Components.GetAll<Doom3Gui>( FindMode.EverythingInSelfAndDescendants ).ToLookup( x => x.GameObject.Parent?.Components.GetInAncestorsOrSelf<Doom3Entity>( true ) );
+
+	/// <summary>An entity's components with state: its own, the light of one with a model, which is an object of its own, and its GUIs.</summary>
+	static List<IDoom3Saved> SavedOf( Doom3Entity entity, ILookup<Doom3Entity, Doom3Gui> guis )
+	{
+		var found = entity.Components.GetAll<IDoom3Saved>( FindMode.EverythingInSelf ).ToList();
+		if ( Doom3Light.Of( entity ) is { } light && light.GameObject != entity.GameObject )
+			found.Add( light );
+		found.AddRange( guis[entity] );
+		// Components have no fixed order
+		if ( found.Count > 1 )
+			found.Sort( ( a, b ) => string.CompareOrdinal( a.StateName, b.StateName ) );
+		return found;
+	}
+
 	/// <summary>The map part, or null with <see cref="SavesMap"/> off. Throws inside a game frame, where half of it has been run.</summary>
 	JsonObject WriteMap()
 	{
@@ -68,9 +98,11 @@ public sealed partial class Doom3SaveState
 		// First, as it's what throws.
 		var threads = scripts.WriteScripts( world ) ?? throw new InvalidOperationException( "the map has no scripts" );
 		var entities = MapEntities();
+		var items = MapItems();
+		var guis = GuisByEntity();
 		var records = new JsonArray();
 		foreach ( var entity in entities.Values.OrderBy( x => x.Number ) )
-			if ( WriteEntity( entity ) is { Count: > 0 } record )
+			if ( WriteEntity( entity, SavedOf( entity, guis ) ) is { Count: > 0 } record )
 			{
 				record["n"] = entity.Number;
 				records.Add( (JsonNode)record );
@@ -86,10 +118,12 @@ public sealed partial class Doom3SaveState
 			["frame"] = scripts.Frame,
 			["spawned"] = spawned,
 			["next"] = Doom3Spawner.Get( Scene ).Next,
-			// With those that the mount builds without an entity (most weapons) or not at all, which aren't found after a load either.
-			["gone"] = new JsonArray( Enumerable.Range( 0, world.MapEntityCount ).Where( x => !entities.ContainsKey( x ) ).Select( x => (JsonNode)x ).ToArray() ),
+			// With those that the mount doesn't build at all, which aren't found after a load either.
+			["gone"] = new JsonArray( Enumerable.Range( 0, world.MapEntityCount ).Where( x => !entities.ContainsKey( x ) && !items.ContainsKey( x ) ).Select( x => (JsonNode)x ).ToArray() ),
 			["made"] = made,
 			["entities"] = records,
+			["items"] = new JsonArray( items.OrderBy( x => x.Key ).Select( x => (JsonNode)WriteItem( x.Key, x.Value ) ).ToArray() ),
+			["globals"] = new JsonArray( scripts.GlobalParms.Select( x => (JsonNode)x ).ToArray() ),
 			["scripts"] = threads,
 			["events"] = scripts.PostedEvents.Write( world ),
 		};
@@ -111,16 +145,80 @@ public sealed partial class Doom3SaveState
 		return keys;
 	}
 
-	JsonObject WriteEntity( Doom3Entity entity )
+	static JsonObject WriteItem( int number, GameObject go )
+	{
+		var record = new JsonObject { ["n"] = number };
+		WritePlace( record, go.LocalPosition, go.LocalRotation );
+		if ( go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body )
+			record["body"] = WriteBody( body, false );
+		return record;
+	}
+
+	static void WritePlace( JsonObject record, Vector3 position, Rotation rotation )
+	{
+		record["at"] = Doom3StateFields.Json( position );
+		record["turn"] = Doom3StateFields.Json( rotation );
+	}
+
+	/// <summary>How something that physics moves is moving. One that's held still (Sandbox's physics gun does it) is <c>frozen</c>.</summary>
+	static JsonObject WriteBody( Rigidbody body, bool hidden )
+	{
+		var json = new JsonObject();
+		if ( !body.MotionEnabled )
+		{
+			if ( !hidden )
+				json["frozen"] = true;
+			return json;
+		}
+		if ( body.Sleeping )
+		{
+			json["asleep"] = true;
+			return json;
+		}
+		if ( !body.Velocity.Equals( Vector3.Zero ) )
+			json["velocity"] = Doom3StateFields.Json( body.Velocity );
+		if ( !body.AngularVelocity.Equals( Vector3.Zero ) )
+			json["spin"] = Doom3StateFields.Json( body.AngularVelocity );
+		return json;
+	}
+
+	/// <summary>Reads what <see cref="WriteBody"/> wrote. Gives what sets it, once it's in its place.</summary>
+	static Action PrepareBody( GameObject go, JsonNode json )
+	{
+		if ( json is null )
+			return null;
+		if ( go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is null )
+			throw new InvalidOperationException( $"{go.Name} isn't moved by physics" );
+		bool frozen = (bool?)json["frozen"] ?? false, asleep = (bool?)json["asleep"] ?? false;
+		var velocity = json["velocity"] is { } v ? Doom3StateFields.VectorOf( v ) : default;
+		var spin = json["spin"] is { } s ? Doom3StateFields.VectorOf( s ) : default;
+		return () =>
+		{
+			if ( !go.IsValid() || go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is not { } body )
+				return;
+			if ( frozen )
+				body.MotionEnabled = false;
+			if ( !body.MotionEnabled )
+				return;
+			body.Velocity = velocity;
+			body.AngularVelocity = spin;
+			body.Sleeping = asleep;
+		};
+	}
+
+	JsonObject WriteEntity( Doom3Entity entity, List<IDoom3Saved> components )
 	{
 		var record = new JsonObject();
 		var go = entity.GameObject;
 		var (keys, model, moved) = Doom3EntitySync.Get( Scene ).ChangesOf( entity );
-		if ( moved || entity.IsSpawned )
+		// Physics may have moved it before its time is let go on again, so its place is always told.
+		var body = entity.Components.Get<Rigidbody>( FindMode.EverythingInSelf );
+		if ( body is not null )
+			record["body"] = WriteBody( body, entity.IsHidden );
+		if ( moved || entity.IsSpawned || body is not null )
 		{
 			var place = entity.Components.Get<Doom3Mover>( FindMode.EverythingInSelf )?.FramePlace ?? (go.LocalPosition, go.LocalRotation);
-			record["at"] = Doom3StateFields.Json( place.Item1 );
-			record["turn"] = Doom3StateFields.Json( place.Item2 );
+			WritePlace( record, place.Item1, place.Item2 );
 			if ( Doom3EntitySync.MasterOf( go ) is { } master )
 				record["master"] = master.Number;
 		}
@@ -134,7 +232,7 @@ public sealed partial class Doom3SaveState
 			record["model"] = model;
 		if ( keys is { Count: > 0 } )
 			record["keys"] = KeysJson( keys );
-		foreach ( var component in entity.Components.GetAll<IDoom3Saved>( FindMode.EverythingInSelf ) )
+		foreach ( var component in components )
 			if ( Doom3StateFields.Write( component ) is { } state )
 				record[component.StateName] = state;
 		return record;
@@ -273,14 +371,18 @@ public sealed partial class Doom3SaveState
 		var sync = Doom3EntitySync.Get( Scene );
 		var spawner = Doom3Spawner.Get( Scene );
 		var entities = MapEntities();
+		var items = MapItems();
+		var guis = GuisByEntity();
 		long frame = (long)map["frame"];
 		int spawned = (int)map["spawned"], next = (int)map["next"];
 		// One that isn't there in this map either is as it should be.
-		var gone = map["gone"].AsArray().Select( x => (int)x ).Where( entities.ContainsKey ).ToHashSet();
+		var gone = map["gone"].AsArray().Select( x => (int)x ).Where( x => entities.ContainsKey( x ) || items.ContainsKey( x ) ).ToHashSet();
 		var records = new Dictionary<int, JsonObject>();
+		var states = new Dictionary<int, List<IDoom3Saved>>();
+		var bodies = new List<Action>();
 		// What changes its master, and to which (null for none).
 		var bound = new List<(Doom3Entity Entity, Doom3Entity Master)>();
-		var placed = new List<(Doom3Entity Entity, Vector3 Position, Rotation Rotation)>();
+		var placed = new List<(GameObject Object, Vector3 Position, Rotation Rotation)>();
 		foreach ( var record in map["entities"].AsArray().Select( x => x.AsObject() ) )
 		{
 			int number = (int)record["n"];
@@ -291,21 +393,40 @@ public sealed partial class Doom3SaveState
 			_ = ((string)record["model"], (bool?)record["hidden"], (bool?)record["off"]);
 			if ( record["keepsTurn"] is { } turn )
 				Doom3StateFields.RotationOf( turn );
-			var components = entity.Components.GetAll<IDoom3Saved>( FindMode.EverythingInSelf ).ToArray();
+			// These are made when something first changes them, so they're empty until then.
+			if ( record[Doom3ShaderParms.SavedAs] is not null )
+				Doom3ShaderParms.For( entity );
+			if ( record[Doom3SoundEmitter.SavedAs] is not null )
+				Doom3SoundEmitter.For( entity );
+			var components = states[number] = SavedOf( entity, guis );
 			foreach ( var component in components )
 				Doom3StateFields.Check( component, record[component.StateName] as JsonObject );
 			foreach ( var (name, node) in record )
-				if ( node is JsonObject && name != "keys" && !components.Any( x => x.StateName == name ) )
+				if ( node is JsonObject && name is not ("keys" or "body") && !components.Any( x => x.StateName == name ) )
 					throw new InvalidOperationException( $"entity {number} ({entity.EntityName}) isn't a {name}" );
+			if ( PrepareBody( entity.GameObject, record["body"] ) is { } putBody )
+				bodies.Add( putBody );
 			if ( record["at"] is not { } at )
 				continue;
-			placed.Add( (entity, Doom3StateFields.VectorOf( at ), Doom3StateFields.RotationOf( record["turn"] )) );
+			placed.Add( (entity.GameObject, Doom3StateFields.VectorOf( at ), Doom3StateFields.RotationOf( record["turn"] )) );
 			Doom3Entity master = null;
 			if ( (int?)record["master"] is { } masterNumber && (!entities.TryGetValue( masterNumber, out master ) || gone.Contains( masterNumber ) || master == entity) )
 				throw new InvalidOperationException( $"entity {number} ({entity.EntityName}) is bound to entity {masterNumber}, which isn't there" );
 			if ( Doom3EntitySync.MasterOf( entity.GameObject ) != master )
 				bound.Add( (entity, master) );
 		}
+		foreach ( var record in map["items"].AsArray() )
+		{
+			int number = (int)record["n"];
+			if ( !items.TryGetValue( number, out var item ) || gone.Contains( number ) )
+				throw new InvalidOperationException( $"item {number} isn't there" );
+			placed.Add( (item, Doom3StateFields.VectorOf( record["at"] ), Doom3StateFields.RotationOf( record["turn"] )) );
+			if ( PrepareBody( item, record["body"] ) is { } putBody )
+				bodies.Add( putBody );
+		}
+		var globals = map["globals"].AsArray().Select( x => (float)x ).ToArray();
+		if ( globals.Length != scripts.GlobalParms.Count )
+			throw new InvalidOperationException( $"there are {scripts.GlobalParms.Count} global parms, not {globals.Length}" );
 		var putScripts = scripts.PrepareScripts( world, map["scripts"] as JsonObject );
 		var putEvents = scripts.PostedEvents.Prepare( world, map["events"].AsArray() );
 
@@ -322,19 +443,30 @@ public sealed partial class Doom3SaveState
 			foreach ( var (entity, master) in bound )
 				if ( master is not null )
 					entity.GameObject.SetParent( master.GameObject, true );
-			foreach ( var (entity, position, rotation) in placed )
-				PlaceExactly( entity.GameObject, position, rotation );
+			foreach ( var (go, position, rotation) in placed )
+				PlaceExactly( go, position, rotation );
 			// Nothing that stays is under what goes any more.
 			foreach ( int number in gone )
-				Discard( entities[number] );
+			{
+				Discard( entities.GetValueOrDefault( number ) );
+				// The host's network object, so clients' goes too.
+				items.GetValueOrDefault( number )?.Destroy();
+			}
+			// Before the lights whose colour reads them.
+			scripts.RestoreGlobals( globals );
 			foreach ( var (number, entity) in entities )
 				if ( !gone.Contains( number ) )
-					RestoreEntity( sync, spawner, entity, records.GetValueOrDefault( number ) ?? [] );
+					RestoreEntity( sync, spawner, entity, states.GetValueOrDefault( number ) ?? SavedOf( entity, guis ), records.GetValueOrDefault( number ) ?? [] );
 			// What collides is there at once too, where it would otherwise get there in the next physics step and take whoever is
 			// on the way with it.
 			foreach ( int number in records.Keys )
 				if ( entities[number].IsValid() )
 					entities[number].Transform.ClearInterpolation();
+			foreach ( var item in items.Values )
+				if ( item.IsValid() && !item.IsDestroyed )
+					item.Transform.ClearInterpolation();
+			foreach ( var putBody in bodies )
+				putBody();
 			putScripts();
 			putEvents();
 			Log.Info( $"Doom 3: {world.MapName} goes on from frame {frame} of its save: {records.Count} entities changed, {gone.Count} gone, {madeAgain.Count} made again, "
@@ -361,7 +493,7 @@ public sealed partial class Doom3SaveState
 	}
 
 	/// <summary>An entity as its record has it; what the record doesn't name is as the map was built, or at its default in a component.</summary>
-	void RestoreEntity( Doom3EntitySync sync, Doom3Spawner spawner, Doom3Entity entity, JsonObject record )
+	void RestoreEntity( Doom3EntitySync sync, Doom3Spawner spawner, Doom3Entity entity, List<IDoom3Saved> components, JsonObject record )
 	{
 		var go = entity.GameObject;
 		var keepsTurn = entity.Components.Get<Doom3BindPosition>( FindMode.EverythingInSelf );
@@ -376,7 +508,7 @@ public sealed partial class Doom3SaveState
 		bool hidden = (bool?)record["hidden"] ?? entity.StartHidden;
 		if ( entity.IsHidden != hidden )
 			sync.RestoreHidden( entity, hidden );
-		foreach ( var component in entity.Components.GetAll<IDoom3Saved>( FindMode.EverythingInSelf ).ToArray() )
+		foreach ( var component in components )
 			Doom3StateFields.Read( component, record[component.StateName] as JsonObject );
 		bool on = (bool?)record["off"] != true;
 		if ( go.Enabled != on )

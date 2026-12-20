@@ -77,6 +77,18 @@ public sealed class FxEntity
 
 	public IReadOnlyList<Posted> Pending => posted;
 
+	/// <summary>When it can next be activated, for a save.</summary>
+	public int NextTriggerTime => nextTriggerTime;
+
+	/// <summary>Takes a saved state, with its <see cref="Run"/>'s taken separately (<see cref="FxRun.Restore"/>).</summary>
+	public void Restore( bool isSetUp, bool thinking, int nextTrigger, IEnumerable<Posted> pending )
+	{
+		(IsSetUp, Thinking, nextTriggerTime) = (isSetUp, thinking, nextTrigger);
+		posted.Clear();
+		posted.AddRange( pending );
+		order = posted.Count == 0 ? 0 : posted.Max( x => x.Order ) + 1;
+	}
+
 	void Post( EventKind kind, int due ) => posted.Add( new Posted( due, order++, kind ) );
 
 	public void Spawn( int timeMs, ref FxRandom random )

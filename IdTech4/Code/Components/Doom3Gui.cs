@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using IdTech4.Formats;
 using IdTech4.Gui;
 using IdTech4.Scripting;
@@ -54,7 +55,7 @@ public interface IDoom3GuiCommands
 /// dropped from a long history is lost.
 /// </remarks>
 [Title( "Doom 3 GUI" ), Category( "Doom 3" ), Icon( "tv" )]
-public sealed class Doom3Gui : Component, Component.ExecuteInEditor
+public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 {
 	/// <summary>The size of a GUI's own coordinates, which cover the surface.</summary>
 	public const float Width = 640, Height = 480;
@@ -339,9 +340,65 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor
 			failed = true;
 			return false;
 		}
-		Gui = new GuiInstance( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand, Fonts = resources.Font };
+		Gui = Make( decl, resources );
 		return true;
 	}
+
+	GuiInstance Make( GuiDecl decl, GuiResources resources ) =>
+		new( decl, GuiState.FromEntity( Parms ?? [] ) ) { OnCommand = OnGuiCommand, Fonts = resources.Font };
+
+	// ---- Saves
+
+	string IDoom3Saved.StateName => $"gui {GameObject.Name}";
+
+	/// <summary>
+	/// Its file if a script gave it another, the running GUI's state, windows and timelines, and what the host keeps for
+	/// clients that join. It runs on the scene's time, so a timeline goes by how long it has run. Whether a player has it
+	/// focused isn't kept, so one who looks at it after a load focuses it anew (its onActivate runs).
+	/// </summary>
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		var file = state.Text( "file", replacedPath );
+		var screen = state.Part( "screen", () => Gui?.WriteState( Now, IsGiven ) );
+		var values = state.List( "values", stateOrder.Count > 0 ? stateOrder.Select( x => (Name: x, Value: stateValues[x]) ) : null,
+			x => new JsonArray( x.Name, x.Value ), x => (Name: (string)x[0], Value: (string)x[1]) );
+		var events = state.List( "events", history.Count > 0 ? history : null,
+			x => new JsonArray( (int)x.Kind, x.X, x.Y, x.On, x.Name ), x => new Recorded( (Doom3GuiEvent)(int)x[0], (float)x[1], (float)x[2], (bool)x[3], (string)x[4] ) );
+		if ( file is null && screen is null && values is null && events is null )
+			return;
+		GuiInstance made = null;
+		if ( screen is not null )
+		{
+			if ( GameMount?.Guis is not { } resources || resources.Load( file ?? GuiPath ) is not { } decl )
+				throw new InvalidOperationException( $"there's no GUI {file ?? GuiPath}" );
+			made = Make( decl, resources );
+			made.LoadState( screen, Now );
+		}
+		if ( !state.IsReading )
+			return;
+		// The entity's, which scripts may have set since (see SetState).
+		if ( Entity.IsValid() )
+			foreach ( var (key, value) in Entity.Keys )
+				if ( key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
+					(Parms ??= [])[key.ToLowerInvariant()] = value;
+		Replace( file ?? GuiPath );
+		Gui = made;
+		replacedPath = file;
+		stateOrder.Clear();
+		stateValues.Clear();
+		foreach ( var (name, value) in values ?? [] )
+		{
+			stateOrder.Add( name );
+			stateValues[name] = value;
+		}
+		history.Clear();
+		history.AddRange( events ?? [] );
+	}
+
+	/// <summary>Whether a state value is what the entity's keys give a new GUI, now and after a load.</summary>
+	bool IsGiven( string name, string value ) =>
+		name.StartsWith( "gui_parm", StringComparison.OrdinalIgnoreCase ) && Parms?.GetValueOrDefault( name.ToLowerInvariant() ) == value
+			&& (!Entity.IsValid() || Entity.Keys.GetValueOrDefault( name ) == value);
 
 	/// <summary>
 	/// Puts another <c>.gui</c> file in its place (RoE's setGui): the running GUI and its panels go, and the new one is made

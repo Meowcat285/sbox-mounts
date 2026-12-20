@@ -393,6 +393,11 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// </summary>
 	void LeaveMap( bool kept )
 	{
+		Components.Get<Doom3MapItem>()?.Destroy();
+		// Saved like any other weapon from now on, so that one that's dropped lies there after a load. With the map itself
+		// not saved it would lie there twice.
+		if ( kept && Doom3SaveState.SavesMap )
+			GameObject.Flags &= ~GameObjectFlags.NotSaved;
 		if ( Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || Doom3EntitySync.IsNetworked( GameObject ) )
 			return;
 		Doom3EntitySync.Get( Scene )?.Removed( entity );

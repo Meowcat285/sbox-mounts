@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using IdTech4.Formats;
 
 namespace IdTech4.Gui;
@@ -24,7 +25,7 @@ public sealed class GuiWindow : IGuiScope
 
 	readonly Dictionary<string, GuiVariable> variables = [];
 	readonly bool[] pending;
-	float timelineStart = -1;
+	float timelineStart = float.NaN;
 	float lastTime = float.NegativeInfinity;
 
 	// Read every frame for drawing, so kept rather than looked up.
@@ -201,7 +202,7 @@ public sealed class GuiWindow : IGuiScope
 	{
 		if ( NoTime[0] != 0 || pending.Length == 0 )
 			return;
-		if ( timelineStart < 0 )
+		if ( float.IsNaN( timelineStart ) )
 			timelineStart = time;
 		for ( int i = 0; i < pending.Length; i++ )
 		{
@@ -222,6 +223,41 @@ public sealed class GuiWindow : IGuiScope
 				pending[i] = true;
 		}
 		NoTime.Set( "0", Gui, this );
+	}
+
+	// ---- Saves
+
+	/// <summary>
+	/// What has changed since it was made, or null: its variables that scripts set (<c>vars</c>), how long its timeline has
+	/// run (<c>elapsed</c>) and which of its scripts have (<c>done</c>). A transition under way isn't in it: in dhewm3 one
+	/// stops where it was and doesn't go on after a load (2026-12-20).
+	/// </summary>
+	internal JsonObject WriteState( float now )
+	{
+		var json = new JsonObject();
+		var vars = new JsonObject();
+		foreach ( var (name, variable) in variables )
+			if ( variable.Saved( Gui ) is { } value )
+				vars[name] = value;
+		if ( vars.Count > 0 )
+			json["vars"] = vars;
+		if ( !float.IsNaN( timelineStart ) )
+		{
+			json["elapsed"] = now - timelineStart;
+			json["done"] = new JsonArray( Enumerable.Range( 0, pending.Length ).Where( i => !pending[i] ).Select( i => (JsonNode)i ).ToArray() );
+		}
+		return json.Count > 0 ? json : null;
+	}
+
+	internal void LoadState( JsonObject json, float now )
+	{
+		foreach ( var (name, value) in json["vars"] as JsonObject ?? [] )
+			Get( name, make: true ).Set( (string)value, Gui, this );
+		if ( json["elapsed"] is not { } elapsed )
+			return;
+		timelineStart = now - (float)elapsed;
+		foreach ( var i in json["done"].AsArray() )
+			pending[(int)i] = false;
 	}
 
 	/// <summary>Whether it's shown and takes events (<c>visible</c> and not <c>noevents</c>).</summary>

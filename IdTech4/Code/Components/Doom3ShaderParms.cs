@@ -22,7 +22,7 @@ namespace IdTech4;
 /// </para>
 /// </summary>
 [Title( "Doom 3 Shader Parms" ), Category( "Doom 3" ), Icon( "palette" )]
-public sealed class Doom3ShaderParms : Component, IDoom3Animated
+public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 {
 	const int Count = Expression.ParmCount;
 
@@ -317,6 +317,31 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated
 
 	internal static Vector4 ReadVector4( ref ByteStream stream ) =>
 		new( stream.Read<float>(), stream.Read<float>(), stream.Read<float>(), stream.Read<float>() );
+
+	// ---- Saves
+
+	internal const string SavedAs = "parms";
+	string IDoom3Saved.StateName => SavedAs;
+
+	/// <summary>Once something has changed them, all of them. A fade goes on by the game clock.</summary>
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		if ( !state.Has( "changed", Changed ) )
+			return;
+		StaticActive = state.Value( "active", StaticActive );
+		var saved = state.List( "parms", Stored, x => x, x => (float)x );
+		if ( saved is not null && saved.Count != Count )
+			throw new InvalidOperationException( $"there are {Count} shader parms, not {saved.Count}" );
+		fading = state.Value( "fading", fading );
+		fadeFrom = state.Value( "fadeFrom", fadeFrom );
+		fadeTo = state.Value( "fadeTo", fadeTo );
+		fadeStart = state.Value( "fadeStart", fadeStart );
+		fadeEnd = state.Value( "fadeEnd", fadeEnd );
+		if ( !state.IsReading )
+			return;
+		saved?.CopyTo( Stored );
+		Publish();
+	}
 
 	// ---- Drawing
 

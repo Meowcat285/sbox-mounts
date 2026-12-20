@@ -63,8 +63,60 @@ sealed class Doom3StateFields
 	public float Value( string name, float value ) => Keep( name, value, x => x, x => (float)x );
 	public string Value( string name, string value ) => Keep( name, value, x => x, x => (string)x );
 	public Vector3 Value( string name, Vector3 value ) => Keep( name, value, Json, VectorOf );
+	public Vector4 Value( string name, Vector4 value ) => Keep( name, value, Json, Vector4Of );
 	public Rotation Value( string name, Rotation value ) => Keep( name, value, Json, RotationOf );
 
+	/// <summary>A text that the rest is checked by: the save's while checking too.</summary>
+	public string Text( string name, string value )
+	{
+		if ( mode != Mode.Write )
+			return (string)json[name];
+		if ( value is not null )
+			json[name] = value;
+		return value;
+	}
+
+	/// <summary>
+	/// For what's only written once something has changed it, its zeros included: whether that's so, of the component while
+	/// writing and of the save while checking or reading.
+	/// </summary>
+	public bool Has( string name, bool changed )
+	{
+		if ( mode != Mode.Write )
+			return json[name] is not null;
+		if ( changed )
+			json[name] = true;
+		return changed;
+	}
+
+	/// <summary>
+	/// A list, where null is written as nothing and an empty one as empty. Gives the save's (null if it has none), or null
+	/// while writing.
+	/// </summary>
+	public List<T> List<T>( string name, IEnumerable<T> list, Func<T, JsonNode> write, Func<JsonNode, T> read )
+	{
+		if ( mode != Mode.Write )
+			return (json[name] as JsonArray)?.Select( read ).ToList();
+		if ( list is not null )
+			json[name] = new JsonArray( list.Select( write ).ToArray() );
+		return null;
+	}
+
+	/// <summary>
+	/// A part that its owner writes and reads by itself, null for nothing. Gives the save's, or null while writing. While
+	/// checking, the owner has to read it without keeping what it read.
+	/// </summary>
+	public JsonObject Part( string name, Func<JsonObject> write )
+	{
+		if ( mode != Mode.Write )
+			return json[name]?.AsObject();
+		if ( write() is { } part )
+			json[name] = part;
+		return null;
+	}
+
+	public static JsonNode Json( Vector4 v ) => new JsonArray( v.x, v.y, v.z, v.w );
+	public static Vector4 Vector4Of( JsonNode node ) => new( (float)node[0], (float)node[1], (float)node[2], (float)node[3] );
 	public static JsonNode Json( Vector3 v ) => new JsonArray( v.x, v.y, v.z );
 	public static JsonNode Json( Rotation r ) => new JsonArray( r.x, r.y, r.z, r.w );
 	public static Vector3 VectorOf( JsonNode node ) => new( (float)node[0], (float)node[1], (float)node[2] );

@@ -828,8 +828,8 @@ public sealed partial class ScriptCompiler
 
 	/// <summary>
 	/// Jump over what follows when a condition is false. Any type can be a condition: a vector is true when its x
-	/// isn't 0 (checked in the game: <c>if ( '0 0 1' )</c> is false), a string when it isn't empty, an entity when
-	/// there is one.
+	/// isn't 0 (checked in the game: <c>if ( '0 0 1' )</c> is false), a string when it isn't empty, an entity as
+	/// <see cref="ScriptMath.IsTrue"/> has it.
 	/// </summary>
 	int EmitCondition( Operand condition )
 	{

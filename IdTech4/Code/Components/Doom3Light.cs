@@ -25,7 +25,7 @@ namespace IdTech4;
 /// </para>
 /// </summary>
 [Title( "Doom 3 Light" ), Category( "Doom 3" ), Icon( "light" )]
-public sealed class Doom3Light : Component, IDoom3Animated
+public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 {
 	const int Count = Expression.ParmCount;
 
@@ -1119,17 +1119,23 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		bool recordChanged = newShader != shaderOverride || radius != radiusOverride;
 		shaderOverride = newShader;
 		radiusOverride = radius;
+		ShowState( broken && !wasBroken, recordChanged );
+	}
+
+	/// <summary>Shows a state it was given (the host's, or a save's): its broken model, its material and size, its colour.</summary>
+	void ShowState( bool newlyBroken, bool recordChanged )
+	{
 		if ( !started )
 		{
 			// A late joiner's snapshot can reach a light in the frame it's made, before it starts: the state is kept, and what
 			// it does to the engine light, its material and its model is left to OnStart, as for everything else here (see
 			// started), the way Doom3ShaderParms holds its Apply.
-			brokenBeforeStart |= broken && !wasBroken;
+			brokenBeforeStart |= newlyBroken;
 			recordBeforeStart |= recordChanged;
 			readBeforeStart = true;
 			return;
 		}
-		if ( broken && !wasBroken )
+		if ( newlyBroken )
 			ShowBroken();
 		if ( recordChanged )
 		{
@@ -1138,6 +1144,45 @@ public sealed class Doom3Light : Component, IDoom3Animated
 		}
 		Show();
 		ModelParms( fading )?.Apply();
+	}
+
+	// ---- Saves
+
+	string IDoom3Saved.StateName => "light";
+
+	/// <summary>
+	/// Once something has changed it, all of it. A fade goes on by the game clock. dhewm3 kept the level, parms and fades
+	/// over a save, and a light that had broken didn't break again (2026-12-20).
+	/// </summary>
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		Initialize();
+		triggerCount = state.Value( "count", triggerCount );
+		if ( !state.Has( "changed", Changed ) )
+			return;
+		currentLevel = state.Value( "level", currentLevel );
+		baseColor = state.Value( "color", baseColor );
+		var saved = state.List( "parms", parms, x => x, x => (float)x );
+		if ( saved is not null && saved.Count != Count )
+			throw new InvalidOperationException( $"a light has {Count} parms, not {saved.Count}" );
+		fading = state.Value( "fading", fading );
+		fadeFrom = state.Value( "fadeFrom", fadeFrom );
+		fadeTo = state.Value( "fadeTo", fadeTo );
+		fadeStart = state.Value( "fadeStart", fadeStart );
+		fadeEnd = state.Value( "fadeEnd", fadeEnd );
+		bool wasBroken = broken;
+		broken = state.Value( "broken", broken );
+		breakOnTrigger = state.Value( "breaks", breakOnTrigger );
+		shaderOverride = state.Value( "shader", shaderOverride );
+		bool sized = state.Value( "sized", radiusOverride is not null );
+		var radius = state.Value( "radius", radiusOverride ?? default );
+		if ( !state.IsReading )
+			return;
+		startsHidden = false;
+		radiusOverride = sized ? radius : null;
+		saved?.CopyTo( parms );
+		ShowState( broken && !wasBroken, shaderOverride is not null || sized );
+		Publish();
 	}
 
 	// ---- Script events

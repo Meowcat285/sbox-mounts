@@ -917,6 +917,14 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		globalsDirty = true;
 	}
 
+	/// <summary>The global parms as a save has them, on the host.</summary>
+	internal void RestoreGlobals( IReadOnlyList<float> values )
+	{
+		SetGlobals( values );
+		GlobalsChanged = true;
+		globalsDirty = true;
+	}
+
 	/// <summary>On a client: the host's global parms.</summary>
 	internal void SetGlobals( IReadOnlyList<float> values )
 	{

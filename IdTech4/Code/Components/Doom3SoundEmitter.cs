@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using IdTech4.Formats;
 using IdTech4.Scripting;
 using IdTech4.Sounds;
@@ -27,7 +28,7 @@ namespace IdTech4;
 /// </para>
 /// </summary>
 [Title( "Doom 3 Sound Emitter" ), Category( "Doom 3" ), Icon( "volume_up" )]
-public sealed class Doom3SoundEmitter : Component, IDoom3Animated
+public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 {
 	const float UnitsPerMeter = 39.37f;
 
@@ -89,8 +90,8 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	const int FarSkip = 7;
 	const float FarMargin = 512;
 
-	/// <summary>On a client: the host's state has been read, so what the entity plays when it spawns isn't started here.</summary>
-	bool fromHost;
+	/// <summary>The host's state (on a client) or a save's has been read, so what the entity plays when it spawns isn't started here.</summary>
+	bool given;
 
 	/// <summary>What the entity plays when it spawns is waiting for its map's spawn time (on a client, the host's).</summary>
 	bool spawnPending;
@@ -126,7 +127,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 		started = true;
 		if ( Scene.IsEditor )
 			return;
-		if ( !fromHost )
+		if ( !given )
 		{
 			spawnPending = PrepareSpawned();
 			TryStartSpawned();
@@ -219,7 +220,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	/// </summary>
 	void TryStartSpawned()
 	{
-		if ( !spawnPending || fromHost || Scripts is not { } scripts )
+		if ( !spawnPending || given || Scripts is not { } scripts )
 			return;
 		int time;
 		if ( scripts.WorldOf( GameObject ) is { } world )
@@ -638,7 +639,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 	/// <summary>On a client: the host's state, which replaces what plays here (see <see cref="Write"/>).</summary>
 	internal void Read( ref ByteStream stream )
 	{
-		fromHost = true;
+		given = true;
 		spawnPending = false;
 		var mount = Game;
 		// The slots it had are kept for those the host still has: what plays here is keyed by the slot (UpdatePlayback), so
@@ -664,15 +665,8 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			slot.FadeTo = stream.Read<float>();
 			slot.FadeStart = stream.Read<int>();
 			slot.FadeEnd = stream.Read<int>();
-			if ( !kept && mount?.FindSoundShader( slot.Shader ) is { } shader && slot.File >= 0 && slot.File < shader.Files.Count )
-			{
-				var file = shader.Files[slot.File];
-				slot.Sample = slot.File < shader.Leadins.Count && shader.Leadins[slot.File] is { } leadin ? leadin : file;
-				slot.LoopSample = slot.Sample != file ? file : null;
-				slot.Length = mount.SoundLength( slot.Sample );
-				slot.LoopLength = slot.LoopSample is not null ? mount.SoundLength( file ) : 0;
-				slot.LeadinVolume = shader.LeadinVolume;
-			}
+			if ( !kept )
+				FindSamples( mount, slot );
 			state.Slots.Add( slot );
 		}
 		previousSlots.Clear();
@@ -682,6 +676,20 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			Watch();
 			Animate( Scripts?.GameTime ?? 0 );
 		}
+	}
+
+	/// <summary>Works out what a slot plays and for how long from its shader and file. Gives false if the mount hasn't got them.</summary>
+	static bool FindSamples( IdTech4Mount mount, SoundSlot slot )
+	{
+		if ( mount?.FindSoundShader( slot.Shader ) is not { } shader || slot.File < 0 || slot.File >= shader.Files.Count )
+			return false;
+		var file = shader.Files[slot.File];
+		slot.Sample = slot.File < shader.Leadins.Count && shader.Leadins[slot.File] is { } leadin ? leadin : file;
+		slot.LoopSample = slot.Sample != file ? file : null;
+		slot.Length = mount.SoundLength( slot.Sample );
+		slot.LoopLength = slot.LoopSample is not null ? mount.SoundLength( file ) : 0;
+		slot.LeadinVolume = shader.LeadinVolume;
+		return true;
 	}
 
 	/// <summary>The slots it had before a <see cref="Read"/>, while it reads; kept to reuse the list.</summary>
@@ -703,6 +711,68 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated
 			}
 		}
 		return null;
+	}
+
+	// ---- Saves
+
+	internal const string SavedAs = "sound";
+	string IDoom3Saved.StateName => SavedAs;
+
+	/// <summary>
+	/// Once something has started, stopped or faded a sound, all that plays (nothing is written as an empty list, so that
+	/// what started as the map did is stopped). A sound goes on from where the game clock has it, as it does for a client
+	/// that joins. dhewm3 plays it from its beginning after a load, but ends it, and its fade, at the same game time
+	/// (2026-12-20).
+	/// </summary>
+	void IDoom3Saved.KeepState( Doom3StateFields fields )
+	{
+		SoundWasPlaying = fields.Value( "wasPlaying", SoundWasPlaying );
+		var saved = fields.List( "slots", Changed ? state.Slots : null, WriteSlot, ReadSlot );
+		if ( !fields.IsReading || saved is null )
+			return;
+		given = true;
+		spawnPending = false;
+		state.Slots.Clear();
+		state.Slots.AddRange( saved );
+		Publish();
+	}
+
+	static JsonNode WriteSlot( SoundSlot slot )
+	{
+		var json = new JsonObject { ["shader"] = slot.Shader, ["start"] = slot.Start };
+		if ( slot.Channel != 0 )
+			json["channel"] = slot.Channel;
+		if ( slot.File != 0 )
+			json["file"] = slot.File;
+		if ( slot.Looping )
+			json["loops"] = true;
+		if ( slot.Spawned )
+			json["spawned"] = true;
+		var p = slot.Parms;
+		json["parms"] = new JsonArray( p.MinDistance, p.MaxDistance, p.Volume, p.Shakes, (int)p.Flags, p.SoundClass );
+		if ( slot.FadeEnd != 0 || slot.FadeTo != 0 )
+			json["fade"] = new JsonArray( slot.FadeFrom, slot.FadeTo, slot.FadeStart, slot.FadeEnd );
+		return json;
+	}
+
+	SoundSlot ReadSlot( JsonNode json )
+	{
+		var p = json["parms"];
+		var slot = new SoundSlot
+		{
+			Shader = (string)json["shader"],
+			Start = (int)json["start"],
+			Channel = (int?)json["channel"] ?? 0,
+			File = (int?)json["file"] ?? 0,
+			Looping = (bool?)json["loops"] ?? false,
+			Spawned = (bool?)json["spawned"] ?? false,
+			Parms = new SoundParms( (float)p[0], (float)p[1], (float)p[2], (float)p[3], (SoundFlags)(int)p[4], (int)p[5] ),
+		};
+		if ( json["fade"] is { } fade )
+			(slot.FadeFrom, slot.FadeTo, slot.FadeStart, slot.FadeEnd) = ((float)fade[0], (float)fade[1], (int)fade[2], (int)fade[3]);
+		if ( !FindSamples( Game, slot ) )
+			throw new InvalidOperationException( $"there's no sound {slot.Shader} with a file {slot.File}" );
+		return slot;
 	}
 
 	// ---- Console

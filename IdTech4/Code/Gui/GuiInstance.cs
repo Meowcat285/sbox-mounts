@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using IdTech4.Formats;
 
 namespace IdTech4.Gui;
@@ -86,7 +87,52 @@ public sealed class GuiInstance
 			windows.TryAdd( window.Name, window );
 		Desktop.Assign();
 		// From the window parser (0x5459f8): the desktop's nocursor sets the flag that showCursor changes.
-		NoCursor = (Desktop.Get( "nocursor" )?[0] ?? 0) != 0;
+		NoCursor = StartsWithoutCursor;
+	}
+
+	bool StartsWithoutCursor => (Desktop.Get( "nocursor" )?[0] ?? 0) != 0;
+
+	// ---- Saves
+
+	/// <summary>
+	/// What has changed since it was made, or null: its <c>state</c>, less what <paramref name="isGiven"/> says a new one
+	/// gets anyway, and its <c>windows</c> by their place in <see cref="Windows"/> (names can come twice), as
+	/// <see cref="GuiWindow.WriteState"/> writes them.
+	/// </summary>
+	public JsonObject WriteState( float now, Func<string, string, bool> isGiven )
+	{
+		var json = new JsonObject();
+		var state = new JsonObject();
+		foreach ( var (name, value) in State.Values )
+			if ( !isGiven( name, value ) )
+				state[name] = value;
+		if ( state.Count > 0 )
+			json["state"] = state;
+		var changed = new JsonObject();
+		int index = 0;
+		foreach ( var window in Windows )
+		{
+			if ( window.WriteState( now ) is { } one )
+				changed[index.ToString()] = one;
+			index++;
+		}
+		if ( changed.Count > 0 )
+			json["windows"] = changed;
+		if ( NoCursor != StartsWithoutCursor )
+			json["noCursor"] = NoCursor;
+		return json.Count > 0 ? json : null;
+	}
+
+	/// <summary>Takes what <see cref="WriteState"/> wrote, into one that was just made. Throws if it's another GUI's.</summary>
+	public void LoadState( JsonObject json, float now )
+	{
+		foreach ( var (name, value) in json["state"] as JsonObject ?? [] )
+			State.Set( name, (string)value );
+		var all = Windows.ToArray();
+		foreach ( var (index, window) in json["windows"] as JsonObject ?? [] )
+			all[int.Parse( index )].LoadState( window.AsObject(), now );
+		if ( (bool?)json["noCursor"] is { } noCursor )
+			NoCursor = noCursor;
 	}
 
 	public IEnumerable<GuiWindow> Windows => Desktop.All;

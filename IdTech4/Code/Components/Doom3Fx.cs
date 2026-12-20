@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using IdTech4.Formats;
 
 namespace IdTech4;
@@ -29,7 +30,7 @@ namespace IdTech4;
 /// </para>
 /// </remarks>
 [Title( "Doom 3 Fx" ), Category( "Doom 3" ), Icon( "auto_awesome" )]
-public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxWorld
+public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoom3Saved, IFxWorld
 {
 	/// <summary>How old a sound, shake or launch can be when a late joiner catches up and still be played (the game's effect_lapse default).</summary>
 	public const int StaleMs = 1000;
@@ -280,10 +281,117 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		}
 	}
 
+	// ---- Saves
+
+	string IDoom3Saved.StateName => "fx";
+
+	/// <summary>
+	/// Its run and posted events, and the lights and models it has there, which are made again as they were. dhewm3 went on
+	/// with a running fx after a load: a light's fade, and a sound and a model that were still to come (2026-12-20). What its
+	/// sounds play is the emitter's, as with any entity.
+	/// </summary>
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		Initialize();
+		spawned = state.Value( "spawned", spawned );
+		random.Seed = state.Value( "seed", random.Seed );
+		lastStarted = state.Value( "lastStarted", lastStarted + 1 ) - 1;
+		Changed = state.Value( "changed", Changed );
+		bool isSetUp = state.Value( "setUp", logic.IsSetUp ), thinking = state.Value( "thinking", logic.Thinking );
+		int nextTrigger = state.Value( "nextTrigger", logic.NextTriggerTime );
+		int started = state.Value( "started", (logic.Run?.Started ?? -1) + 1 ) - 1;
+		var posted = state.List( "posted", logic.Pending.Count > 0 ? logic.Pending : null,
+			x => new JsonArray( x.Due, x.Order, (int)x.Kind ), x => new FxEntity.Posted( (int)x[0], (long)x[1], (FxEntity.EventKind)(int)x[2] ) );
+		var actions = state.List( "actions", logic.IsSetUp ? logic.Run?.States : null, WriteAction, ReadAction );
+		if ( actions is not null && actions.Count != (logic.Decl?.Actions.Count ?? 0) )
+			throw new InvalidOperationException( $"fx {Fx} has {logic.Decl?.Actions.Count ?? 0} actions, not {actions.Count}" );
+		var made = state.List( "made", logic.IsSetUp ? Made() : null, WriteMade, ReadMade );
+		if ( !state.IsReading )
+			return;
+		logic.Restore( isSetUp, thinking, nextTrigger, posted ?? [] );
+		if ( actions is not null )
+			logic.Run?.Restore( started, actions );
+		foreach ( var one in made ?? [] )
+			MakeAgain( one );
+		if ( Changed )
+			Doom3EntitySync.Get( Scene )?.FxChanged( this );
+	}
+
+	static JsonNode WriteAction( FxRun.ActionState x )
+	{
+		int bits = (x.HasLight ? 1 : 0) | (x.HasModel ? 2 : 0) | (x.SoundStarted ? 4 : 0) | (x.ShakeStarted ? 8 : 0) | (x.DecalDropped ? 16 : 0) | (x.Launched ? 32 : 0);
+		return new JsonArray( x.Start, x.Delay, bits );
+	}
+
+	static FxRun.ActionState ReadAction( JsonNode json )
+	{
+		int bits = (int)json[2];
+		return new FxRun.ActionState( (int)json[0], (float)json[1], (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0, (bits & 32) != 0 );
+	}
+
+	/// <summary>A light or model that's there: whose it is, which action made it and when, where, and the colour it has faded to.</summary>
+	readonly record struct MadeThing( int Slot, bool IsLight, int Action, int TimeMs, Vector3 Position, Rotation Rotation, Vector3 Color );
+
+	IEnumerable<MadeThing> Made()
+	{
+		for ( int i = 0; i < slots.Length; i++ )
+		{
+			if ( slots[i] is not { } slot )
+				continue;
+			if ( slot.HasLight )
+				yield return new MadeThing( i, true, slot.LightAction, slot.LightMs, slot.LightObject.WorldPosition, slot.LightObject.WorldRotation, slot.Color );
+			if ( slot.ModelObject.IsValid() )
+				yield return new MadeThing( i, false, slot.ModelAction, slot.ModelMs, slot.ModelObject.WorldPosition, slot.ModelObject.WorldRotation, new Vector3( slot.ModelValue ) );
+		}
+	}
+
+	static JsonNode WriteMade( MadeThing x ) => new JsonObject
+	{
+		[x.IsLight ? "light" : "model"] = x.Slot,
+		["action"] = x.Action,
+		["time"] = x.TimeMs,
+		["at"] = Doom3StateFields.Json( x.Position ),
+		["turn"] = Doom3StateFields.Json( x.Rotation ),
+		["color"] = Doom3StateFields.Json( x.Color ),
+	};
+
+	MadeThing ReadMade( JsonNode json )
+	{
+		var light = json["light"];
+		var one = new MadeThing( (int)(light ?? json["model"]), light is not null, (int)json["action"], (int)json["time"],
+			Doom3StateFields.VectorOf( json["at"] ), Doom3StateFields.RotationOf( json["turn"] ), Doom3StateFields.VectorOf( json["color"] ) );
+		if ( one.Slot < 0 || one.Slot >= slots.Length || one.Action < 0 || one.Action >= slots.Length )
+			throw new InvalidOperationException( $"fx {Fx} has no action {one.Slot} or {one.Action}" );
+		return one;
+	}
+
+	void MakeAgain( MadeThing one )
+	{
+		IFxWorld world = this;
+		var action = Decl.Actions[one.Action];
+		if ( one.IsLight )
+			world.MakeLight( one.Slot, action, one.TimeMs );
+		else
+			world.MakeModel( one.Slot, action, one.TimeMs );
+		var go = one.IsLight ? slots[one.Slot]?.LightObject : slots[one.Slot]?.ModelObject;
+		if ( go.IsValid() )
+		{
+			go.WorldPosition = one.Position;
+			go.WorldRotation = one.Rotation;
+		}
+		if ( one.IsLight )
+			world.SetLightColor( one.Slot, one.Color );
+		else if ( one.Color.x != 1 )
+			world.SetModelColor( one.Slot, one.Color.x );
+	}
+
 	// ---- What it makes (IFxWorld)
 
 	sealed class Slot
 	{
+		/// <summary>The actions that made its light and its model, and when, for a save.</summary>
+		public int LightAction, LightMs, ModelAction, ModelMs;
+
 		public GameObject LightObject;
 		public PointLight Light;
 		public Doom3LightRecord Record;
@@ -339,6 +447,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		if ( SlotOf( index ) is not { } slot || Game is not { } mount )
 			return;
 		FreeLightObject( index, keep: true );
+		(slot.LightAction, slot.LightMs) = (IndexOf( action ), timeMs);
 		// The action's object from its last start, disabled, if it's there; else a new one.
 		bool reuse = slot.LightObject.IsValid() && slot.Light.IsValid() && slot.Record.IsValid();
 		var go = reuse ? slot.LightObject : MakeObject( $"light {index}" );
@@ -387,6 +496,15 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		Scripts?.Animate( this );
 	}
 
+	int IndexOf( FxAction action )
+	{
+		var actions = Decl.Actions;
+		for ( int i = 0; i < actions.Count; i++ )
+			if ( ReferenceEquals( actions[i], action ) )
+				return i;
+		return 0;
+	}
+
 	/// <summary>Debugging: when set, every light worked out is written here (who asked, time, sound amplitude, colour, on).</summary>
 	public static List<string> LightLog { get; set; }
 
@@ -425,7 +543,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IFxW
 		FreeModelObject( index );
 		var go = MakeObject( $"model {index}" );
 		Place( go, action );
-		slot.ModelValue = 1;
+		(slot.ModelAction, slot.ModelMs, slot.ModelValue) = (IndexOf( action ), timeMs, 1);
 		if ( action.Data.EndsWith( ".prt", StringComparison.OrdinalIgnoreCase ) && mount.Decls.FindParticle( action.Data ) is not null )
 		{
 			var particles = go.AddComponent<Doom3Particles>();

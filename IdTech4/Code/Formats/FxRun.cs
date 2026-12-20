@@ -115,6 +115,27 @@ public sealed class FxRun
 		startSeen = Enumerable.Repeat( int.MinValue, states.Length ).ToArray();
 	}
 
+	/// <summary>Everything one action's state holds, for a save.</summary>
+	public readonly record struct ActionState( int Start, float Delay, bool HasLight, bool HasModel, bool SoundStarted, bool ShakeStarted, bool DecalDropped, bool Launched );
+
+	/// <summary>Each action's state, in the decl's order.</summary>
+	public IEnumerable<ActionState> States =>
+		states.Select( x => new ActionState( x.Start, x.Delay, x.HasLight, x.HasModel, x.SoundStarted, x.ShakeStarted, x.DecalDropped, x.Launched ) );
+
+	/// <summary>Takes a saved state, one for each action. What its lights and models are is the caller's to make again.</summary>
+	public void Restore( int started, IReadOnlyList<ActionState> saved )
+	{
+		Started = started;
+		for ( int i = 0; i < states.Length; i++ )
+		{
+			var (s, from) = (states[i], saved[i]);
+			(s.Start, s.Delay, s.HasLight, s.HasModel) = (from.Start, from.Delay, from.HasLight, from.HasModel);
+			(s.SoundStarted, s.ShakeStarted, s.DecalDropped, s.Launched) = (from.SoundStarted, from.ShakeStarted, from.DecalDropped, from.Launched);
+			// Already running, so it isn't reported as starting again.
+			startSeen[i] = from.Start;
+		}
+	}
+
 	/// <summary>The actions' delays as Setup rolled them, which a client is sent so that it runs the host's.</summary>
 	public float[] Delays => states.Select( x => x.Delay ).ToArray();
 

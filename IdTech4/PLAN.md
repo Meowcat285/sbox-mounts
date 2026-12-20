@@ -4434,6 +4434,80 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
+### Package 3c5: the rest of a map's state in saves (2026-12-20; committed)
+
+With `doom3_save_map 1` a Sandbox save now also keeps pickups, physics props, lights, shader parms, sounds, fx and GUIs, so a loaded map looks, sounds and plays as it did when it was saved. Still off by default. The part's version is 2; a save of version 1 starts its map from the beginning.
+
+**In the original** (dhewm3 as a black box, save in the middle, load in a new process)
+- Kept: a light's level, fade, colour and parm 5; a broken light stays broken, and a second trigger doesn't fire its targets again; shader parms and colours; `func_emitter` on or off; a running fx (a light's fade goes on, a delayed sound and model come at the same millisecond, what had ended stays ended); `sys.wait` on a sound's length; moveables at rest; a GUI's state, window variables and timelines, looping ones too.
+- A moveable in flight goes on falling, one frame later, and comes to rest a few units from where it did without the load.
+- Sounds, loops and one-shots, are heard again from the beginning of their file. A one-shot still ends at its start plus its length, and a fade goes on to the same end.
+- Not kept: the random generator behind `sys.random`, which starts from the same fixed state after every load, and a GUI's running `transition`, which stops where it was.
+- An entity variable in a script holds a number. `if`, `while`, `for` and `do` take any that was ever assigned as true, also when the entity has been removed; one that was never set, `$null_entity` and `getEntity` of nothing are false. `!e` is 1 when nothing has that number now. The same for globals, locals, fields and returned values. `e && x` and `e || x` don't compile.
+
+**Changes in play, with the switch off too** (each as the original does it)
+- `if ( e )` on a removed entity is true (`ScriptMath.IsTrue`); it was false. The mount's compiler finds 174 such conditions in the shipped scripts, counting both games: the AI scripts, the hand grenade and `map_alphalabs4`. The grenade clears its variable each time, and alphalabs4 tests right after `getEntity`, so nothing that runs today changes. It will matter for monsters.
+- `func_explosion` is removed 2 s of game time after it's triggered (EV_Remove posted for 2000 ms, 0x100515cc). Until now it was hidden after 2 s of scene time, and a second trigger showed it again. 11 maps have some, enpro 34.
+
+**What was built**
+- Pickups: the loose weapons and ammo of a map get their number from `Doom3MapItem`, a component of its own. They don't get a `Doom3Entity`, so nothing that goes by that (sync, scripts, the pickup's ammo) sees them, `MapEntityCount` is the same, and no other number shifts. The component goes when the item is taken. A save has their places and speeds, and those taken are in `gone`.
+- A weapon taken from the map and dropped again lies where it was dropped. It's an ordinary Sandbox object by then, so with the switch on it loses the `NotSaved` flag it had from the map, and Sandbox saves it.
+- `Doom3Light`, `Doom3ShaderParms`, `Doom3SoundEmitter`, `Doom3Fx` and `Doom3Gui` have `IDoom3Saved`. What nothing has changed isn't written.
+- Physics props: a record's `body` has the speed, spin, and whether it's asleep or held still. Place, speed and sleep are set last, after `ClearInterpolation`, so what movers did to a prop while the map was held doesn't count.
+- A light or model that a running fx has made is made again with its place, time and colour.
+- GUIs run on scene time, so a timeline is saved as how long it has run. Window variables that scripts set are saved as text, or as the variable they follow. A player who has a GUI focused at the save focuses it anew after the load.
+- The order of a record's components is now fixed (by name), so the same state always gives the same text.
+
+**Checked** on the final build in the editor from the checkout (engine dbda62e66) unless it says otherwise
+- **Continuation test**, stepped by hand with fixed random numbers, 12 maps straight through and again with seven saves each, every one loaded into the map built anew: alphalabs2, mc_underground, comm1, cpu, commoutside, alphalabs3, recycling1, monorail, erebus1, 3, 4, phobos2. Each run was checked to have written new files.
+  - Script calls, threads and posted events are the same on all 12, sound lengths too, which differed on three maps after 3c4.
+  - Every plain field of the mount's components was compared every six frames, with nothing left out this time. What differs: the sign of a zero in `Doom3Rotating.placed`; a weapon's `smokePreviousMs`, a scene time; on comm1 for a while `readsTime` of one entity, which only decides how often its parms are brought up to date; on erebus3 and 4 two desk lamps in one sample, whose fade of no length ended an engine frame apart, sometimes the straight run's first and sometimes the other's.
+  - Physics stands still in this test, and GUIs aren't in it; both are in the next one.
+  - Saving again before the first frame gave the same text all 84 times, and so did 12 engine frames later.
+- **Real Sandbox saves** on comm1, alphalabs2 and erebus1: a weapon taken, a light broken, a prop moved, one thrown and saved in the air, six GUIs clicked all over, looping sounds and one-shots under way. Every plain field of every component, every GUI variable and timeline was read by reflection just before the save and in the frame the map went on. What differs is drawn or worked out anew: movers' places between two game frames, GUI colours that are expressions of time, caches. The thrown prop goes on from its place and comes to rest within a few units of where it did without the load (20 in one run on erebus1). Sounds that were playing go on at their place, and no others start, apart from what movers begin in the meantime.
+- **A weapon taken and dropped, and an ammo box pushed** (comm1): both where they were, the weapon once.
+- **Unusable state** on comm1, 21 ways, 11 of them new: an item's place or number, a speed with two numbers, a speed on something without a body, a light's or an entity's parms, an unknown sound file, fx actions, a GUI window, a GUI file, global parms. One log line each, and the map starts over. So does a save without the part and one whose setting is made to fail. An unknown sound shader is accepted and plays the default sound, as anywhere else in the mount. This found three gaps in the checks, now closed: a missing GUI file was only noticed while setting, and too few global parms or a speed on something without a body were let through.
+- **The state given to another map** or flatgrass, **a level change** from comm1 and a save during it, and a save made with the switch on loaded with it off: as after 3c4 (run on the build before the last, see the end of this list).
+- **Switch off**: comm1's save is 81820 bytes, and so is the one of the last commit's build after the same steps, each in a new editor. Run on the final build too.
+- **The look**: comm1 and erebus1 at fixed cameras are the same with the last commit's build and this one, and the same before a save and after its load (what's in the player's hand aside).
+- **Flatgrass**: the mount's per-frame code takes 210 ns together (205 after 3c4).
+- **One host, one client, a late joiner** (sbox_run, engine f2fd5de, build of 13:10), comm1. Pickups have the same numbers on both. Weapons the host takes are gone on both, with the switch off and on. A late joiner has the same pickups, lights and GUI states as the host (835 lines compared). Loading with the client connected also went well: both keep their weapons, and pickups, lights, GUIs and everything that stands still are the same on both. So are they for a client that joins after the load. No graphics errors. Dropping a weapon with a client connected wasn't tried, nor was the last change below.
+- **func_explosion**: one made and triggered on comm1 shows at once and is gone after 2 s, also when it's triggered again after one.
+- After the multiplayer run, the other maps, the level change, flatgrass and the pictures, only one thing changed: a weapon taken with the switch on loses `NotSaved`. Everything else above was run after it.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
+
+**Size and time**: the part is 24 to 161 KB in the continuation test's 84 saves, most on mc_underground (13 to 78 KB after 3c4). Writing it took 3 to 33 ms there, 8 in the middle, by a stopwatch. A real save of mc_underground early in the map had 64 to 91 KB and took 35 to 40 ms as a whole, against 21 to 23 with the switch off. Putting it back took 10 ms on erebus1, 16 on alphalabs2 and 53 on comm1, by the mount's own log line. The engine's profiler wasn't used.
+
+**Found on the way**
+- A GUI can end the level while it's being clicked through: erebus1's `exit_erebus1.gui` did in the test.
+- `Doom3StateFields.Value` gives the component's own value while a save is checked. What the rest is checked by has to come from the save (`Text`, `Has`, `List`, `Part`).
+
+**Known defects** (with the switch on)
+- A sound goes on from where it was, where the original plays it from its beginning. That's how the mount treats clients that join, and it's kept for the same reason.
+- When an entity's number is used again, a script variable that held the old one means the new entity in the original. The mount doesn't do that.
+- Clients keep `Doom3MapItem` on a weapon someone holds, as removing a component isn't sent. Only a host's save reads it, so it could matter only after the host has changed, and then only for a weapon dropped again.
+- A weapon taken before the switch was turned on and dropped again is lost in a load. One taken with it on, dropped and saved after it was turned off should lie there twice after a load, as the map then starts with its own (from the code, not run).
+- From 3c4: a player on something moving hangs in the air for a moment. Movers driven by `sys.random` go elsewhere than without the load; the original's do too, as its generator isn't kept.
+
+**For 3c6**
+- A load with one client connected worked on comm1. Not looked at: two clients, other maps, a client that does something while the map is held, who had a GUI focused, and sounds and fx as a client hears and sees them.
+
+**For 3d**
+- Nothing new.
+
+**Not tested**
+- A global parm after a load in the original, a half-used keypad there, and a map item taken there.
+- Items that respawn: the original does it in multiplayer only, and the mount doesn't.
+- Damage to props: the mount has none to keep.
+- A named or bound weapon pushed away and then loaded. (erebus1's grabber, hidden and still, comes back as it was.)
+- A prop held with the physics gun at the save.
+- Particles that began with the map were compared in a few screenshots only.
+- Two maps in one scene; a save with other game files.
+
+**Test tools** in `scratchpad\3c5\mp`, as 3c4's, with `rich.sh <mount> <map> <acts>` (real save with one of each thing, compared by `..\dump.py` and `..\snd.py`), `savshot.sh` (shots before and after), `cs\fail.cs` with the new cases, `size.sh`, `cs\drop1.cs`; `3c5\mpr\itemcmp.sh` compares pickups, lights and GUIs of host and client. The dhewm3 probes are in `3c5\dh`, the results in `3c5\evidence`.
+
+**Review**: I read the whole diff and built it (0 errors, 87 warnings). The test results above are the subagent's; I didn't rerun any. That sounds go on rather than start over is a choice for the user to confirm.
+
 ### Package 3c4: a save goes on where the map was (2026-12-19, finished 2026-12-20; committed)
 
 With `doom3_save_map 1` on the host, a Sandbox save of a Doom 3 map keeps where the map is, and loading it goes on from that game frame: scripts, movers, doors, lifts, triggers, delayed events. It's off by default, as lights, sounds, fx, GUIs and pickups don't follow yet (3c5). Off, saves are written and read as after 3c1.
