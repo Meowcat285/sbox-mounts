@@ -721,8 +721,9 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 	/// <summary>
 	/// Once something has started, stopped or faded a sound, all that plays (nothing is written as an empty list, so that
 	/// what started as the map did is stopped). A sound goes on from where the game clock has it, as it does for a client
-	/// that joins. dhewm3 plays it from its beginning after a load, but ends it, and its fade, at the same game time
-	/// (2026-12-20).
+	/// that joins. So does the original with its own mixer, the default: Doom3.exe adds the difference of the two clocks to
+	/// each sound's start and fade (0x4f6e74) and reads the file from there (0x4f7246, 0x4f791f; from reading it, not
+	/// run). dhewm3, which always plays through OpenAL, starts the file over.
 	/// </summary>
 	void IDoom3Saved.KeepState( Doom3StateFields fields )
 	{

@@ -213,7 +213,7 @@ public sealed partial class Doom3SaveState : Component
 			state.map = state.waiting = null;
 			if ( state.reloading )
 				// The same map again: what the players and the session got from the save stays theirs.
-				state.reloading = false;
+				(state.reloading, state.reloadBy) = (false, null);
 			else if ( Doom3LevelChange.Get( state.Scene ) is not { IsChanging: true } )
 				state.Destroy();
 			else

@@ -366,6 +366,12 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 			x => new JsonArray( (int)x.Kind, x.X, x.Y, x.On, x.Name ), x => new Recorded( (Doom3GuiEvent)(int)x[0], (float)x[1], (float)x[2], (bool)x[3], (string)x[4] ) );
 		if ( file is null && screen is null && values is null && events is null )
 			return;
+		// The entity's, which scripts may have set since (see SetState). Before the GUI is made, which starts with them: a
+		// state that's still what the entity gives isn't in the save (see IsGiven).
+		if ( state.IsReading && Entity.IsValid() )
+			foreach ( var (key, value) in Entity.Keys )
+				if ( key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
+					(Parms ??= [])[key.ToLowerInvariant()] = value;
 		GuiInstance made = null;
 		if ( screen is not null )
 		{
@@ -376,11 +382,6 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 		}
 		if ( !state.IsReading )
 			return;
-		// The entity's, which scripts may have set since (see SetState).
-		if ( Entity.IsValid() )
-			foreach ( var (key, value) in Entity.Keys )
-				if ( key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
-					(Parms ??= [])[key.ToLowerInvariant()] = value;
 		Replace( file ?? GuiPath );
 		Gui = made;
 		replacedPath = file;

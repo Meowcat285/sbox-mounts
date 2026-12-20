@@ -229,8 +229,9 @@ public sealed class GuiWindow : IGuiScope
 
 	/// <summary>
 	/// What has changed since it was made, or null: its variables that scripts set (<c>vars</c>), how long its timeline has
-	/// run (<c>elapsed</c>) and which of its scripts have (<c>done</c>). A transition under way isn't in it: in dhewm3 one
-	/// stops where it was and doesn't go on after a load (2026-12-20).
+	/// run (<c>elapsed</c>) and which of its scripts have (<c>done</c>), and the <c>transitions</c> its scripts started
+	/// that are still kept, each with how long it has run. Those go on after a load, as Doom3.exe writes them (0x5426c0)
+	/// and finds their variables again (0x542df0; from reading, not run). In dhewm3 one stops where it was.
 	/// </summary>
 	internal JsonObject WriteState( float now )
 	{
@@ -246,13 +247,43 @@ public sealed class GuiWindow : IGuiScope
 			json["elapsed"] = now - timelineStart;
 			json["done"] = new JsonArray( Enumerable.Range( 0, pending.Length ).Where( i => !pending[i] ).Select( i => (JsonNode)i ).ToArray() );
 		}
+		if ( transitions.Count > 0 )
+			json["transitions"] = new JsonArray( transitions.Select( x => WriteTransition( x, now ) ).ToArray() );
 		return json.Count > 0 ? json : null;
+	}
+
+	JsonNode WriteTransition( Transition t, float now )
+	{
+		var windows = Gui.Windows.ToArray();
+		int window = Array.FindIndex( windows, x => x.variables.ContainsValue( t.Variable ) );
+		return new JsonObject
+		{
+			["window"] = window,
+			["var"] = windows[window].variables.First( x => x.Value == t.Variable ).Key,
+			["from"] = new JsonArray( t.From.Select( x => (JsonNode)x ).ToArray() ),
+			["to"] = new JsonArray( t.To.Select( x => (JsonNode)x ).ToArray() ),
+			["elapsed"] = now - t.Start,
+			["duration"] = t.Duration,
+			["accel"] = t.Accel,
+			["decel"] = t.Decel,
+		};
+	}
+
+	Transition ReadTransition( JsonNode json, float now )
+	{
+		var variable = Gui.Windows.ElementAt( (int)json["window"] ).Get( (string)json["var"], make: true );
+		var ends = new[] { json["from"], json["to"] }.Select( x => x.AsArray().Select( v => (float)v ).ToArray() ).ToArray();
+		if ( variable.Kind == GuiVariableKind.Text || ends.Any( x => x.Length != variable.Parts ) )
+			throw new System.IO.InvalidDataException( $"a transition of {json["var"]}, which it doesn't fit" );
+		return new Transition( variable, ends[0], ends[1], now - (float)json["elapsed"], (float)json["duration"], (float)json["accel"], (float)json["decel"] );
 	}
 
 	internal void LoadState( JsonObject json, float now )
 	{
 		foreach ( var (name, value) in json["vars"] as JsonObject ?? [] )
 			Get( name, make: true ).Set( (string)value, Gui, this );
+		foreach ( var transition in json["transitions"] as JsonArray ?? [] )
+			transitions.Add( ReadTransition( transition, now ) );
 		if ( json["elapsed"] is not { } elapsed )
 			return;
 		timelineStart = now - (float)elapsed;

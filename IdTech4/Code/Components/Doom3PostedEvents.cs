@@ -72,6 +72,15 @@ sealed class Doom3PostedEvents
 		],
 	};
 
+	/// <summary>
+	/// The player who was the activator of an event that a load brought, by SteamID. Looked up when the event runs: the
+	/// host's player is there by then, and a client's is a new one, which comes after the map has been put back.
+	/// </summary>
+	sealed record SavedPlayer( long Id )
+	{
+		public GameObject Find( Scene scene ) => Doom3SaveState.Players( scene ).FirstOrDefault( x => x.Id == Id ).Player?.GameObject;
+	}
+
 	sealed class Posted
 	{
 		/// <summary>The game time it's due at, in milliseconds.</summary>
@@ -80,7 +89,7 @@ sealed class Doom3PostedEvents
 		public long Order;
 		public Component Owner;
 		public string Event;
-		/// <summary>An int, a string, a <see cref="Vector3"/>, an activator's <see cref="GameObject"/>, a <see cref="Doom3Entity"/> array, or null.</summary>
+		/// <summary>An int, a string, a <see cref="Vector3"/>, an activator's <see cref="GameObject"/>, a <see cref="SavedPlayer"/>, a <see cref="Doom3Entity"/> array, or null.</summary>
 		public object Argument;
 	}
 
@@ -115,7 +124,8 @@ sealed class Doom3PostedEvents
 				continue;
 			try
 			{
-				Run( next.Owner, next.Event, next.Argument );
+				// One who isn't there counts as none, as an activator does who left before the event.
+				Run( next.Owner, next.Event, next.Argument is SavedPlayer player ? player.Find( next.Owner.Scene ) : next.Argument );
 			}
 			catch ( Exception ex )
 			{
@@ -185,7 +195,7 @@ sealed class Doom3PostedEvents
 				throw new InvalidOperationException( $"event {name} is for entity {number}, which isn't there" );
 			var owner = found.Select( x => x.Find( entity ) ).FirstOrDefault( x => x is not null )
 				?? throw new InvalidOperationException( $"entity {number} ({entity.EntityName}) has no event {name}" );
-			read.Add( new Posted { Due = (int)node["due"], Owner = owner, Event = name, Argument = ReadArgument( world.Scene, node, entities ) } );
+			read.Add( new Posted { Due = (int)node["due"], Owner = owner, Event = name, Argument = ReadArgument( node, entities ) } );
 		}
 		return () =>
 		{
@@ -221,14 +231,17 @@ sealed class Doom3PostedEvents
 			case Doom3Entity[] entities:
 				saved["entities"] = new JsonArray( entities.Where( x => x.IsValid() && !Doom3Entity.IsGone( x.GameObject ) && x.Number >= 0 ).Select( x => (JsonNode)x.Number ).ToArray() );
 				break;
+			case SavedPlayer player:
+				saved["player"] = player.Id;
+				break;
 			case GameObject activator:
 				// One that's gone counts as none, as it does for what it activates.
 				if ( Doom3Entity.IsGone( activator ) )
 					break;
 				if ( EntityOf( activator ) is { Number: >= 0 } entity )
 					saved["activator"] = entity.Number;
-				else if ( activator.Components.GetInAncestorsOrSelf<PlayerController>() is { } player
-					&& Doom3SaveState.Players( player.Scene ).FirstOrDefault( x => x.Player == player ) is { Player: not null } known )
+				else if ( activator.Components.GetInAncestorsOrSelf<PlayerController>() is { } controller
+					&& Doom3SaveState.Players( controller.Scene ).FirstOrDefault( x => x.Player == controller ) is { Player: not null } known )
 					saved["player"] = known.Id;
 				else
 					Log.Warning( $"Doom 3: {activator.Name}, the activator of a pending {saved["event"]}, can't be saved" );
@@ -238,7 +251,7 @@ sealed class Doom3PostedEvents
 		}
 	}
 
-	static object ReadArgument( Scene scene, JsonNode saved, Dictionary<int, Doom3Entity> entities )
+	static object ReadArgument( JsonNode saved, Dictionary<int, Doom3Entity> entities )
 	{
 		if ( saved["int"] is { } number )
 			return (int)number;
@@ -251,7 +264,7 @@ sealed class Doom3PostedEvents
 		if ( saved["activator"] is { } activator )
 			return entities.GetValueOrDefault( (int)activator )?.GameObject;
 		if ( saved["player"] is { } id )
-			return Doom3SaveState.Players( scene ).FirstOrDefault( x => x.Id == (long)id ).Player?.GameObject;
+			return new SavedPlayer( (long)id );
 		return null;
 	}
 }

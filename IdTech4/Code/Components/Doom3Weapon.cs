@@ -393,11 +393,21 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// </summary>
 	void LeaveMap( bool kept )
 	{
-		Components.Get<Doom3MapItem>()?.Destroy();
-		// Saved like any other weapon from now on, so that one that's dropped lies there after a load. With the map itself
-		// not saved it would lie there twice.
-		if ( kept && Doom3SaveState.SavesMap )
-			GameObject.Flags &= ~GameObjectFlags.NotSaved;
+		// Every weapon picked up comes here; only one that lay in the map is the map's.
+		bool wasMaps = Components.Get<Doom3MapItem>() is not null || Components.Get<Doom3Entity>() is { Number: >= 0 };
+		if ( Components.Get<Doom3MapItem>() is { } item )
+		{
+			item.Destroy();
+			// On clients too: left there it has the id that the map's own item gets when the same map is loaded again, and
+			// that one then comes without its weapon's definition.
+			if ( kept && GameObject.Network.Active )
+				GameObject.Network.Refresh( item );
+		}
+		if ( wasMaps )
+		{
+			fromMap = kept;
+			SetSaved();
+		}
 		if ( Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || Doom3EntitySync.IsNetworked( GameObject ) )
 			return;
 		Doom3EntitySync.Get( Scene )?.Removed( entity );
@@ -409,6 +419,30 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			body.MotionEnabled = true;
 		GameObject.NetworkMode = NetworkMode.Object;
 		GameObject.NetworkSpawn();
+	}
+
+	/// <summary>On the host: whether it was taken from its map in this session, whose object it was until then.</summary>
+	bool fromMap;
+
+	/// <summary>
+	/// A weapon taken from a map is saved like any other, so that one that's dropped lies there after a load. With the map
+	/// itself not saved it would lie there twice, as the map then has its own again.
+	/// </summary>
+	void SetSaved()
+	{
+		if ( !fromMap )
+			return;
+		if ( Doom3SaveState.SavesMap )
+			GameObject.Flags &= ~GameObjectFlags.NotSaved;
+		else
+			GameObject.Flags |= GameObjectFlags.NotSaved;
+	}
+
+	/// <summary><see cref="Doom3SaveState.SavesMap"/> was changed: what's been taken from maps is saved or not as it says now.</summary>
+	internal static void SavesMapChanged( Scene scene )
+	{
+		foreach ( var weapon in scene?.Components.GetAll<Doom3Weapon>( FindMode.EverythingInSelfAndDescendants ).ToArray() ?? [] )
+			weapon.SetSaved();
 	}
 
 	/// <summary>The HUD of this machine's player's weapon (BaseCombatWeapon calls it each frame it's held): the game's crosshair GUI, see <see cref="Doom3Crosshair"/>.</summary>

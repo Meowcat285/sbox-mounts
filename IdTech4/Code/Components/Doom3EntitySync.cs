@@ -1033,6 +1033,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			return;
 		}
 		var scripts = Doom3ScriptSystem.Get( Scene );
+		if ( askedWhileHeld.Count > 0 && scripts is not { IsHeld: true } )
+		{
+			var asked = askedWhileHeld.ToArray();
+			askedWhileHeld.Clear();
+			foreach ( var id in asked )
+				SendState( Connection.Find( id ) );
+		}
 		// Its map went for another Doom 3 map that hasn't started: that may have failed, or been given up for something else.
 		if ( mapName is { Length: > 0 } && !hostWorld.IsValid() )
 			HostMapLeft();
@@ -1156,11 +1163,24 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	double stampDropped, stampDroppedStep, lastDropped;
 	bool hasStamp;
 
+	/// <summary>
+	/// On the host: clients that asked for the state while a save's map was still being put back. It takes the host half a
+	/// second, and a client that's quick to load gets its map in that time (mc_underground, 2026-12-20).
+	/// </summary>
+	readonly List<Guid> askedWhileHeld = [];
+
 	/// <summary>On the host: everything a client that joined needs, to it alone.</summary>
 	internal void SendState( Connection connection )
 	{
 		if ( !Networking.IsHost || connection is null )
 			return;
+		// What it is now is about to be replaced, and not all of that goes to clients as changes do.
+		if ( Doom3ScriptSystem.Get( Scene ) is { IsHeld: true } )
+		{
+			if ( !askedWhileHeld.Contains( connection.Id ) )
+				askedWhileHeld.Add( connection.Id );
+			return;
+		}
 		var stream = ByteStream.Create( 4096 );
 		try
 		{

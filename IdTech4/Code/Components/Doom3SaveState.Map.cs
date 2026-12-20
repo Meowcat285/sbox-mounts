@@ -29,10 +29,22 @@ namespace IdTech4;
 public sealed partial class Doom3SaveState
 {
 	/// <summary>Whether saves keep where a map is. Only the host's counts.</summary>
-	[ConVar( "doom3_save_map", Help = "Experimental: saves keep where a Doom 3 map is (scripts, movers, lights, sounds, props, pickups, GUIs), so that a loaded one goes on from there" )]
-	public static bool SavesMap { get; set; }
+	[ConVar( "doom3_save_map", Help = "Whether saves keep where a Doom 3 map is, so that it goes on from there when they're loaded. With 0 a loaded map starts from its beginning. The host's setting counts" )]
+	public static bool SavesMap
+	{
+		get => savesMap;
+		set
+		{
+			if ( savesMap == value )
+				return;
+			savesMap = value;
+			Doom3Weapon.SavesMapChanged( Game.ActiveScene );
+		}
+	}
 
-	const int MapVersion = 2;
+	static bool savesMap = true;
+
+	const int MapVersion = 3;
 
 	/// <summary>What a load brought of the map, until it's put back.</summary>
 	JsonObject map;
@@ -42,6 +54,16 @@ public sealed partial class Doom3SaveState
 
 	/// <summary>Putting the map back went wrong half way: it's being loaded again, and starts from its beginning.</summary>
 	bool reloading;
+
+	/// <summary>With <see cref="reloading"/>, until the map is unloaded: when that's done at the latest.</summary>
+	RealTimeUntil? reloadBy;
+
+	/// <summary>How long ago a client was last still coming in, and the map's networked objects were deleted.</summary>
+	RealTimeSince clientJoining;
+	RealTimeSince? propsGone;
+
+	/// <summary>How long to wait at most for clients that are still loading before the map is loaded again, in seconds.</summary>
+	const float ReloadWait = 30;
 
 	/// <summary>Whether the map is still to be put back, and game time stands still for it.</summary>
 	internal bool HoldsMap => map is not null || reloading;
@@ -268,6 +290,8 @@ public sealed partial class Doom3SaveState
 	/// </summary>
 	internal void PutMapBack()
 	{
+		if ( reloadBy is not null )
+			LoadAgain();
 		if ( map is null )
 			return;
 		// Those of other machines move their own.
@@ -307,8 +331,36 @@ public sealed partial class Doom3SaveState
 			Log.Warning( $"Doom 3: the map starts again from its beginning, as putting it back from the save failed: {ex}" );
 			map = waiting = null;
 			reloading = true;
-			Instance.UnloadMap();
+			reloadBy = ReloadWait;
+			clientJoining = 0;
 		}
+	}
+
+	/// <summary>
+	/// Unloads the map, which its MapInstance then loads again at once. A map's objects have the same ids every time, and a
+	/// client that hears in one frame that an object went and that it's there again ignores the second ("an object with
+	/// that id already exists"), so it would be left without some or all of the map's props (8 to 140 on erebus1,
+	/// 2026-12-20). So with clients the props go first, once everyone has been in for a second, and the map a second later.
+	/// </summary>
+	void LoadAgain()
+	{
+		if ( Networking.IsActive && Connection.All.Count > 1 )
+		{
+			if ( Connection.All.Any( x => !x.IsActive ) && !reloadBy.Value )
+				clientJoining = 0;
+			if ( clientJoining < 1 )
+				return;
+			if ( propsGone is null )
+			{
+				propsGone = 0;
+				foreach ( var prop in Instance.GameObject.Children.Where( x => x.Network.Active && !x.IsProxy ).ToArray() )
+					prop.Destroy();
+			}
+			if ( propsGone.Value < 1 )
+				return;
+		}
+		(reloadBy, propsGone) = (null, null);
+		Instance.UnloadMap();
 	}
 
 	/// <summary>

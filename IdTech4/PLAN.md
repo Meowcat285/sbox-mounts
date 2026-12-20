@@ -4434,6 +4434,82 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
+### Package 3c6: loading with other players, then on by default (2026-12-20; committed)
+
+**In the original**
+- Sounds go on from where they were after a load. This corrects 3c5, which said they start over: that was dhewm3, not the original. From reading Doom3.exe only, not run: the sound world's save holds its clock (writer 0x4f49f0). The reader (0x4f69e0 to 0x4f6f25) moves each sound's start and fade times by the difference between the clock now and the saved one (0x4f6e74 to 0x4f6e9b). The software mixer then reads the file at now minus start (0x4f7246, 0x4f791f). Only the OpenAL path plays a buffer from its beginning (0x4f76ae), and `s_useOpenAL` is 0 by default and in the installed DoomConfig.cfg. dhewm3 always uses OpenAL. So that a sound goes on is no known defect and no open choice any more; the user chose to keep it (option A).
+- A GUI's transition under way goes on after a load. Also from reading only: the window's save (0x542820) writes each transition with its variable's name and 80h bytes of its own (0x5426c0), the reader takes them back (0x54f2b0 to 0x54f36b) and finds their variables again (0x542df0). In dhewm3 one stops where it was, which is what 3c5 built on.
+- The autosave after a level change is the exe's: its name is made at 0x450760, which the function that moves to the new map calls (0x455620), unless the map was started with `devmap`. `com_disableAutoSaves` isn't in the installed exe; it's dhewm3's. From reading.
+- What 3c1 to 3c5 took from dhewm3 alone and where it comes from: players' things after a load, scripts, movers, doors, events, `sys.random`, binds and `sys.waitFor` are the game DLL's, which dhewm3 runs as the original does as far as anything showed. Sounds, GUIs and the autosave are the engine's (Doom3.exe), and those are the three above. GUI state, window variables and timelines being kept (3c5) agrees with what the exe writes (0x542820: the window's times, flags, variables, timeline, transitions, then its children).
+
+**What a load does to other players** (measured, comm1 with one client and then two, mc_underground and erebus1 with two)
+- Sandbox shows each client a loading screen and has it drop its scene before the host builds the new one. A client gets the snapshot only when the host's scene has loaded, builds the map itself and then asks for the state. While the host holds the map (comm1: 3.0 s), no client has a map or a player. Nobody can be pushed, fall, trigger, use or shoot anything then. Points 1 and 3 of the brief needed nothing more.
+- Each client gets a new player at a spawn point, as any late joiner does. Its clock goes from 0 to the host's in the first message.
+- After the load, both clients differ from the host only as a client that joined late without any load does: movers between two game frames, GUI timelines a client starts when it first sees a GUI, colours that are expressions of time. Places, binds, hidden, doors, lights, parms, fx, pickups and props are the same.
+
+**What was built**
+- `Doom3EntitySync`: a client that asks for the state while the host still holds the map is answered once the map is back. Before, on mc_underground, the second client got the state from before the put-back (7 KB instead of 12.4: no GUI histories, lights missing).
+- `Doom3PostedEvents`: an event's argument that is a player is kept as the SteamID (`SavedPlayer`) and looked up when the event runs. A player who isn't there is none. No shipped map checks who activated something (only monsters, in `trigger_entityname` and timers), so none can be blocked by it.
+- `Doom3SaveState`: when the put-back fails half way and the map is loaded again, with clients the networked props go first, once every connection has been in for a second, and the map a second later. Before, clients lost 8 to 140 props on erebus1, see Found on the way.
+- `Doom3Weapon`: whether a weapon taken from a map is saved follows the switch when it changes (`SavesMapChanged`). Only one that lay in the map counts. The `Doom3MapItem` of a taken weapon now goes on clients too.
+- `Doom3Gui`: a GUI made anew from a save takes its parms from the entity's keys first. That was a 3c5 bug: mc_underground's crane screen showed gui_parm2 90 from the map instead of 0.
+- `GuiWindow`: transitions under way are saved and go on (`transitions`). MapVersion is 3.
+- `Doom3SoundEmitter.KeepState`'s comment says what the exe does.
+- `doom3_save_map` is 1 by default. Help: "Whether saves keep where a Doom 3 map is, so that it goes on from there when they're loaded. With 0 a loaded map starts from its beginning. The host's setting counts".
+
+**On by default**, because all conditions held on the final build: the continuation test and real saves pass, every failure case falls back to the map's beginning with one log line, also with two clients, host and two clients pass on comm1, mc_underground and erebus1, and nothing I know of leaves a map unfinishable that would be finishable without the switch. What can, and is the same with the switch off, is under Known defects.
+
+**Changes in play**
+- Loading a save of a Doom 3 map goes on where it was, unless `doom3_save_map 0`.
+- A GUI animation under way goes on after a load instead of stopping.
+- Clients' held weapons lose `Doom3MapItem`.
+
+**Checked** on the final build unless it says otherwise
+- **Multiplayer**, 1 host and 2 clients, sbox_run with the checkout's engine: comm1, mc_underground and erebus1 saved with a client in, loaded with both, the second client joining late beforehand as a control. A dropped map weapon (comm1), a prop held with the physics gun at the save (erebus1 and comm1), a level change comm1 to recycling1 with a save and load there, all the same on the three machines. The put-back failing half way, run 4 times on the build before and 3 on the final: 0 props missing, 255 items on each. An unusable state: one log line, map from its beginning on all three.
+- **Flatgrass** with the default, host and two clients: no RPC sent or received in 12 s; the mount's per-frame code 218 ns on the host, 276 and 309 ns on the clients.
+- **Holding stretched to 20 s** (erebus1), both clients arriving during it: both asked while it was held and were answered when it ended.
+- **Host leaves** (erebus1, two clients): see Known defects.
+- The machines' logs and the graphics driver showed no errors; no driver events all day.
+- **Switch off**: comm1's save is 81820 bytes, as at 3c5, in a fresh editor.
+- **The switch changed between taking and saving** (comm1): a shotgun taken with it on and dropped, saved with it off: the map's own once, where it lies in the map. Taken with it off and dropped, saved with it on: once, where it was dropped.
+- **Old saves**: one with no state (3c1's `old_comm1`), one from 3c1 with players but no map part, and one each with map versions 1 and 2: all load with the map from its beginning. The versions 1 and 2 give one log line each, the others none, as they have no map part.
+- **Real Sandbox saves** on alphalabs2, erebus1 and comm1: what differs is what 3c5 found (things drawn or worked out anew); the thrown prop goes on and comes to rest within a few units; sounds go on and none start. **The spoilt states** on comm1, 21 ways and the half-way failure: each starts the map from its beginning with one log line, and the good one in between goes on.
+- **Continuation test** on 7 maps, each straight through and with seven saves: alphalabs2, mc_underground, comm1, cpu, commoutside, erebus1, phobos2. Script calls, threads and events are the same on all 7. Of every field, only what 3c5 found differs: the sign of a zero in `Doom3Rotating.placed` and a weapon's `smokePreviousMs`, a scene time.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
+
+**Size, time and RPCs**
+- A load with two clients on mc_underground sends each client one whole state of about 12.5 KB, once. The steady sync goes on as before the load, about 60 messages a second of about 1360 bytes. The engine's own object creates at the snapshot: 14 calls, 214 KB, the largest 63 KB. comm1: a state of about 11 KB, about 50 messages a second of 640 bytes.
+- Time added to a save by the map part, by stopwatch, five saves each: mc_underground 10 to 29 ms (part of 86 to 93 thousand characters, about 5 MiB allocated; whole save 31 to 36 ms against 19 to 21 off), comm1 10 to 11 ms (65 to 74 thousand characters; 29 to 33 ms against 20 to 24), erebus1 4 ms (29 thousand; 17 to 20 ms against 15 to 17). One garbage collection pause of 1.1 ms in 15 saves.
+
+**Found on the way**
+- Any reload of the same map with clients can lose them props. The host unloads and builds the map again within about 100 ms, the map's objects have the same ids each time, and a client that gets the destroy and the create of one id in the same frame drops the create ("an object with that id already exists"): the engine only frees an object at the end of the frame. Fixed for the save's fallback. `Doom3LevelChange` to the same map does the same and isn't changed; no shipped map does it.
+- A client's `Doom3MapItem` on a held weapon has the component id the reloaded map's item gets, and that item then came without its definition on clients (erebus1's flashlight). Fixed with the change above.
+- The physics gun can't be pressed with `Input.SetAction` from editor scripts: the game reads its own input context. The test sets the action in every context.
+
+**Known defects**
+- **A change of host** (erebus1, two clients): the first client takes over with the same map and clock, the second follows, but nothing starts map scripts on the new host, and it has no `Doom3SaveState`. Sandbox didn't save there (`Save` gave false). This is older than saves and the same with the switch off.
+- **Where a client's player ends up**: after every load each client's player is new, at a spawn point, with full health and no armour. Sandbox does that, also for late joiners and respawns. Where a map's start can't be reached from where the host is, such as behind a door that stays shut, the client is cut off until it uses noclip. Not counted on any map.
+- A weapon dropped with a map that falls back to its beginning lies there twice, the map's own and the dropped one.
+- After a load `fromMap` isn't known, so a weapon taken before the load, dropped, and saved after the switch was turned off lies there twice. The switch is on by default, so this needs someone to turn it off.
+- From 3c5: a script variable holding a number that is used again for a new entity.
+
+**For 3d**
+- Saves are on by default with MapVersion 3. A change to the format needs MapVersion 4 and falls back cleanly.
+- A host change leaves the map without scripts; a save made after one starts the map from its beginning.
+- If 3d builds the autosave, its trigger is the exe's (0x455620, not for `devmap`).
+
+**Not tested**
+- A client's sounds and fx heard and seen after a load were compared as state, not listened to or looked at.
+- Who had a GUI focused: focus isn't kept for anyone (3c5), so a client looks at it again.
+- A player standing on a lift at the save in multiplayer: clients get new players at a spawn point anyway.
+- A load while a client is still joining was only made to happen by stretching the hold.
+- Transitions going on after a load were not compared with the original running; it rests on reading the exe.
+- Two hosts in a row (a host change, then a load).
+
+**Test tools** in `scratchpad\3c6`: `mpr\scen2.sh <map> <name> [acts]` (two clients, the second late as control, save, load, compare), `mpr\spoil.sh version|surprise`, `mpr\hold.sh`, `mpr\sess.sh` and `sess2.sh` (dropped weapon, physics gun, failure, level change), `mpr\cs\net.cs` (the engine's RPC counts), `mpr\cs\tl.cs` and `merge.sh` (timeline per machine), `mpr\cs\leave.cs` and `after.cs` (host change), `mpr\cs\phys.cs`; `mp\sp2.sh` (single player: old saves, real saves, spoilt, switch orders, cost, continuation). Doom3.exe readings: `exe\dis.py` over `s.asm`, `g.asm`, `ses.asm`, `ses2.asm`.
+
+**Review** (mine): I read the whole diff and built it (0 errors, 87 warnings) and saw no process of the agent's left. I checked that a transition's variable always comes from a window (`GuiInstance.Find`), so writing one can't miss its window, and that a client asking during the hold is answered once by the host's update. The test results above are the agent's; I reran none.
+
 ### Package 3c5: the rest of a map's state in saves (2026-12-20; committed)
 
 With `doom3_save_map 1` a Sandbox save now also keeps pickups, physics props, lights, shader parms, sounds, fx and GUIs, so a loaded map looks, sounds and plays as it did when it was saved. Still off by default. The part's version is 2; a save of version 1 starts its map from the beginning.
