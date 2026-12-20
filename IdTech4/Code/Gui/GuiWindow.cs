@@ -247,15 +247,19 @@ public sealed class GuiWindow : IGuiScope
 			json["elapsed"] = now - timelineStart;
 			json["done"] = new JsonArray( Enumerable.Range( 0, pending.Length ).Where( i => !pending[i] ).Select( i => (JsonNode)i ).ToArray() );
 		}
-		if ( transitions.Count > 0 )
-			json["transitions"] = new JsonArray( transitions.Select( x => WriteTransition( x, now ) ).ToArray() );
+		if ( transitions.Select( x => WriteTransition( x, now ) ).Where( x => x is not null ).ToArray() is { Length: > 0 } written )
+			json["transitions"] = new JsonArray( written );
 		return json.Count > 0 ? json : null;
 	}
 
+	/// <summary>A transition with the window and name of its variable, or null if no window has that variable any more.</summary>
 	JsonNode WriteTransition( Transition t, float now )
 	{
 		var windows = Gui.Windows.ToArray();
 		int window = Array.FindIndex( windows, x => x.variables.ContainsValue( t.Variable ) );
+		// Not kept rather than lose the whole map part of the save over it.
+		if ( window < 0 )
+			return null;
 		return new JsonObject
 		{
 			["window"] = window,

@@ -48,6 +48,15 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	string pendingPath;
 	bool pendingKeepsClips;
 
+	/// <summary>On the host: the change asked for writes a checkpoint (it has no <c>devmap</c> key, see <see cref="Doom3Checkpoints"/>).</summary>
+	bool pendingCheckpoint;
+
+	/// <summary>
+	/// On the host: the map a change by <c>target_endLevel</c> is going to, whose checkpoint is written once players are at
+	/// its start. Not for a change that a loaded save goes on with (<see cref="Resume"/>), nor one that was given up.
+	/// </summary>
+	string checkpointFor;
+
 	/// <summary>On the host: a change was started and the next map hasn't started yet.</summary>
 	MapInstance changingInstance;
 
@@ -95,6 +104,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		if ( changingInstance is null || changingInstance.IsValid() )
 			return;
 		changingInstance = null;
+		checkpointFor = null;
 		Doom3EntitySync.Get( Scene )?.LevelChangeFailed();
 		Release();
 	}
@@ -107,6 +117,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	{
 		changingInstance = instance;
 		heldSince = 0;
+		checkpointFor = null;
 		Doom3EntitySync.Get( Scene )?.LevelChangeStarted();
 	}
 
@@ -155,6 +166,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		pendingInstance = instance;
 		pendingPath = $"mount://{world.Mount}/maps/{name}.scene";
 		pendingKeepsClips = game is ResurrectionOfEvilMount;
+		pendingCheckpoint = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "devmap" ) ?? "0", true ) == 0;
 		Log.Info( $"Doom 3: {entity.EntityName} ends {world.MapName}; going to {name}" );
 	}
 
@@ -224,8 +236,15 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		{
 			var world = arrived;
 			arrived = null;
+			var checkpoint = checkpointFor;
+			checkpointFor = null;
 			if ( world.IsValid() )
+			{
 				Place( world );
+				// After the frames of this update (see Doom3ScriptSystem.Update), with players where they start and what they carry.
+				if ( checkpoint is not null && world.Components.Get<MapInstance>( FindMode.EverythingInAncestors )?.MapName == checkpoint )
+					Doom3Checkpoints.Write( world );
+			}
 			else
 				Release();
 		}
@@ -240,6 +259,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		{
 			Log.Warning( "Doom 3: the next map didn't come; letting players go" );
 			changingInstance = null;
+			checkpointFor = null;
 			Doom3EntitySync.Get( Scene )?.LevelChangeFailed();
 			Doom3SaveState.ChangeFailed( Scene );
 			Release();
@@ -252,6 +272,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		if ( !instance.IsValid() )
 			return;
 		changingInstance = instance;
+		checkpointFor = pendingCheckpoint ? path : null;
 		Doom3EntitySync.Get( Scene )?.LevelChangeStarted();
 		Leaving();
 		if ( !pendingKeepsClips )

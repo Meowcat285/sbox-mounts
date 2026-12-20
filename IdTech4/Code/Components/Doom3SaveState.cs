@@ -63,6 +63,12 @@ public sealed partial class Doom3SaveState : Component
 
 	bool failed;
 
+	/// <summary>Whether writing the state has failed and said so: it says so once only.</summary>
+	internal bool HasFailed => failed;
+
+	/// <summary>Whether the state written last had a <c>map</c> part.</summary>
+	internal bool WroteMap { get; private set; }
+
 	MapInstance Instance => Components.Get<MapInstance>( FindMode.EverythingInSelf );
 
 	/// <summary>The state as text (see the class). Reading it changes nothing in the game.</summary>
@@ -142,6 +148,7 @@ public sealed partial class Doom3SaveState : Component
 		Part( "players", () => WritePlayers( arriving ) );
 		if ( !arriving )
 			Part( "map", WriteMap );
+		WroteMap = parts.ContainsKey( "map" );
 		return new JsonObject { ["map"] = Instance?.MapName, ["arriving"] = arriving, ["parts"] = parts };
 	}
 
@@ -213,7 +220,7 @@ public sealed partial class Doom3SaveState : Component
 			state.map = state.waiting = null;
 			if ( state.reloading )
 				// The same map again: what the players and the session got from the save stays theirs.
-				(state.reloading, state.reloadBy) = (false, null);
+				(state.reloading, state.reloadBy, state.propsGone) = (false, null, null);
 			else if ( Doom3LevelChange.Get( state.Scene ) is not { IsChanging: true } )
 				state.Destroy();
 			else

@@ -189,6 +189,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>Whether a script frame is being run now (posted events, physics, threads).</summary>
 	bool inFrame;
 
+	/// <summary>Whether a game frame is running now.</summary>
+	internal bool InFrame => inFrame;
+
 	/// <summary>
 	/// The game time that what happens now belongs to, in milliseconds (the game's gameLocal.time): the frame being run,
 	/// or between frames (a player touching a trigger, a GUI click) the next one, as the game handles those inside its next
