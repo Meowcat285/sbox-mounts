@@ -5,7 +5,8 @@ namespace IdTech4;
 
 /// <summary>
 /// Checkpoints: the one save the original makes by itself. Written through Sandbox's own save system, as GoldSrc's mount
-/// does, to <c>doom3/checkpoints/&lt;map&gt;.sav</c> in the game's data, and loaded by name with <c>doom3_load_checkpoint</c>.
+/// does, to <c>saves/doom3-autosave-&lt;map&gt;.sav</c> in the game's data, where Sandbox's save menu lists it under the
+/// title the original gives it, and loaded by map with <c>doom3_load_checkpoint</c> or from that menu.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -40,8 +41,35 @@ public static class Doom3Checkpoints
 	/// <summary>The host alone, not a dedicated server.</summary>
 	static bool IsSolo => Networking.IsHost && Connection.All.Count <= 1 && !Application.IsDedicatedServer;
 
-	/// <summary>Where a map's checkpoint is kept in the game's data, by the map's file name (no two maps of the two games share one).</summary>
-	internal static string PathOf( string map ) => $"doom3/checkpoints/{System.IO.Path.GetFileNameWithoutExtension( map ?? "" ).ToLowerInvariant()}.sav";
+	/// <summary>
+	/// Where a map's checkpoint is kept in the game's data, by the map's file name (no two maps of the two games share one):
+	/// Sandbox's save menu lists every <c>saves/*.sav</c>.
+	/// </summary>
+	internal static string PathOf( string map ) => $"saves/doom3-autosave-{System.IO.Path.GetFileNameWithoutExtension( map ?? "" ).ToLowerInvariant()}.sav";
+
+	/// <summary>
+	/// The title the menu shows: the original's "AutoSave:" and the mapDef's <c>name</c> (0x450760, without its colour codes),
+	/// or the map's file name if it has no mapDef.
+	/// </summary>
+	static string TitleOf( Doom3Entity world )
+	{
+		var game = world.Game;
+		var decl = game?.Decls.Maps.GetValueOrDefault( world.MapName ?? "" );
+		var name = decl is null ? null : game.Localize( game.Decls.ValueOf( decl, "name" ) );
+		return $"AutoSave: {(string.IsNullOrWhiteSpace( name ) ? System.IO.Path.GetFileNameWithoutExtension( world.MapName ?? "" ) : name)}";
+	}
+
+	/// <summary>
+	/// Sets a value the save keeps for the menu (<c>Title</c>, <c>Timestamp</c>), and gives back the one it replaced. Sandbox
+	/// keeps them for the session and its menu sets both on every save of its own, so one left behind does no harm.
+	/// </summary>
+	static string SetMetadata( GameObjectSystem system, string key, string value )
+	{
+		var type = TypeLibrary.GetType( system.GetType() );
+		var old = type.GetMethod( "GetMetadata" ).InvokeWithReturn<string>( system, [key, null] );
+		type.GetMethod( "SetMetadata" ).Invoke( system, [key, value] );
+		return old;
+	}
 
 	/// <summary>Sandbox's save system of the scene, found by its type name: a mount can't name the type.</summary>
 	static GameObjectSystem SaveSystem( Scene scene )
@@ -76,7 +104,17 @@ public static class Doom3Checkpoints
 		try
 		{
 			if ( SaveSystem( scene ) is { } system )
+			{
+				var title = SetMetadata( system, "Title", TitleOf( world ) );
+				var time = SetMetadata( system, "Timestamp", DateTime.Now.ToString( "yyyy-MM-dd HH:mm:ss" ) );
 				ok = TypeLibrary.GetType( system.GetType() ).GetMethod( "Save" ).InvokeWithReturn<bool>( system, [path] );
+				if ( title is not null ) SetMetadata( system, "Title", title );
+				if ( time is not null ) SetMetadata( system, "Timestamp", time );
+				// The menu's picture of a save it overwrote would show somewhere else.
+				var thumb = System.IO.Path.ChangeExtension( path, "thumb.png" );
+				if ( ok && FileSystem.Data.FileExists( thumb ) )
+					FileSystem.Data.DeleteFile( thumb );
+			}
 		}
 		catch ( Exception ex )
 		{

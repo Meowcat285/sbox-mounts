@@ -78,7 +78,10 @@ public sealed class Doom3WeaponView : Component
 			Renderer.Sequence.Looping = false;
 			sequence = name;
 		}
-		Renderer.Sequence.Time = time;
+		// Not before the renderer has its scene model (the first frame after a save's load), when setting the time throws;
+		// the name is kept and put on it then.
+		if ( Renderer.SceneModel.IsValid() )
+			Renderer.Sequence.Time = time;
 	}
 
 	static T[] Sized<T>( ref T[] buffer, int length )

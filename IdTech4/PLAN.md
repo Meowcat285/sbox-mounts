@@ -4434,90 +4434,144 @@ Run as Phases 1 and 2 were: I plan and review, one Opus subagent per package wri
 7. **3c, Sandbox saves**: researched 2026-12-19, design below ("Design for 3c"), in six packages. The user asked me to go on with the rest of Phase 3 on my own (2026-12-19), so the design wasn't shown to them before the code.
 8. **3d, checkpoints**, on top of 3c.
 
-### Package 3d: checkpoints (2026-12-20; committed, not finished: stopped at an editor hang)
+### Package 3d: checkpoints (2026-12-20; committed)
 
-Status: code written and builds (0 errors, 87 warnings), uncommitted. Single-player checks mostly done. Testing stopped at 16:2x on 2026-12-20 when my editor deadlocked during a level change with checkpoints turned off (see Found on the way). Per the GPU safety rule I saved evidence, closed my processes and stopped using s&box. The profiler hitch, the failure cases, all multiplayer checks and the flatgrass idle check were not run.
+Status: done. The first part is commit 2cef0e74, the rest the commit after it: checkpoints moved to Sandbox's saves folder with the original's title, and a guard in `Doom3WeaponView`. Builds with 0 errors and 87 warnings. User decisions of 2026-12-20: keep Sandbox's respawn on death, list checkpoints in Sandbox's load menu, write none for a map opened from the menu, carry on testing after the deadlock. Solo only and on by default are still unconfirmed.
 
 #### In the original
 
 All read from disassembly of Doom3.exe and the gamex86.dlls, not run, unless marked.
 
-- The map change function starts at 0x455610 (3c6 wrote 0x455620). It sets si_map, calls ExecuteMapChange (0x4544A0), then, if the session's spawn dict has no `devmap` key (0x455651 to 0x455672), builds a save name at 0x450760 from "^3AutoSave:^0 %s" (0x755F7C) and the mapDef's `name` (0x74D0F8) and calls SaveGame (0x452E00) with it. 3c4's "Autosave_<map>" is wrong: the name is "^3AutoSave:^0 <mapDef name>".
+- The map change function starts at 0x455610 (3c6 wrote 0x455620). It sets si_map, calls ExecuteMapChange (0x4544A0), then, if the session's spawn dict has no `devmap` key (0x455651 to 0x455672), builds a save name at 0x450760 from "^3AutoSave:^0 %s" (0x755F7C) and the mapDef's `name` (0x74D0F8), and calls SaveGame (0x452E00) with it. 3c4's "Autosave_<map>" is wrong: the name is "^3AutoSave:^0 <mapDef name>".
 - So the autosave is written after ExecuteMapChange returns, with the new map spawned and the player's carried state applied. How many game frames ExecuteMapChange runs before it returns was not read.
-- The session command handler (0x455810): "map" (sent by target_endLevel) deletes `devmap` (0x455AD2, call 0x6813F0, taken to be idDict Delete, not disassembled) and goes to 0x455610, so it autosaves. "devmap" sets `devmap` 1: no autosave.
+- The session command handler (0x455810): "map" (sent by target_endLevel) deletes `devmap` (0x455AD2, call 0x6813F0, taken to be idDict Delete, not disassembled) and goes on to 0x455610, so it autosaves. "devmap" sets `devmap` to 1, so there's no autosave.
 - Console `map` (0x4565C0) and `devmap` (0x456750) both call StartNewGame (0x455C60) with devmap 1 (0x45669C, 0x45682D; they differ only in the `developer` cvar), and StartNewGame sets `devmap` at 0x455D4F. Neither autosaves. A new game from the main menu (0x459EF9, devmap 0 from 0x459E51, default map game/mars_city1) does autosave.
-- No shipped target_endLevel in base or d3xp maps (42 of them) has a `devmap` key (read from the .map files).
-- Death in single player: the game DLL's player think (base 0x1007BE10, called from 0x10083BED; d3xp 0x100892C2) waits until health <= 0 and either attack after minRespawnTime or maxRespawnTime passed. minRespawnTime is time + `respawn_delay` * 1000 (key at 0x101BB834; def/player.def has 1.7), max is min + 10000 (0x10087215 to 0x1008723B). Then, in single player with g_testDeath 0 (cvar at 0x101E71A8), it sends session command "died".
-- "died" (0x455B82, 0x455B93) unloads the map (0x4527C0) and shows guis/restart.gui (loaded at 0x456D4E). Its buttons (read from base and d3xp pak000): Restart, Load, Main menu.
-- Restart (0x459BAA) loads the autosave of si_map by the same name (0x459BE8 via 0x450760). If that load fails it starts the map anew through 0x455610 (0x459C3F), which writes a new autosave.
+- No shipped target_endLevel in the base or d3xp maps (42 of them) has a `devmap` key (read from the .map files).
+- Death in single player: the game DLL's player think (base 0x1007BE10, called from 0x10083BED; d3xp 0x100892C2) waits until health is 0 or less and either attack is pressed after minRespawnTime or maxRespawnTime has passed. minRespawnTime is time + `respawn_delay` * 1000 (key at 0x101BB834; def/player.def has 1.7), and max is min + 10000 (0x10087215 to 0x1008723B). Then, in single player with g_testDeath 0 (cvar at 0x101E71A8), it sends the session command "died".
+- "died" (0x455B82, 0x455B93) unloads the map (0x4527C0) and shows guis/restart.gui (loaded at 0x456D4E). Its buttons, read from base and d3xp pak000: Restart, Load, Main menu.
+- Restart (0x459BAA) loads the autosave of si_map by the same name (0x459BE8 via 0x450760). If that load fails, it starts the map anew through 0x455610 (0x459C3F), which writes a new autosave.
 - `loadGame` with no argument or "quick" (0x4556D0) loads the quicksave name from #str_07178, not the autosave.
 
 #### What was built
 
-- `Doom3Checkpoints` (new, `Code/Components/Doom3Checkpoints.cs`): writes `doom3/checkpoints/<map>.sav` in the game's data folder through Sandbox's SaveSystem (found by TypeLibrary, as GoldSrc does). Checks Save's result; one log line if Sandbox didn't save, if saving threw, or if the save has no map part (then loading it starts the map from its beginning).
-- ConVar `doom3_checkpoints`, default on. The host's value counts. Only written with nobody else connected, not in the editor's own play, not while `Doom3SaveState.HoldsMap`, not inside a game frame.
-- `Doom3LevelChange`: target_endLevel without a `devmap` key marks the change for a checkpoint. The checkpoint is written in the update that places players in the new map, after that update's game frames, only if the arrived map is the one asked for. Not for `Resume`, a given-up change, or a map started directly (console or menu).
-- ConCmd `doom3_load_checkpoint [map]`: loads the checkpoint of the given or current map. Solo only. One log line each for: missing file, unreadable file, no save system, Sandbox didn't load it. Loading doesn't write a checkpoint.
-- No reload on death. The original shows a restart menu; the mount keeps Sandbox's respawn. See decisions.
-- Fixes asked for first: `GuiWindow.WriteTransition` returns null for a transition whose variable no window has, and the window's other state is still written. `Doom3SaveState` clears `propsGone` with `reloadBy` when the map goes. `Doom3SaveState.WroteMap`, `HasFailed` and `Doom3ScriptSystem.InFrame` added for the checks above.
+- `Doom3Checkpoints` (`Code/Components/Doom3Checkpoints.cs`) writes `saves/doom3-autosave-<map>.sav` in the game's data through Sandbox's SaveSystem, found by TypeLibrary as GoldSrc does. Sandbox's save menu lists every `saves/*.sav` and shows its `Title` and `Timestamp` metadata (read from `SaveMenu.razor` and `SaveSystem.GetFileMetadata`), so the checkpoint sets both. The title is "AutoSave: " plus the mapDef's `name` run through the game's strings (the original's, without its colour codes), for example "AutoSave: Mars City Underground". With no mapDef it uses the map's file name.
+- The session's earlier `Title` and `Timestamp` are put back after the save. No thumbnail is written. A menu thumbnail left at the same path by an earlier menu overwrite is deleted, so it can't show the wrong place.
+- It checks Save's result and logs one line of its own if Sandbox didn't save, if saving threw, or if the save has no map part (then loading it starts the map from its beginning).
+- ConVar `doom3_checkpoints`, default on; the host's value counts. Only written with nobody else connected. Never in the editor's own play, never while `Doom3SaveState.HoldsMap`, never inside a game frame.
+- `Doom3LevelChange`: a target_endLevel with no `devmap` key marks the change for a checkpoint. The checkpoint is written in the update that places players in the new map, after that update's game frames, and only if the map that arrived is the one asked for. None for `Resume`, a change that was given up, or a map started directly (console or Sandbox's menu).
+- ConCmd `doom3_load_checkpoint [map]` loads the checkpoint of the given or current map from the new place. Solo only. One log line each for a missing file, an unreadable file, no save system, and Sandbox not loading it. Loading doesn't write a checkpoint. Checkpoints also load from Sandbox's menu like any save.
+- Death keeps Sandbox's respawn (user, 2026-12-20). Nothing loads a checkpoint on death.
+- Files already in `doom3/checkpoints/` are left alone by the code. Only my tests had written there, and I deleted those files.
+- Fixes asked for first:
+  - `GuiWindow.WriteTransition` returns null for a transition whose variable no window has, and the window's other state is still written.
+  - `Doom3SaveState` clears `propsGone` along with `reloadBy` when the map goes.
+  - Added `Doom3SaveState.WroteMap`, `HasFailed` and `Doom3ScriptSystem.InFrame` for the checks above.
+- `Doom3WeaponView` no longer sets the sequence time before the renderer has its scene model. Setting it then threw a NullReferenceException on the first frame after a checkpoint load, seen once.
 - Saves stay at MapVersion 3: the format didn't change.
 
 #### Changes in play
 
-- After each target_endLevel change in single player, a checkpoint file appears about 3 to 4 s after the trigger (mostly the map load). Nothing on screen.
-- `doom3_load_checkpoint` brings the map back where it was a few frames after spawn, with what the player carried.
+- After each target_endLevel change in single player, an "AutoSave: <map name>" entry appears in Sandbox's save menu, written 1.2 to 4.2 s after the trigger (mostly the map load).
+- `doom3_load_checkpoint`, or the menu entry, brings the map back to where it was a few frames after spawn, with what the player carried.
 
-#### Checked (all run in an editor from the checkout's game folder)
+#### Checked (all run)
 
-- Fix 3 (`doom3_save_map 0`): took and held comm1's shotgun with it at 1, set it to 0, saved, loaded. Shotgun back in the inventory after 344 ms with clip 4, in hand at about 3 s. Not lost: Sandbox's inventory keeps the prefab list and gives it back. No change made.
-- mars_city1 to mc_underground (given shotgun, machinegun, PDA, shells, clips, marine_sop PDA, health 66, armour 40): one checkpoint, 177400 bytes, 4.2 s after the trigger. Map part v3, frame 1525 (spawn frame 1521), 3 threads, 4 events, players and session parts present. Loading it: "goes on from frame 1525, 510 entities changed, 0 gone, 0 made again, 4 events, in 36 ms". Health, armour, weapons, ammo and PDAs the same. The checkpoint file wasn't rewritten by the load.
+Single player, in an editor from the checkout's game folder:
+
+- Fix 3 (`doom3_save_map 0`): took and held comm1's shotgun with the setting at 1, set it to 0, saved and loaded. The shotgun was back in the inventory after 344 ms with clip 4, and in hand at about 3 s. Not lost, because Sandbox's inventory keeps the prefab list and gives it back. No change made.
+- mars_city1 to mc_underground, after giving a shotgun, machinegun, PDA, shells, clips, the marine_sop PDA, health 66 and armour 40:
+  - One checkpoint, 177400 bytes, 4.2 s after the trigger. Map part v3 at frame 1525 (spawn frame 1521), 3 threads, 4 events, players and session parts present.
+  - Loading it: "goes on from frame 1525, 510 entities changed, 0 gone, 0 made again, 4 events, in 36 ms". Health, armour, weapons, ammo and PDAs the same. The load didn't rewrite the file.
 - alphalabs1 to alphalabs2: 136049 bytes, 2.8 s, frame 947. Load: 354 changed, 1 event, 33 ms. Carried things the same.
 - erebus1 to erebus2 (RoE): 164052 bytes, 3.5 s, frame 2079, 5 threads, 3 events. Load: 473 changed, 12 gone, 11 ms. Carried things the same.
-- Continuation test (3c6 tracer, 1500 frames, save and load at frame 0 and frame 4, the checkpoint's frame): recycling2 with level trigger bertchange1, mc_underground, alphalabs2, erebus2. Script calls, threads and events the same on all four (trace lines 1615, 12667, 1599, 2718 each side). Fields differing at some time: 0 on recycling2 and alphalabs2; mc_underground 2 (a rotater's -0.00 vs 0.00 pitch, a shotgun item's smoke timer); erebus2 1 (the same -0.00 rotater). Saves 4.4 to 14.4 ms to write, loads 380 to 509 ms.
-- Chain of 5 level changes with a checkpoint each, one editor (mars_city1, mc_underground, mars_city2, admin, alphalabs1, alphalabs2): 5 checkpoints, 122 to 178 KB. Time to arrive 4050, 2581, 1687, 2293, 2201 ms: no growth. Memory after a forced GC grew each step: managed 1627, 1759, 1866, 1926, 1946 MiB; private 9528 to 10874 MiB; working set 5915 to 6942 MiB. Carried state at the end matched. The control run with checkpoints off hung (below), so whether checkpoints add to the growth is not known.
+- After the move to `saves/`, Sandbox's own metadata and version readers (the ones its menu uses) list every checkpoint with its title, for example "AutoSave: Alpha Labs Sector 2" or "AutoSave: UAC Administration", a timestamp, and save version 2, which is the menu's.
+- Continuation test with the 3c6 tracer: 1500 frames, save and load at frame 0 and at frame 4 (the checkpoint's frame), on recycling2 with level trigger bertchange1, mc_underground, alphalabs2 and erebus2.
+  - Script calls, threads and events were the same on all four (trace lines 1615, 12667, 1599 and 2718 on each side).
+  - Fields that differed at some point: none on recycling2 and alphalabs2; 2 on mc_underground (a rotater's -0.00 vs 0.00 pitch and a shotgun item's smoke timer); 1 on erebus2 (the same -0.00 rotater).
+- Chain of 5 level changes in one editor (mars_city1, mc_underground, mars_city2, admin, alphalabs1, alphalabs2), with readings taken 2 minutes after each change:
+
+  | | Arrival times | Managed memory | Private memory |
+  |---|---|---|---|
+  | Checkpoints on | 3.9, 2.3, 1.7, 2.5, 2.4 s | 1587, 1690, 1684, 1679, 1676 MiB | 7.7 to 8.9 GiB |
+  | Checkpoints off | 2.9, 2.3, 1.7, 2.2, 2.4 s | 1664, 1745, 1719, 1717, 1700 MiB | 8.3 to 9.0 GiB |
+
+  Neither arrival time nor managed memory grows, with or without checkpoints. Writing the same checkpoint 8 times in a row didn't grow managed memory past one 30 MiB step. The growth in the first chain (1627 to 1946 MiB) came from reading 3 s after arrival, before the previous map had gone. Carried state at the end matched.
+- Fallbacks, each loaded with `doom3_load_checkpoint`:
+  - Missing: "there's no checkpoint of mars_city1".
+  - Cut-off JSON: "the checkpoint of zz_json can't be read: ...", and nothing is loaded.
+  - Doom 3 state cut short: Sandbox loads the scene, then "the save's state can't be read, so it's ignored", and the map starts from its beginning.
+  - Map part version 99: "the map starts from its beginning, as the save's state of it can't be used: it has version 99, and this version of the mount reads 3".
+  - Each case gave one mount line, besides the usual "map gone" script line.
+- Save returning false: made the checkpoint file read-only and wrote it. Sandbox logged "Failed to write save file ..." and the mount logged "Sandbox didn't save the checkpoint of game/alphalabs4". The file was unchanged. Written again once writable.
+- Multiplayer, from sbox_run with the mount built there:
+  - Host alone, mars_city1 to mc_underground: one checkpoint.
+  - A client joined after it. `doom3_load_checkpoint` on the host was refused with "checkpoints are only loaded by the host with nobody else connected".
+  - With the client connected, mc_underground to mars_city2 wrote no checkpoint (file time unchanged), and the client followed ("the host changed its map ...").
+  - A late joiner came in. Host against each client: 2439 entities, 0 still and differing. No exceptions or errors in any log in the test window.
+  - The only differences are the moveable laptops' GUIs (and their 9 items), which clients don't have. mars_city2 started directly, with no level change, shows the same gap, so it's older than 3d (see Found on the way).
+- Flatgrass, host + 2 clients: 0 mount RPCs on all three, no files written in the data folder, per-frame cost 195, 277 and 228 ns.
 - Build: 0 errors, 87 warnings.
 
 #### Size and time
 
-- Checkpoint files 122 to 178 KB on the maps tried.
-- Written 2.8 to 4.2 s after the trigger. The hitch of writing one was not measured with the profiler (testing stopped first). The tracer's own map-part writes took 4 to 15 ms, but a checkpoint also writes the players and session parts and the whole Sandbox scene.
+- Checkpoint files are 120 to 198 KB on the maps tried.
+- Written 1.2 to 4.2 s after the trigger.
+- Engine profiler, scope `Doom3Checkpoints.Write`: 146 ms for the first write in a process, then 32 and 52 ms. Each lies in the frame that places players, which already takes 212 to 268 ms and follows a 1 to 2 s load frame. A player sees one hitch at arrival either way. The checkpoint adds about 15 to 20% to that frame once warm.
 
 #### Found on the way
 
-- Editor deadlock (engine, not the mount): in the checkpoints-off control chain, the level change mc_underground to mars_city2 froze the editor. The main thread was in `Scene.ProcessDeletes` -> `WorldPanel.OnDisabled` -> `GpuBuffer.Dispose` -> `Device.QueueSubmit`, waiting for a lock. While waiting, `ExpirableSynchronizationContext.Wait` ran queued continuations, one of which was `MapInstance.LoadMapAsync` -> `Scene.Destroy` -> `JoinRenderThread` -> `StopKeepPresenting`, which waits on another lock held by the frame thread, itself waiting in `Device.Submit`. No graphics errors, live kernel events or display driver events. CPU idle, process "responding" to Windows. Evidence in `scratchpad\3d\evidence\` (hang1_stacks.txt, hang1.nettrace, hang1_sbox-dev.log). Checkpoints were off, so this is not caused by 3d. Same run passed with checkpoints on minutes before.
-- A save taken at the spawn frame (frame 0) can save differently when written again right after loading (recycling2, mc_underground: GUI `matcolor` values from transitions that haven't had their first update). Traces still matched. At frame 4, where checkpoints are written, saved-again was the same on all four maps.
+- Editor deadlock (engine, not the mount), once in two tries. In the first checkpoints-off chain, the level change mc_underground to mars_city2 froze the editor.
+  - The main thread was in `Scene.ProcessDeletes`, then `WorldPanel.OnDisabled`, `GpuBuffer.Dispose` and `Device.QueueSubmit`, waiting for a lock.
+  - While it waited, `ExpirableSynchronizationContext.Wait` ran a queued `MapInstance.LoadMapAsync` continuation, then `Scene.Destroy`, `JoinRenderThread` and `StopKeepPresenting`. That waits on a lock held by the frame thread, which is itself waiting in `Device.Submit`.
+  - No graphics errors, live kernel events or display driver events.
+  - The same change passed on the second checkpoints-off run and on both checkpoints-on runs. Not reproduced.
+  - Evidence in `scratchpad\3d\evidence\` (hang1_stacks.txt, hang1.nettrace, hang1_sbox-dev.log). Worth an engine report: a lock wait pumps the sync context, which can run code that waits on another lock.
+- Clients have no GUIs on moveable laptops (mars_city2, 8 laptops). This is already the case before 3d: the map started directly shows it too.
+- A save taken at the spawn frame (frame 0) can come out different when written again right after loading (recycling2, mc_underground: GUI `matcolor` from transitions that haven't had their first update yet). Traces still matched. At frame 4, where checkpoints are written, the saved-again state was the same on all four maps.
 - After a checkpoint load the PDA shows `r` (3c1's known gap).
 - 3c6's map change address is 0x455610, not 0x455620.
+- mars_city1 and mars_city2 share the mapDef name "Mars City", so their checkpoints have the same title in the menu, as the original's autosaves would.
 
 #### Known defects
 
-- Checkpoints aren't in Sandbox's load menu: it lists `saves/*.sav` only. Load them with `doom3_load_checkpoint`.
-- Memory grows across a chain of level changes (about 300 MiB managed over 5 changes); cause not found.
+- Checkpoints have no thumbnail in the menu (it shows its placeholder).
+- The first checkpoint write in a process takes about 146 ms.
 
 #### Not tested
 
-- Profiler hitch of writing a checkpoint, and whether players see it.
-- Old checkpoints: other map version, spoilt JSON, spoilt Doom 3 state, missing file. The code paths exist; none was run.
-- Save returning false (e.g. host change).
-- Host + 1 client through a level change (no checkpoint, no errors, same as 3c6), a client joining after a solo checkpoint, `doom3_load_checkpoint` refused with others connected. The mount is built into `sbox_run\mounts` and `scratchpad\3d\mpr\mp3d.sh` is ready but was never run.
-- Flatgrass with host + 2 clients: 0 mount RPCs, no files written, per-frame cost.
-- Chain with checkpoints off as the memory control.
-- Death in the mount (Sandbox respawn) with checkpoints on.
+- Death with checkpoints on (nothing on death was changed).
+- A checkpoint loaded from Sandbox's menu by clicking it. It goes through the same `SaveSystem.Load` as `doom3_load_checkpoint`, and the menu's readers were checked.
+- A dedicated server.
 
 #### Test tools
 
-In `scratchpad\3d\`: `mp\ed.sh`, `run.sh`, `sand.sh`; `mp\cs\endl.cs` (fire target_endLevel, report the checkpoint), `loadcp.cs`, `keep1.cs`, `chain.cs` (N level changes with times and memory), `cpsw.cs` (turn checkpoints on or off); `mp\cpinfo.py <map>` (parts of a checkpoint); `mp\mcp4` and `cont.sh` with the 3c6 tracer copied to `tracer\`; `mpr\` (3c6 multiplayer tools pointed at 3d, plus `mp3d.sh`, `cs\cps.cs`, `cs\lcp.cs`); `exe\` (dumpbin listings, `refsd.py` string xrefs); `out\` (continuation logs); `evidence\` (hang).
+All in `scratchpad\3d\`:
+
+- `mp\`:
+  - `ed.sh`, `run.sh`, `sand.sh`.
+  - `cs\endl.cs`: fire target_endLevel and report the checkpoint.
+  - `cs\lcpn.cs`: load a checkpoint by name and wait.
+  - `cs\chain.cs`: N level changes, with times and memory after 2 minutes each.
+  - `cs\cpsw.cs`: turn checkpoints on or off.
+  - `cs\rofail.cs`: write to a read-only checkpoint.
+  - `cs\wleak.cs`: repeated writes against memory.
+  - `cs\menu.cs`: what Sandbox's menu reads for each save.
+  - `cs\keep1.cs`.
+  - `spoilcp.py`: spoilt copies of a checkpoint.
+  - `cpinfo.py <map>`: the parts of a checkpoint and its metadata.
+  - `mcp4` and `cont.sh`, with the 3c6 tracer copied to `tracer\`.
+- `mpr\`: 3c6's multiplayer tools pointed at 3d, plus `mp3d.sh` (solo checkpoint, client joins, load refused, level change with the client, late joiner), `cs\cps.cs` and `cs\lcp.cs`.
+- `exe\`: dumpbin listings and `refsd.py` string xrefs.
+- `out\`: continuation logs, chain results and profiler summaries.
+- `evidence\`: the deadlock.
 
 #### Decisions for the user
 
-1. Checkpoints only when playing alone (as built)? GoldSrc does the same.
+1. Checkpoints only when playing alone (as built, GoldSrc's rule)?
 2. `doom3_checkpoints` on by default?
-3. Death: the original unloads the map and shows a restart menu whose Restart loads the autosave (or starts the map anew if there is none). The mount keeps Sandbox's respawn. Add a restart screen, a reload-on-death option, or leave it?
-4. Write checkpoints under `saves/` so Sandbox's load menu shows them?
-5. A map opened from Sandbox's menu is treated like console `map` (no checkpoint). The original's main-menu new game does autosave. Should a map opened from the menu write one?
-6. Whether to keep testing after the engine deadlock, given the GPU-hang rule (this one was a lock deadlock, not a device fault).
+3. A thumbnail for the menu entry? It would need a camera render at arrival, adding to the arrival hitch.
 
-**Review** (mine): I read the whole diff and the new `Doom3Checkpoints.cs`, built it (0 errors, 87 warnings) and saw no process of the agent's left; only the user's s&box runs. The three small fixes from my 3c6 review are in. The test results and the Doom3.exe readings above are the agent's; I reran none. Per the hang rule no s&box test runs again this session; what's left is listed under Not run.
+**Review** (mine): I read both rounds' diffs and `Doom3Checkpoints.cs` whole, built it (0 errors, 87 warnings) and saw no process of the agent's left; only the user's s&box runs. The test results and the Doom3.exe readings above are the agent's; I reran none. The user decided on 2026-12-20: Sandbox's respawn on death, checkpoints listed in Sandbox's load menu, none for maps opened from that menu, and testing went on after the deadlock. Solo only and on by default are still to be confirmed.
 
 ### Package 3c6: loading with other players, then on by default (2026-12-20; committed)
 
