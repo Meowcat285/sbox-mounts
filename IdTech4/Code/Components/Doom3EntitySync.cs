@@ -668,7 +668,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	// ---- What's being compared
 
 	/// <summary>The nearest map entity that it's under, which is what it's bound to, or null.</summary>
-	static Doom3Entity MasterOf( GameObject go )
+	internal static Doom3Entity MasterOf( GameObject go )
 	{
 		for ( var at = go.Parent; at.IsValid() && at != at.Scene; at = at.Parent )
 			if ( at.Components.Get<Doom3Entity>() is { Number: >= 0 } master )
@@ -810,6 +810,27 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 		queuedKeys[(number, key)] = changes.Count;
 		changes.Add( new Change( KeyTag, number, false, 0 ) { Text = key, Path = value } );
+	}
+
+	/// <summary>
+	/// What was done to an entity since it spawned, for a save: the keys set since and the model it was given (null if none
+	/// was), and whether it has moved or been bound to something else since. Not told of a network object, which physics moves.
+	/// </summary>
+	internal (IReadOnlyDictionary<string, string> Keys, string Model, bool Moved) ChangesOf( Doom3Entity entity )
+	{
+		// A disabled one isn't registered, but what was done to it is still known.
+		if ( !tracked.TryGetValue( entity.Number, out var t ) || t.Entity is not null && t.Entity != entity )
+			return default;
+		var (master, position, rotation) = Placement( entity );
+		return (t.SetKeys, t.Model, !t.Networked && t.HasSpawn && (master != t.SpawnMaster || !position.Equals( t.SpawnPosition ) || !rotation.Equals( t.SpawnRotation )));
+	}
+
+	/// <summary>Hides or shows an entity as a save has it, itself only: the other doors of its team have records of their own.</summary>
+	internal void RestoreHidden( Doom3Entity entity, bool hidden )
+	{
+		Doom3EntityEvents.SetHidden( entity, hidden );
+		Track( entity.Number ).Hidden = hidden ? 1 : 0;
+		Queue( new Change( HiddenTag, entity.Number, hidden, 0 ) );
 	}
 
 	/// <summary>The host is about to remove an entity: clients remove theirs.</summary>

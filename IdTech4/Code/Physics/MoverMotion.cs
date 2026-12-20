@@ -254,6 +254,56 @@ public sealed class MoverMotion
 
 	float LinearEndTime => Spline is not null ? Spline.EndTime : LinearMotion.EndTime;
 
+	/// <summary>Everything of it that changes as it moves, for a save (see <see cref="IDoom3Saved"/>).</summary>
+	internal void KeepState( Doom3StateFields state )
+	{
+		Extrapolate Curve( string name, Extrapolate curve ) => new(
+			(Extrapolation)state.Value( name, (int)curve.Type ), state.Value( $"{name}Start", curve.StartTime ), state.Value( $"{name}Duration", curve.Duration ),
+			state.Value( $"{name}Base", curve.Base ), state.Value( $"{name}Speed", curve.Speed ) );
+		Movement Stages( string name, Movement of ) => new()
+		{
+			Stage = (Stage)state.Value( name, (int)of.Stage ), Accel = state.Value( $"{name}Accel", of.Accel ), Linear = state.Value( $"{name}Linear", of.Linear ),
+			Decel = state.Value( $"{name}Decel", of.Decel ), Velocity = state.Value( $"{name}Velocity", of.Velocity ),
+		};
+
+		Origin = state.Value( "origin", Origin );
+		Angles = state.Value( "angles", Angles );
+		Time = state.Value( "time", Time );
+		Speed = state.Value( "speed", Speed );
+		MoveTime = state.Value( "moveTime", MoveTime );
+		AccelTime = state.Value( "accelTime", AccelTime );
+		DecelTime = state.Value( "decelTime", DecelTime );
+		DestPosition = state.Value( "destPosition", DestPosition );
+		DestAngles = state.Value( "destAngles", DestAngles );
+		MoveWaiting = state.Value( "moveWaiting", MoveWaiting );
+		RotateWaiting = state.Value( "rotateWaiting", RotateWaiting );
+		UseSplineAngles = state.Value( "useSplineAngles", UseSplineAngles );
+		lastCommand = (Command)state.Value( "command", (int)lastCommand );
+		LinearMotion = Curve( "linear", LinearMotion );
+		AngularMotion = Curve( "angular", AngularMotion );
+		// No curve's type is 0.
+		var prior = Curve( "priorLinear", priorLinear ?? default );
+		priorLinear = prior.Type == 0 ? null : prior;
+		prior = Curve( "priorAngular", priorAngular ?? default );
+		priorAngular = prior.Type == 0 ? null : prior;
+		move = Stages( "move", move );
+		rotation = Stages( "rotation", rotation );
+		stopRotation = state.Value( "stopRotation", stopRotation );
+
+		// The path's points rather than the entity it's from, which may be gone by now.
+		var culture = System.Globalization.CultureInfo.InvariantCulture;
+		var points = state.Value( "spline", Spline is null ? null : string.Join( ' ', Spline.Points.SelectMany( x => new[] { x.x, x.y, x.z } ).Select( x => x.ToString( "R", culture ) ) ) );
+		var started = Spline?.Started ?? default;
+		started = (state.Value( "splineTime", started.Time ), state.Value( "splineMoveTime", started.MoveTime ), state.Value( "splineAccelTime", started.AccelTime ), state.Value( "splineDecelTime", started.DecelTime ));
+		if ( !state.IsReading )
+			return;
+		Spline = null;
+		if ( points is null )
+			return;
+		Spline = SplineMotion.FromPoints( points.Split( ' ' ).Select( x => float.Parse( x, culture ) ).Chunk( 3 ).Select( x => new Vector3( x[0], x[1], x[2] ) ) );
+		Spline.Start( started.Time, started.MoveTime, started.AccelTime, started.DecelTime );
+	}
+
 	/// <summary>
 	/// Where it is at a game time between frames: on the stage's curve, and past the stage's end on at the speed the stage
 	/// ends with, which is the speed the next stage (started at the next frame) starts with. Not the game's: for placing

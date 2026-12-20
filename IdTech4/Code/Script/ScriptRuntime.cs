@@ -74,6 +74,9 @@ public sealed partial class ScriptRuntime
 	/// <summary>Game time, in seconds, of the frame being run.</summary>
 	public double Time { get; private set; }
 
+	/// <summary>The host's clock was set to another time, between frames.</summary>
+	internal void SetTime( double time ) => Time = time;
+
 	/// <summary>How many frames have run.</summary>
 	public long Frame { get; private set; }
 

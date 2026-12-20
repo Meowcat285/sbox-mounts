@@ -305,6 +305,11 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( Scene.IsEditor )
 			return;
+		if ( IsHeld )
+		{
+			lastStepAt = -1;
+			return;
+		}
 		if ( physics.Count == 0 && !HasContent )
 		{
 			// Time dropped with nothing of Doom 3's here is nobody's: counting starts again with the first step that has some.
@@ -374,6 +379,39 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>The game frames counted so far, which clients take from the host.</summary>
 	internal long Frame => frame;
 
+	/// <summary>The save that a map is to be put back from, if one is (see <see cref="Hold"/>).</summary>
+	Doom3SaveState holder;
+
+	/// <summary>Whether game time stands still until a map is as its save has it: no game frame runs and no trigger goes off.</summary>
+	internal bool IsHeld => holder.IsValid() && holder.HoldsMap;
+
+	/// <summary>
+	/// On the host, as a save is loaded and before its map is there: game time stands still from now on, at the frame that map
+	/// started in, as what its entities play from their spawn starts by the clock. It goes on once the save doesn't hold the
+	/// map any more, which its going away counts as.
+	/// </summary>
+	internal void Hold( Doom3SaveState save, long atFrame )
+	{
+		holder = save;
+		SetClock( atFrame );
+	}
+
+	/// <summary>On the host: the game frames counted so far become a save's. Not inside a frame.</summary>
+	internal void SetClock( long to )
+	{
+		frame = to;
+		time = frame * FrameTime;
+		accumulated = 0;
+		frameAt = GameClock( Time.NowDouble );
+		// What movers are placed by for physics steps and drawing starts again from here.
+		physicsClock.Reset();
+		stepTimes = default;
+		stepDelta = 0;
+		// They outlive a load, and a thread started at a later time than now would wait for it to come.
+		foreach ( var runtime in runtimes.Values )
+			runtime.SetTime( time );
+	}
+
 	/// <summary>
 	/// The game frames counted so far and the scene time the last of them was reached at, which the host sends clients. The
 	/// time is scene time (with the dropped physics time added back, see <see cref="droppedTime"/>), which clients compare
@@ -402,6 +440,14 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			UpdateDropShare( Time.Delta );
 		else
 			ContentGone();
+		if ( IsHeld )
+		{
+			// Scene time goes by without it.
+			accumulated = 0;
+			frameAt = GameClock( Time.NowDouble );
+			holder.PutMapBack();
+			return;
+		}
 		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && PostedEvents.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
 		{
 			CountIdleFrames( dropped );
@@ -1284,12 +1330,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// kept as they are, so the game clock has to be the save's, and every entity of the save has to be there under its
 	/// number. Throws if it can't be done, and then nothing has changed.
 	/// </summary>
-	internal void RestoreScripts( Doom3Entity world, JsonObject saved )
+	internal void RestoreScripts( Doom3Entity world, JsonObject saved ) => PrepareScripts( world, saved )();
+
+	/// <summary>The first half of <see cref="RestoreScripts"/>: throws if it can't be done, else gives what does it, which can't fail.</summary>
+	internal Action PrepareScripts( Doom3Entity world, JsonObject saved )
 	{
 		if ( inFrame )
 			throw new ScriptStateException( "a game frame is running: the scripts' state can only be put back between frames" );
 		var runtime = RuntimeFor( world ) ?? throw new ScriptStateException( $"the scripts of {world.Mount} don't compile" );
-		runtime.Restore( saved, new Doom3ScriptNames( world, this ) );
+		return runtime.Prepare( saved, new Doom3ScriptNames( world, this ) );
 	}
 
 	/// <summary>The runtime of an entity's mount in this scene if one was made, without making it.</summary>

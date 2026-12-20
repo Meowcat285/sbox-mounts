@@ -69,10 +69,16 @@ public sealed partial class ScriptRuntime
 	/// Put back a state that <see cref="Write"/> gave, in place of all of this runtime's. The entities it names have to be
 	/// there. Throws a <see cref="ScriptStateException"/> if it can't be used, and then nothing has changed.
 	/// </summary>
-	public void Restore( JsonObject state, IScriptStateNames names )
+	public void Restore( JsonObject state, IScriptStateNames names ) => Prepare( state, names )();
+
+	/// <summary>
+	/// The first half of <see cref="Restore"/>: throws if the state can't be used, else gives what puts it back, which can't
+	/// fail. To be called before the next game frame.
+	/// </summary>
+	public Action Prepare( JsonObject state, IScriptStateNames names )
 	{
 		CheckBetweenFrames();
-		new StateReader( this, names ).Read( state );
+		return new StateReader( this, names ).Read( state );
 	}
 
 	void CheckBetweenFrames()
@@ -343,7 +349,8 @@ public sealed partial class ScriptRuntime
 		ScriptEntity[] removed;
 		readonly Dictionary<ScriptFunction, string> hashes = [];
 
-		public void Read( JsonObject state )
+		/// <summary>Reads all of a state, or throws, and gives what puts it in place of the runtime's.</summary>
+		public Action Read( JsonObject state )
 		{
 			if ( state is null )
 				throw new ScriptStateException( "there's no script state" );
@@ -389,23 +396,26 @@ public sealed partial class ScriptRuntime
 			var present = names.Entities.ToArray();
 
 			// Everything could be read, and the host isn't asked for anything more: from here on nothing can fail.
-			foreach ( var old in runtime.threads )
-				old.IsDone = true;
-			runtime.threads.Clear();
-			runtime.threads.AddRange( threads );
-			runtime.threadsByNumber.Clear();
-			foreach ( var (number, thread) in byNumber )
-				runtime.threadsByNumber[number] = thread;
-			globals.CopyTo( runtime.Globals, 0 );
-			runtime.Time = time;
-			runtime.Frame = frame;
-			runtime.nextThread = nextThread;
-			runtime.scheduled = scheduled;
-			foreach ( var entity in present )
-				if ( !entities.ContainsKey( entity ) )
-					entity.SetState( null, [], [] );
-			foreach ( var (entity, (type, fields, signals)) in entities )
-				entity.SetState( type, fields, signals );
+			return () =>
+			{
+				foreach ( var old in runtime.threads )
+					old.IsDone = true;
+				runtime.threads.Clear();
+				runtime.threads.AddRange( threads );
+				runtime.threadsByNumber.Clear();
+				foreach ( var (number, thread) in byNumber )
+					runtime.threadsByNumber[number] = thread;
+				globals.CopyTo( runtime.Globals, 0 );
+				runtime.Time = time;
+				runtime.Frame = frame;
+				runtime.nextThread = nextThread;
+				runtime.scheduled = scheduled;
+				foreach ( var entity in present )
+					if ( !entities.ContainsKey( entity ) )
+						entity.SetState( null, [], [] );
+				foreach ( var (entity, (type, fields, signals)) in entities )
+					entity.SetState( type, fields, signals );
+			};
 		}
 
 		ScriptThread Thread( JsonObject saved )

@@ -141,6 +141,13 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		return found;
 	}
 
+	/// <summary>The number that the next entity made gets, or 0 before the first. Set from a save, for the map it's of.</summary>
+	internal int Next
+	{
+		get => nextNumber;
+		set => nextNumber = Math.Max( value, live.Keys.DefaultIfEmpty( -1 ).Max() + 1 );
+	}
+
 	/// <summary>
 	/// A number past the map's entities and every one given before in this session. Outside a single map (none in the scene,
 	/// or several) numbers start at <see cref="OutsideMapNumbers"/>: numbered from just past what's there, a map loaded later

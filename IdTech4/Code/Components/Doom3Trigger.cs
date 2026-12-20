@@ -6,8 +6,17 @@ namespace IdTech4;
 /// disabled trigger can't be touched but can still be activated. Hiding doesn't change that (idTrigger has idEntity::Hide,
 /// 0x10024320). Only the host's state matters: clients' triggers never go off.
 /// </summary>
-public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents
+public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Saved
 {
+	string IDoom3Saved.StateName => "trigger";
+
+	void IDoom3Saved.KeepState( Doom3StateFields state ) => KeepState( state );
+
+	private protected virtual void KeepState( Doom3StateFields state ) => Touchable = state.Value( "touchable", Touchable );
+
+	/// <summary>Whether triggers may go off here: on the host, and not while the map waits to be put back from a save.</summary>
+	private protected bool GoesOff => Doom3EntitySync.IsAuthority && Scripts is not { IsHeld: true };
+
 	/// <summary>Whether touching it does anything (the trigger contents).</summary>
 	[Property] public bool Touchable { get; set; } = true;
 
@@ -124,6 +133,14 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		waitingForFirst = TriggerFirst;
 	}
 
+	private protected override void KeepState( Doom3StateFields state )
+	{
+		Init();
+		base.KeepState( state );
+		waitingForFirst = state.Value( "waitingForFirst", waitingForFirst );
+		nextTriggerTime = state.Value( "nextTriggerTime", nextTriggerTime );
+	}
+
 	void ITriggerListener.OnTriggerEnter( GameObject other ) => touching.Enter( other );
 
 	void ITriggerListener.OnTriggerExit( GameObject other ) => touching.Exit( other );
@@ -132,7 +149,7 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 	{
 		// Only the host's triggers go off; what they do reaches clients from there. The game touches it for every entity
 		// in it each frame; all but the first are then before its next trigger time.
-		if ( !Touchable || !Doom3EntitySync.IsAuthority || touching.IsEmpty )
+		if ( !Touchable || touching.IsEmpty || !GoesOff )
 			return;
 		// From a copy, as a touch can change the set (a player leaving through a teleport).
 		foreach ( var player in touching.Now() )
@@ -242,6 +259,13 @@ public sealed class Doom3CountTrigger : Doom3TriggerBase, IDoom3Activatable
 	int count;
 	bool spent;
 
+	private protected override void KeepState( Doom3StateFields state )
+	{
+		base.KeepState( state );
+		count = state.Value( "count", count );
+		spent = state.Value( "spent", spent );
+	}
+
 	public void Activate( GameObject activator )
 	{
 		if ( !Doom3EntitySync.IsAuthority || spent || Count < 0 || ++count < Count )
@@ -292,6 +316,14 @@ public sealed class Doom3TimerTrigger : Doom3TriggerBase, IDoom3Activatable
 		on = StartOn;
 		if ( on )
 			Scripts?.Post( this, Delay, Doom3PostedEvents.Timer );
+	}
+
+	private protected override void KeepState( Doom3StateFields state )
+	{
+		// What that posts is replaced by the save's events.
+		OnStart();
+		base.KeepState( state );
+		on = state.Value( "on", on );
 	}
 
 	internal void Timer()
@@ -348,9 +380,15 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 
 	protected override void SetTouchable( bool touchable ) => On = touchable;
 
+	private protected override void KeepState( Doom3StateFields state )
+	{
+		base.KeepState( state );
+		On = state.Value( "on", On );
+	}
+
 	protected override void OnFixedUpdate()
 	{
-		if ( !On || !Doom3EntitySync.IsAuthority || Entity is not { } entity || entity.Key( "call" ) is not { Length: > 0 } function )
+		if ( !On || !GoesOff || Entity is not { } entity || entity.Key( "call" ) is not { Length: > 0 } function )
 			return;
 		var box = Box.Transform( WorldTransform );
 		var seen = this.seen;
@@ -430,8 +468,20 @@ public sealed class Doom3UnfinishedTrigger : Doom3TriggerBase, IDoom3Activatable
 /// </para>
 /// </summary>
 [Title( "Doom 3 Rotating" ), Category( "Doom 3" ), Icon( "autorenew" )]
-public sealed class Doom3Rotating : Component, IDoom3Activatable
+public sealed class Doom3Rotating : Component, IDoom3Activatable, IDoom3Saved
 {
+	string IDoom3Saved.StateName => "rotating";
+
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		OnStart();
+		var angles = state.Value( "placed", new Vector3( placed.pitch, placed.yaw, placed.roll ) );
+		placed = new Angles( angles.x, angles.y, angles.z );
+		on = state.Value( "on", on );
+		turned = state.Value( "turned", turned );
+		turnedAt = state.Value( "turnedAt", turnedAt );
+	}
+
 	/// <summary>Degrees a second about pitch, yaw and roll.</summary>
 	[Property] public Angles Speed { get; set; } = new( 0, 100, 0 );
 	[Property] public bool StartOn { get; set; } = true;

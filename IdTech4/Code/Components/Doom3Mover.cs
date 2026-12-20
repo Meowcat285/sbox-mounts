@@ -16,7 +16,7 @@ namespace IdTech4;
 /// </para>
 /// </summary>
 [Title( "Doom 3 Mover" ), Category( "Doom 3" ), Icon( "open_with" )]
-public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Physics
+public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Physics, IDoom3Saved
 {
 	void IDoom3Physics.RunPhysics( int time ) => RunPhysics( time );
 	bool IDoom3Physics.RunsEverywhere => RunsEverywhere;
@@ -109,6 +109,49 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 			if ( elevator is not null )
 				motion.MoveDone = elevator.DoneMoving;
 		}
+		appliedPosition = LocalPosition;
+		appliedRotation = LocalRotation;
+	}
+
+	/// <summary>Whether something else placed it since its last frame (see <see cref="CatchUp"/>).</summary>
+	bool PlacedElsewhere => LocalPosition != appliedPosition || LocalRotation != appliedRotation;
+
+	/// <summary>
+	/// Where the last game frame had it, as it's drawn somewhere else between them (<see cref="PlaceForDrawing"/>). Null if
+	/// something else placed it since: then it's where it is.
+	/// </summary>
+	internal (Vector3 Position, Rotation Rotation)? FramePlace
+	{
+		get
+		{
+			if ( motion is null || PlacedElsewhere )
+				return null;
+			var rotation = RotationOf( motion.Angles );
+			// Where it already is as good as there, the frame left it alone.
+			return (LocalPosition == motion.Origin ? LocalPosition : motion.Origin, LocalRotation == rotation ? LocalRotation : rotation);
+		}
+	}
+
+	string IDoom3Saved.StateName => "mover";
+
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		Init();
+		motion.KeepState( state );
+		// Its next frame carries on from where it was placed, which it knows by the place it had itself.
+		bool elsewhere = state.Value( "placedElsewhere", PlacedElsewhere );
+		var position = state.Value( "lastPosition", elsewhere ? appliedPosition : default );
+		var rotation = state.Value( "lastRotation", elsewhere ? appliedRotation : default );
+		if ( !state.IsReading )
+			return;
+		placedForPhysics = false;
+		if ( elsewhere )
+		{
+			(appliedPosition, appliedRotation) = (position, rotation);
+			return;
+		}
+		LocalPosition = motion.Origin;
+		LocalRotation = RotationOf( motion.Angles );
 		appliedPosition = LocalPosition;
 		appliedRotation = LocalRotation;
 	}

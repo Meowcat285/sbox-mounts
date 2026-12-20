@@ -222,10 +222,14 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 /// to a mover, which carries it into triggers. Runs on the host.
 /// </summary>
 [Title( "Doom 3 Activator" ), Category( "Doom 3" ), Icon( "ads_click" )]
-public sealed class Doom3Activator : Component, IDoom3Activatable
+public sealed class Doom3Activator : Component, IDoom3Activatable, IDoom3Saved
 {
 	[Property] public bool On { get; set; } = true;
 	[Property] public bool StayOn { get; set; }
+
+	string IDoom3Saved.StateName => "activator";
+
+	void IDoom3Saved.KeepState( Doom3StateFields state ) => On = state.Value( "on", On );
 
 	const float HalfSize = 4;
 
@@ -235,7 +239,7 @@ public sealed class Doom3Activator : Component, IDoom3Activatable
 
 	protected override void OnFixedUpdate()
 	{
-		if ( !On || !Doom3EntitySync.IsAuthority )
+		if ( !On || !Doom3EntitySync.IsAuthority || Doom3ScriptSystem.Get( Scene ) is { IsHeld: true } )
 			return;
 		var box = new BBox( WorldPosition - new Vector3( HalfSize ), WorldPosition + new Vector3( HalfSize ) );
 		bool touched = false;

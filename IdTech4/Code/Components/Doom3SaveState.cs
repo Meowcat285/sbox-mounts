@@ -26,18 +26,18 @@ namespace IdTech4;
 /// <c>players</c>, by SteamID. Sandbox gives players their weapons itself, new ones, so clips, ammo, the weapon in hand,
 /// the soul cube's health and powers come from here. dhewm3 has all of these as they were after <c>loadgame</c>, powerups
 /// with the time they had left (2026-12-19: mc_underground and Resurrection of Evil's erebus1). The map itself starts from
-/// its beginning.
+/// its beginning, unless there's a <c>map</c> too (see <see cref="SavesMap"/>).
 /// </para>
 /// </remarks>
 [Title( "Doom 3 Save State" ), Hide]
-public sealed class Doom3SaveState : Component
+public sealed partial class Doom3SaveState : Component
 {
 	const string Header = "doom3-save";
 	const int Version = 1;
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeRestore = new( "Doom3SaveState.Restore" );
 
-	/// <summary>What a load brought, until its map has started.</summary>
+	/// <summary>What a load brought, until its map has started, or is as it was. A save made until then has this again.</summary>
 	JsonObject waiting;
 
 	/// <summary>
@@ -89,6 +89,7 @@ public sealed class Doom3SaveState : Component
 			// A load doesn't bring the flag back, and the map starts seconds later: a client let in before that would be sent this.
 			Flags |= ComponentFlags.NotNetworked;
 			waiting = Parse( value );
+			HoldMap();
 		}
 	}
 
@@ -126,7 +127,8 @@ public sealed class Doom3SaveState : Component
 		{
 			try
 			{
-				parts[name] = write();
+				if ( write() is { } part )
+					parts[name] = part;
 			}
 			catch ( Exception ex )
 			{
@@ -138,6 +140,8 @@ public sealed class Doom3SaveState : Component
 		bool arriving = Doom3LevelChange.Get( Scene ) is { IsChanging: true };
 		Part( "session", WriteSession );
 		Part( "players", () => WritePlayers( arriving ) );
+		if ( !arriving )
+			Part( "map", WriteMap );
 		return new JsonObject { ["map"] = Instance?.MapName, ["arriving"] = arriving, ["parts"] = parts };
 	}
 
@@ -160,7 +164,7 @@ public sealed class Doom3SaveState : Component
 		if ( !string.Equals( map, instance.MapName, StringComparison.OrdinalIgnoreCase ) )
 		{
 			Log.Warning( $"Doom 3: the save's state is of {map ?? "no map"}, not {instance.MapName}, so it's ignored" );
-			state.waiting = null;
+			state.waiting = state.map = null;
 		}
 		else if ( (bool?)state.waiting["arriving"] == true )
 			Doom3LevelChange.Get( state.Scene )?.Resume( instance );
@@ -169,7 +173,8 @@ public sealed class Doom3SaveState : Component
 
 	/// <summary>
 	/// On the host, once the map has its time and before its scripts and level triggers start: the session gets what was
-	/// saved, and the players get theirs as soon as they're there.
+	/// saved, and the players get theirs as soon as they're there. The map itself is put back a little later, with everything
+	/// in it started (see <see cref="PutMapBack"/>).
 	/// </summary>
 	internal void Restore()
 	{
@@ -177,7 +182,8 @@ public sealed class Doom3SaveState : Component
 			return;
 		using var _ = ScopeRestore.Start();
 		var parts = waiting["parts"] as JsonObject;
-		waiting = null;
+		if ( map is null )
+			waiting = null;
 		waitingPlayers.Clear();
 		seen.Clear();
 		void Part( string name, Action<JsonNode> read )
@@ -204,7 +210,11 @@ public sealed class Doom3SaveState : Component
 		foreach ( var state in world.Scene.GetAllComponents<Doom3SaveState>().Where( x => x.world == world ).ToArray() )
 		{
 			state.world = null;
-			if ( Doom3LevelChange.Get( state.Scene ) is not { IsChanging: true } )
+			state.map = state.waiting = null;
+			if ( state.reloading )
+				// The same map again: what the players and the session got from the save stays theirs.
+				state.reloading = false;
+			else if ( Doom3LevelChange.Get( state.Scene ) is not { IsChanging: true } )
 				state.Destroy();
 			else
 				// Powers end with the map (Doom3LevelChange.Leaving), those of players who aren't here too.
@@ -224,6 +234,9 @@ public sealed class Doom3SaveState : Component
 	{
 		if ( waiting is not null )
 		{
+			// The map has started and is about to be put back.
+			if ( world.IsValid() )
+				return;
 			// Sandbox can be told to load a save on another map. A Doom 3 one starts right after it's loaded.
 			if ( Instance is not { IsLoaded: true } || Scene.IsLoading )
 				otherMapSince = null;

@@ -11,8 +11,12 @@ namespace IdTech4;
 /// nothing (idSound has idEntity's Hide, which doesn't touch the sound); removing it stops the sound with the emitter.
 /// </summary>
 [Title( "Doom 3 Speaker" ), Category( "Doom 3" ), Icon( "speaker" )]
-public sealed class Doom3Speaker : Component, IDoom3Activatable, IDoom3ScriptEvents
+public sealed class Doom3Speaker : Component, IDoom3Activatable, IDoom3ScriptEvents, IDoom3Saved
 {
+	string IDoom3Saved.StateName => "speaker";
+
+	void IDoom3Saved.KeepState( Doom3StateFields state ) => timerOn = state.Value( "timerOn", timerOn );
+
 	/// <summary>Seconds between plays of a timer speaker; 0 for one that toggles.</summary>
 	[Property] public float Wait { get; set; }
 

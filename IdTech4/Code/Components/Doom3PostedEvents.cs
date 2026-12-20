@@ -110,7 +110,9 @@ sealed class Doom3PostedEvents
 			if ( next is null )
 				return;
 			events.Remove( next );
-			if ( !next.Owner.IsValid() )
+			// The game cancels a removed entity's events; the engine keeps it until the end of its frame, which can be a few game
+			// frames on.
+			if ( !next.Owner.IsValid() || next.Owner.GameObject.IsDestroyed )
 				continue;
 			try
 			{
@@ -166,7 +168,10 @@ sealed class Doom3PostedEvents
 	/// Puts a map's events back as <see cref="Write"/> gave them, in place of those the map has now. Due times are kept as
 	/// they are, so the game clock has to be the save's. Throws if one can't be put back, and then nothing has changed.
 	/// </summary>
-	public void Restore( Doom3Entity world, JsonArray list )
+	public void Restore( Doom3Entity world, JsonArray list ) => Prepare( world, list )();
+
+	/// <summary>The first half of <see cref="Restore"/>: throws if the events can't be put back, else gives what puts them back, which can't fail.</summary>
+	public Action Prepare( Doom3Entity world, JsonArray list )
 	{
 		var entities = new Dictionary<int, Doom3Entity>();
 		foreach ( var entity in world.Scene.Components.GetAll<Doom3Entity>( FindMode.EverythingInSelfAndDescendants ) )
@@ -184,12 +189,15 @@ sealed class Doom3PostedEvents
 				?? throw new InvalidOperationException( $"entity {number} ({entity.EntityName}) has no event {name}" );
 			read.Add( new Posted { Due = (int)node["due"], Owner = owner, Event = name, Argument = ReadArgument( world.Scene, node, entities ) } );
 		}
-		events.RemoveAll( x => !x.Owner.IsValid() || IsIn( world, EntityOf( x.Owner.GameObject ) ) );
-		foreach ( var p in read )
+		return () =>
 		{
-			p.Order = count++;
-			events.Add( p );
-		}
+			events.RemoveAll( x => !x.Owner.IsValid() || IsIn( world, EntityOf( x.Owner.GameObject ) ) );
+			foreach ( var p in read )
+			{
+				p.Order = count++;
+				events.Add( p );
+			}
+		};
 	}
 
 	static Doom3Entity EntityOf( GameObject go ) => go.Components.Get<Doom3Entity>( FindMode.EverythingInSelf );

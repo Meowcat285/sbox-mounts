@@ -52,6 +52,12 @@ public sealed class SplineMotion
 		segmentLengths = new double[Math.Max( points.Length - 1, 0 )];
 	}
 
+	/// <summary>The curve's points, and what it was last started with (see <see cref="Start"/>), which a save keeps.</summary>
+	public IReadOnlyList<Vector3> Points => points;
+	public (int Time, int MoveTime, int AccelTime, int DecelTime) Started { get; private set; }
+
+	public static SplineMotion FromPoints( IEnumerable<Vector3> points ) => new( points.ToArray() );
+
 	/// <summary>Whether it has reached its end by a game time (ms): it stays there, as dhewm3 shows (`review1\probe1`, "SP f12" on).</summary>
 	public bool IsDoneAt( double time ) => time >= EndTime;
 
@@ -89,6 +95,7 @@ public sealed class SplineMotion
 	/// <summary>Spread the knots over the move time from now and set up the distance along it over time.</summary>
 	public void Start( int time, int moveTime, int accelTime, int decelTime )
 	{
+		Started = (time, moveTime, accelTime, decelTime);
 		int last = points.Length - 1;
 		for ( int i = 0; i <= last; i++ )
 			times[i] = last == 0 ? time : (double)i * moveTime / last + time;

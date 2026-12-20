@@ -21,7 +21,7 @@ namespace IdTech4;
 /// where it is to the clients, whose copies only put themselves where they start.
 /// </summary>
 [Title( "Doom 3 Door" ), Category( "Doom 3" ), Icon( "door_sliding" )]
-public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents, IDoom3Physics
+public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents, IDoom3Physics, IDoom3Saved
 {
 	/// <summary>Doors with the same team move together.</summary>
 	[Property] public string Team { get; set; }
@@ -131,6 +131,29 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	protected override void OnEnabled() => Scripts( Scene )?.AddPhysics( this );
 
 	protected override void OnDisabled() => Scripts( Scene )?.RemovePhysics( this );
+
+	string IDoom3Saved.StateName => "door";
+
+	/// <summary>
+	/// Its way (<c>closed</c> and <c>move</c>) changes too: it's in what the door is bound to, which a lift does to its inner
+	/// door as it starts. Its triggers stay where they were made, so they're as they were.
+	/// </summary>
+	void IDoom3Saved.KeepState( Doom3StateFields fields )
+	{
+		Init();
+		state = (State)fields.Value( "state", (int)state );
+		wait = fields.Value( "wait", wait );
+		closed = fields.Value( "closed", closed );
+		move = fields.Value( "move", move );
+		placed = fields.Value( "placed", placed );
+		moveFrom = fields.Value( "moveFrom", moveFrom );
+		moveStart = fields.Value( "moveStart", moveStart );
+		openedAt = fields.Value( "openedAt", openedAt );
+		nextLockedSound = fields.Value( "nextLockedSound", nextLockedSound );
+		Locked = fields.Value( "locked", Locked );
+		Toggle = fields.Value( "toggle", Toggle );
+		UseEnabled = fields.Value( "enabled", UseEnabled );
+	}
 
 	bool IDoom3Physics.RunsEverywhere => false;
 
@@ -570,7 +593,7 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 	{
 		if ( !Door.IsValid() || !Doom3EntitySync.IsAuthority )
 			return;
-		if ( ForSound || touching.IsEmpty )
+		if ( ForSound || touching.IsEmpty || Doom3ScriptSystem.Get( Scene ) is { IsHeld: true } )
 			return;
 		// From a copy kept on it, as a touch can change the set.
 		foreach ( var player in touching.Now() )

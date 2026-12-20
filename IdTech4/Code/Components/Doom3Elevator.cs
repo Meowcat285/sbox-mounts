@@ -30,7 +30,7 @@ namespace IdTech4;
 /// </list>
 /// </remarks>
 [Title( "Doom 3 Elevator" ), Category( "Doom 3" ), Icon( "elevator" )]
-public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3GuiCommands
+public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3GuiCommands, IDoom3Saved
 {
 	enum State { Init, Idle, WaitingOnDoors }
 
@@ -53,6 +53,18 @@ public sealed class Doom3Elevator : Component, IDoom3ScriptEvents, IDoom3Activat
 	public int CurrentFloor => currentFloor;
 
 	protected override void OnStart() => Init();
+
+	string IDoom3Saved.StateName => "elevator";
+
+	/// <summary>With the state past its first one, the doors it binds then aren't bound again.</summary>
+	void IDoom3Saved.KeepState( Doom3StateFields fields )
+	{
+		Init();
+		state = (State)fields.Value( "state", (int)state );
+		currentFloor = fields.Value( "currentFloor", currentFloor );
+		pendingFloor = fields.Value( "pendingFloor", pendingFloor );
+		controlsDisabled = fields.Value( "controlsDisabled", controlsDisabled );
+	}
 
 	static int Int( string text, int fallback ) => text is null ? fallback : (int)Doom3EntityEvents.LeadingNumber( text, true );
 
