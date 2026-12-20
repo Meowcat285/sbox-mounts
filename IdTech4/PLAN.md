@@ -5526,7 +5526,7 @@ The stall after 3 to 4 loads is gone, but every map visited stays loaded, and th
 ## Phase 4: player vitals and items
 
 - **Health:** through `Component.IDamageable` on the host's player (GoldSrc's `PlayerVitals` pattern).
-- **Armor** isn't in `IDamageable`, so keep it mount-side per player, applied in damage the way the game does. Check the absorption rule in the dll.
+- **Armor** ~~isn't in `IDamageable`, so keep it mount-side per player, applied in damage the way the game does. Check the absorption rule in the dll.~~ Superseded 2026-12-20: `IDamageable` has `Armour` now, and the user chose Sandbox's rule (see "Running Phase 4").
 - **Items:** `idItem` health and armor pickups (ammo and weapons are done). Medkit or health station GUIs are driven by script and GUI parms.
 - **`idTrigger_Hurt`**, exploding barrels (`idExplodingBarrel`, 227), `idMoveable` damage.
 - **`idPDAItem` (151):** picking one up gives the player the PDA weapon if they haven't got it and adds that PDA's contents (its `pda` decl: emails, audio, video, security) to their PDA's screen (Phase 2 has the weapon and the screen). Check in dhewm3 (`doom3-player-state`) what a pickup adds and what the first PDA differs in.
@@ -5544,6 +5544,29 @@ The stall after 3 to 4 loads is gone, but every map visited stays loaded, and th
     - **Air** (`noAir`/`Air`, section "Air Indicator"): only if Phase 4 does the game's air rule outdoors; otherwise off.
     - For each, take from the dll and dhewm3 when the game raises the event, what state it sets first, and for whom (the one player, or everyone: radio and objectives are map events for all; pickups are the player's own).
   - Verify the notice against `doom3-gui-reference` (hud.gui with the objective windows up) and the timing against `doom3-script-trace` or `doom3-entity-trace` on a map that gives one early (Mars City 1).
+
+### Running Phase 4 (plan, 2026-12-20)
+
+Run as Phases 1 to 3: I plan and review, one Opus subagent per package writes and tests the code, one at a time, and multiplayer (host, client, late joiner) is a landing condition for each package. **All builds and test runs use the sbox-public checkout** (`C:\Users\Meowcat285\Projects\git\sbox-public\game`: its `sbox-dev.exe`, `sbox.exe`, `mounts\`), never Steam's s&box (user, 2026-12-20). The mount's code stays in this repository.
+
+**Correction to the list above:** the engine's `Component.IDamageable` now has `Armour` and `MaxArmour` (checked 2026-12-20 in sbox-public at fa4632b54 and in Steam's `Sandbox.Engine.xml`), and Sandbox's `Player` implements them: armour takes each hit point for point before health (`Player.OnDamage`), and Sandbox's HUD shows it. GoldSrc's batteries write to it the same way.
+
+**User decisions (2026-12-20):**
+- **Armor uses Sandbox's rule.** Doom 3 armor pickups and chargers add to the player's `IDamageable.Armour` (capped at `MaxArmour`); there's no Doom 3 absorption rule. The game's rule is still read from the dll and written down here, unused.
+- **Skill level is a host ConVar, default Marine** (`g_skill` 1). Whatever the dll scales by skill (damage to players, pickup amounts, anything else found) reads it.
+- **The checkout's addons may be built once** (`SboxBuild build-addons --seed-only`) so its `sbox.exe` runs multiplayer clients. Nothing else in the checkout is built, pulled or switched.
+- **The air rule outdoors is in Phase 4**, with `hud.gui`'s air indicator.
+- **Not in Phase 4:** spawn-menu prefabs for items and barrels (stay in Phase 6's list), location names (`idLocationEntity`, Phase 6).
+
+**Constraints on every package:** idle without Doom 3 content (no listener, RPC, overlay or per-frame work until a Doom 3 map or entity is in the scene); saves and checkpoints keep whatever new state the package adds (a map-part format change means `MapVersion` 4) and level changes carry it as the game does; profiler scopes on per-frame paths; no edits to the engine or Sandbox.
+
+**Packages, in order:**
+
+1. **4a, damage and vitals.** Facts from base and d3xp `gamex86.dll` and `doom3-player-state`: how the player takes a damageDef (amounts, skill scaling, truncation, the armor rule for the record), max health, what carries across a level change. The skill ConVar. Damage the mount deals to players at the game's amounts. Armor in Sandbox's `Armour`, carried and saved. Players as script entities (`$player1`, traces that hit a player; 5 script sites) with the player natives the scripts call (`getHealth`, `setHealth`, `enableDamage` and whatever the coverage report lists). `Doom3Gui.GiveFocusState` gives real health and armor. `idTrigger_Hurt`.
+2. **4b, health and armor items, and air.** `idItem` health and armor pickups from `def/items.def` (amounts, caps, sounds, when the game refuses one), taken once for everyone as ammo is; health and armor stations checked against the dll (`Doom3Gui.AddHealth` exists). The game's air rule: airless places, air draining and refilling, damage when out, air tanks.
+3. **4c, barrels and moveable damage.** Map entities that take damage: `idExplodingBarrel` (burn, explode, splash, debris), `idMoveable` health and damage, the entity natives for damage, from any damage source (Doom 3 weapons and Sandbox's).
+4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`.
+5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2.
 
 ## Phase 5: AI
 
