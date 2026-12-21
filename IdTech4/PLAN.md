@@ -5564,7 +5564,7 @@ Run as Phases 1 to 3: I plan and review, one Opus subagent per package writes an
 
 1. **4a, damage and vitals.** Facts from base and d3xp `gamex86.dll` and `doom3-player-state`: how the player takes a damageDef (amounts, skill scaling, truncation, the armor rule for the record), max health, what carries across a level change. The skill ConVar. Damage the mount deals to players at the game's amounts. Armor in Sandbox's `Armour`, carried and saved. Players as script entities (`$player1`, traces that hit a player; 5 script sites) with the player natives the scripts call (`getHealth`, `setHealth`, `enableDamage` and whatever the coverage report lists). `Doom3Gui.GiveFocusState` gives real health and armor. `idTrigger_Hurt`. **Done 2026-12-20 (ce3e8182), section below.**
 2. **4b, health and armor items, and air.** **Done 2026-12-20, section below.** `idItem` health and armor pickups from `def/items.def` (amounts, caps, sounds, when the game refuses one), taken once for everyone as ammo is; health and armor stations checked against the dll (`Doom3Gui.AddHealth` exists). The game's air rule: airless places, air draining and refilling, damage when out, air tanks.
-3. **4c, barrels and moveable damage.** Map entities that take damage: `idExplodingBarrel` (burn, explode, splash, debris), `idMoveable` health and damage, the entity natives for damage, from any damage source (Doom 3 weapons and Sandbox's).
+3. **4c, barrels and moveable damage.** Map entities that take damage: `idExplodingBarrel` (burn, explode, splash, debris), `idMoveable` health and damage, the entity natives for damage, from any damage source (Doom 3 weapons and Sandbox's). **Done 2026-12-21, section below.**
 4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`.
 5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2.
 
@@ -5946,6 +5946,73 @@ The user chose NPCs only for decision 5. A hurt trigger now hurts players, s&box
 - 4d HUD: `Doom3Air.LocalAirPercent` (client), `AirOf`/`IsAirless` (host); `Doom3Item.PickedUp` with InvName/InvIcon for the pickup notice. The game sends the HUD events "noAir"/"Air" on the transitions; the mount has no such event yet, only the sound RPCs there and the percent.
 - 4c: idMoveableItem damage and physics are as before; only the pickup was added.
 - Phase 5 (AI): no monster cares about air. Monster entities (and func_activator if it's done) should carry `IDoom3TouchesTriggers` with an `IDamageable` so hurt triggers hurt them. They get the def's damage with no skill (read above).
+
+### Package 4c: map entities that take damage (2026-12-21; committed)
+
+#### In the original
+
+Read = disassembly of the Steam base gamex86.dll (d3xp's where named) or the def/map files. Run = dhewm3 through doom3-entity-trace on the agenttest room (`scratchpad\4c\ref\barrels.trace.txt`, `moveables.trace.txt`, `collide3.trace.txt`).
+
+- idExplodingBarrel (227 in the campaign; maps use `moveable_explodingbarrel` and `moveable_burningbarrel`):
+  - Health from the def: explodingbarrel 25, burningbarrel 15 (read, run). damage_bullet_pistol takes 14 a hit, so the second pistol hit kills an exploding barrel (run).
+  - Damage (0x10057710, read): a damageDef with a `radius` key doesn't take health; it posts EV_Explode 400 ms later (run: a barrel 47 units from an exploding one went off 400 ms after it).
+  - Killed (0x10058d20, read; run): with `burn` > 0 and not yet burning, it starts burning (`model_burn` particle) and explodes `burn` seconds later (burningbarrel: killed at 4.0 s, exploded at 6.5 s). Hits while burning only lower health. No `snd_burn` in the shipped defs.
+  - Explode (0x10058c30, read; run): hidden at once; `snd_explode`; particle `model_detonate` at the bounds centre (AddParticles 0x10058930); a light at origin + 128 z with parms 0-3 = 2 and `light_radius`, freed after 250 ms (AddLight 0x10058ad0, Think 0x100586c0); splash through `def_splash_damage` with the barrel as inflictor and the attacker passed on (null for chain and burn explosions); `def_debris*` launched along a random direction (run: 4 debris); `model_damage` shown if set; targets activated only with `triggerTargets` 1; removed 5000 ms after the explosion, debris with it.
+  - Splash on the player (run, 83 units, Marine): scale 0.4071 body, 0.1541 head, 115 + 43 damage, attacker world.
+  - Activate (0x100577f0, read): kills it. Respawn (0x100591b0, read): multiplayer maps only.
+- idMoveable / idBarrel (share Collide, Damage and Killed, read from the vtables):
+  - Health from the def, 0 = dies on the first damage (run: moveable_cokecan 20; moveable_cartonbox1 0).
+  - Killed (0x10057e80, read; run): `unbindondeath` unbinds; `broken` model swapped in; `explode` 1 removes it 1000 ms later; targets activated with itself as activator; takedamage off.
+  - The damage scale doesn't matter: entity damage is the def's `damage`, truncated (run: scale 0.01 still did 14).
+  - Collide (0x10057a60, read): with `def_damage` and damage on, a hit faster than minDamageVelocity (100; d3xp 300) damages what it hit, scaled by sqrt((v - min) / (max - min)) under maxDamageVelocity (200; d3xp 700), at most once a second. `enableDamage` (0x10057490, table 0x101e3270) turns it on/off; `damageWhenActive` 1 starts it off. Run: a carton box with damage_VagaryObject thrown at the player hit at 536 u/s and did 9; with `damageWhenActive` 1 nothing. d3xp's Collide (0x100629ac) adds `monster_damage` on AI (Phase 5).
+- `setHealth`/`getHealth` are idAI's alone (table entries 0x101e45a8/0x101e45b0, handlers 0x100c0580/0x100bf110); idEntity's table (0x101e2510) and idMoveable's have neither. 4a's comment, which put them on idEntity, was corrected; the mount still answers them on anything and doesn't turn a moveable's takedamage on.
+
+#### What was built
+
+- `Doom3Damageable` (new), added by `MapLoader` to idMoveable, idBarrel and idExplodingBarrel entities with a body: an `IDamageable` (Doom 3 and Sandbox damage both arrive in `OnDamage`, on the host) and an `ICollisionListener` (Collide). Phases Normal, Burning, BurnExpired, Exploding; the burn and splash delays are posted events (`<explode>`, saved with the map).
+- Explosion effects reach every machine in one HostOnly broadcast (sound, particle, 250 ms light, debris with the host's directions); the phase goes through new sync record 17, so late joiners see burning barrels and killed moveables. Hidden and removed state use the existing records.
+- `Doom3Damage` (new): which damageDef a hit came from, set around the mount's own damage calls (projectiles, splash, melee), so Doom 3 hits follow the def's rules and Sandbox hits use their amount and tags. Sandbox damage: amount rounded up; "explosion" = splash (a barrel goes off 400 ms later); "impact" ignored; a Sandbox-side melee claim from a Doom 3 weapon uses that weapon's melee def.
+- Debris: `Doom3BrassSystem.Launch` (velocity, `random_velocity`, `angular_velocity`, skin), sharing the brass pool and its limit.
+- `enableDamage` is real; activating a barrel kills it.
+- Map props no longer take engine impact damage (`EnableImpactDamage = false`).
+- Splash still pushes moveables and barrels; they don't count as actors for detonation or blood.
+- Map state key "damage" (health lost, damage off, collision damage off, phase), only where it differs from spawn. MapVersion stays 4.
+
+#### Checked
+
+- By me: read every changed and new file; offline build 0 errors, 87 warnings, after the review fixes too.
+- The subagent's word (checkout editor, mounttestingmap `scenes/main.scene`, enpro, caverns1, alphalabs1, Marine):
+  - Pistol: a burning barrel burns at the second hit and explodes 2.52 s later (game 2.5); an exploding barrel goes off at the second hit, its neighbours 0.39-0.41 s later per step (game 0.4), all removed at 5.0 s.
+  - Sandbox damage: three `ShootBullet` hits of 10 explode a barrel; a health-0 moveable dies at the first; `RadiusDamage` "explosion" sets a barrel off 0.42 s later.
+  - Save/load mid-burn: exploded 1.40 s after the load (1.36 expected); an exploded barrel gone 3.91 s after the load (3.86 expected); the killed moveable stays killed.
+  - Activating a barrel; a level change enpro → alphalabs1; a desk lamp's and an exploding tank's (`triggerTargets`) light targets; a `def_damage` moveable dropped onto a barrel sets it off, and not with damage off.
+  - Player 89.5 units from a barrel: 300 → 93 (fits the game's falloff; not run at dhewm3's distance).
+  - Multiplayer (editor host + client + late joiner, hidden desktop, 640×360, enpro): the client's pistol explodes barrels in two hits (host saw 25 → 11 → -3), chain reactions, 24 debris and the burn on the client; splash took the client's player 100 → 19 on both machines; the late joiner had the same 95 damageables and the same barrels gone, and a later kill reached it through record 17; no "Unhandled type", exceptions or mount warnings.
+  - Flatgrass (host only): idle.
+- The checkout's menu addon was stale after an engine rebuild at 11:29 (clients hung in the menu); the subagent rebuilt it with `SboxBuild build-addons`, no source changed, old dll backed up in `scratchpad\4c\menu_bin_backup`.
+
+#### Not checked, assumptions
+
+- No offline harness (falloff, truncation, the Collide scale).
+- Doom 3 rocket, BFG and melee on barrels not run; a late joiner arriving mid-burn not run; flatgrass idle with a client not re-run.
+- The host's player 125 units from a barrel in the multiplayer run wasn't hurt; it had most likely died and respawned away before the explosion (in reach and in sight otherwise). Not proven.
+- Debris angular velocity taken as degrees (not read). No debris smoke trail, no burn-mark decal, no view shake.
+- Late joiners don't see a one-shot explosion's effects or debris from before they joined.
+- A killed moveable's GUI (slot 1) is turned off: read only.
+
+#### Open defects
+
+- Moveables whose model comes from a map `model` key (`moveable_base`, 208 in the campaign, including Vagary's rocks) load without a prop: static triangle-mesh bodies of mass 0 (caverns1 moveable_base_11: mass 0, one mesh shape; a moveable_cartonbox2: mass 51.8, one hull). A dynamic mesh body passes through the player's capsule, so their Collide damage never reaches a player; a hull-bodied carton box thrown the same way does hit (the player pushed 35.7). Fix: load map-model moveables with a hull and a mass under a resource path of their own, since the same model can be static elsewhere. Their mass and inertia aren't the game's either. Needed before Vagary's fight (Phase 5).
+
+#### Decisions for the user
+
+- Engine impact damage on map props off, since the game's Collide replaces it. Recommendation: keep.
+- Sandbox "explosion" damage sets barrels off 400 ms later whatever the amount, as a Doom 3 splash does. Recommendation: keep.
+- Keep the checkout's rebuilt menu addon, or restore the backup.
+
+#### For later packages
+
+- Hull and mass for map-model moveables (above), before Phase 5. d3xp's `monster_damage` on AI (Phase 5), barrel respawn on multiplayer maps, decals.
 
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 

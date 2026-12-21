@@ -480,6 +480,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 						Doom3ScriptSystem.Get( Scene )?.Post( this, delay, Doom3PostedEvents.SetLinearVelocity, velocity );
 				}
 				break;
+			// idExplodingBarrel (0x100577f0): killed, by the activator.
+			case "idExplodingBarrel":
+				Components.Get<Doom3Damageable>()?.Activated( activator );
+				break;
 		}
 		// Its own, not those of entities bound to it, which are its children here (GetAll looks in descendants by default:
 		// activating func_door_161 activated an fx a script had bound to it, which the game doesn't).

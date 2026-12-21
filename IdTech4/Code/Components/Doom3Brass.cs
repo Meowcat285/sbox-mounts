@@ -168,17 +168,61 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 		if ( Application.IsDedicatedServer || debris is null || game is null || Doom3Brass.MaxLive <= 0 )
 			return;
 		using var _ = ScopeEject.Start();
+		if ( Make( game, mount, debris, new Transform( origin + axis * debris.Velocity * LaunchTic, axis ) ) is not { } made )
+			return;
+		var body = made.Item2;
+		if ( body.PhysicsBody is not null )
+		{
+			body.Velocity = (view.Forward + view.Left + view.Up) * 40;
+			float spin = System.Random.Shared.Float( -10, 10 );
+			body.AngularVelocity = new Vector3( spin, spin, spin );
+		}
+	}
+
+	/// <summary>
+	/// Throw out a piece of an exploding barrel (idExplodingBarrel's Killed, base gamex86.dll 0x10058d20: the debris def
+	/// made at the barrel's origin, turned to <paramref name="axis"/>, then launched). idDebris::Launch (0x1008ee40) gives
+	/// it its def's <c>velocity</c> in those axes, each part times a random 0.5 to 1.5 with <c>random_velocity</c>
+	/// (0x1008f033..0x1008f0b7), and its <c>angular_velocity</c>. dhewm3 (scratch 4c\ref\barrels): debris_barreltop2 rose at
+	/// 473 u/s in its first tic, the pieces only fell, and all four went 5 s later with the barrel.
+	/// </summary>
+	internal void Launch( IdTech4Mount game, string mount, DebrisDescription debris, Vector3 origin, Rotation axis )
+	{
+		if ( Application.IsDedicatedServer || debris is null || game is null || Doom3Brass.MaxLive <= 0 )
+			return;
+		using var _ = ScopeEject.Start();
+		if ( Make( game, mount, debris, new Transform( origin, axis ) ) is not { } made )
+			return;
+		var body = made.Item2;
+		if ( body.PhysicsBody is null )
+			return;
+		var velocity = debris.Velocity;
+		if ( debris.RandomVelocity )
+		{
+			var random = System.Random.Shared;
+			velocity = new Vector3( velocity.x * random.Float( 0.5f, 1.5f ), velocity.y * random.Float( 0.5f, 1.5f ), velocity.z * random.Float( 0.5f, 1.5f ) );
+		}
+		body.Velocity = axis * velocity;
+		// Taken as degrees a second (not read: rad/s would spin the barrel top at 30 turns a second)
+		body.AngularVelocity = axis * (debris.AngularVelocity * (MathF.PI / 180));
+	}
+
+	/// <summary>A piece of debris, enabled and in the list, or null without its model.</summary>
+	(GameObject, Rigidbody, Doom3Brass)? Make( IdTech4Mount game, string mount, DebrisDescription debris, Transform at )
+	{
 		Trim( 1 );
 		var model = debris.Model is null ? null : Model.Load( $"mount://{mount}/{debris.Model}.vmdl" );
 		if ( model is null || model.IsError )
-			return;
+			return null;
 
 		var go = new GameObject( false, $"brass {debris.Name}" ) { NetworkMode = NetworkMode.Never };
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		go.WorldTransform = new Transform( origin + axis * debris.Velocity * LaunchTic, axis );
+		go.WorldTransform = at;
 
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = model;
+		if ( debris.Skin is { Length: > 0 } skin )
+			renderer.MaterialGroup = skin.StartsWith( "skins/" ) ? skin["skins/".Length..] : skin;
 
 		// idDebris::Launch (0x1008f210..0x1008f2c1) makes its clip model from a trace model of <c>clipmodel</c>, else of
 		// <c>model</c>, and only if that fails from the def's box: here the model's bounds as a box, else the def's box
@@ -207,13 +251,9 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 
 		go.Enabled = true;
 		if ( body.PhysicsBody is { } physics )
-		{
 			KeepOff( physics, brass.Filters );
-			body.Velocity = (view.Forward + view.Left + view.Up) * 40;
-			float spin = System.Random.Shared.Float( -10, 10 );
-			body.AngularVelocity = new Vector3( spin, spin, spin );
-		}
 		live.Add( brass );
+		return (go, body, brass);
 	}
 
 	/// <summary>Filter joints between a casing and every body it mustn't touch, kept in <paramref name="filters"/> to be removed with it.</summary>

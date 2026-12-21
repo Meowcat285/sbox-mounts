@@ -15,6 +15,7 @@ namespace IdTech4;
 sealed class Doom3PostedEvents
 {
 	public const string ActivateTargets = "activateTargets";
+	public const string Explode = "<explode>";
 	public const string GotoFloor = "gotoFloor";
 	public const string ImmediateRemove = "<immediateremove>";
 	public const string InitGuiTargets = "<initguitargets>";
@@ -48,6 +49,7 @@ sealed class Doom3PostedEvents
 	static readonly Dictionary<string, Handler[]> handlers = new( StringComparer.Ordinal )
 	{
 		[ActivateTargets] = [On<Doom3Entity>( ( entity, activator ) => entity.ActivateTargets( (GameObject)activator ) )],
+		[Explode] = [On<Doom3Damageable>( ( barrel, _ ) => barrel.ExplodeEvent() )],
 		[GotoFloor] = [On<Doom3Elevator>( ( elevator, floor ) => elevator.GotoFloor( (int)floor ) )],
 		[ImmediateRemove] = [On<Doom3Entity>( ( entity, first ) =>
 		{

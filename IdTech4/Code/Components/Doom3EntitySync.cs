@@ -55,7 +55,8 @@ namespace IdTech4;
 /// the host holds no Doom 3 map now (it left it), the path being what its MapInstance loads instead. 15, a key set
 /// while the game runs (<see cref="SetKey"/>): number, key and value (strings); a joiner gets every such key's last value,
 /// after the entity's place. 16, an fx entity's state: number, then its state as bytes (see
-/// <see cref="Doom3Fx.Write(ref ByteStream)"/>), sent whole whenever the host starts or stops it.
+/// <see cref="Doom3Fx.Write(ref ByteStream)"/>), sent whole whenever the host starts or stops it. 17, what damage has made of an
+/// entity that takes it: number, then its <see cref="Doom3Damageable.Phase"/> (byte).
 /// </para>
 /// <para>
 /// The host's map can change while clients are connected (its MapInstance given another map). The engine doesn't tell
@@ -81,7 +82,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	public static bool IsAuthority => !Networking.IsActive || Networking.IsHost;
 
 	const byte EndTag = 0, TransformTag = 1, HiddenTag = 2, RemovedTag = 3, RotaterTag = 4, GuiTag = 5, ClockTag = 6, ParmsTag = 7, LightTag = 8, GlobalsTag = 9, SoundTag = 10, SpawnTimeTag = 11,
-		SpawnTag = 12, ModelTag = 13, MapTag = 14, KeyTag = 15, FxTag = 16;
+		SpawnTag = 12, ModelTag = 13, MapTag = 14, KeyTag = 15, FxTag = 16, DamageTag = 17;
 
 	/// <summary>How far a change has to jump to be snapped to rather than moved through.</summary>
 	const float SnapDistance = 256;
@@ -202,6 +203,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 		/// <summary>On a client: for a worldspawn, when the host's map spawned.</summary>
 		public int? SpawnTime;
+
+		/// <summary>Its <see cref="Doom3Damageable.Phase"/>, or -1 if damage hasn't changed it.</summary>
+		public int Damage = -1;
 
 		/// <summary>The model <c>setModel</c> last gave it, or null if none did.</summary>
 		public string Model;
@@ -942,6 +946,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		Queue( new Change( SoundTag, entity.Number, false, 0, data: StateOf( emitter ) ) );
 	}
 
+	/// <summary>Damage changed what an entity that takes it is on the host (see <see cref="Doom3Damageable"/>).</summary>
+	internal void DamageChanged( Doom3Entity entity, byte phase )
+	{
+		if ( !IsAuthority || entity.Number < 0 )
+			return;
+		Track( entity.Number ).Damage = phase;
+		Queue( new Change( DamageTag, entity.Number, false, phase ) );
+	}
+
 	/// <summary>An fx entity started or stopped on the host (see <see cref="Doom3Fx"/>).</summary>
 	internal void FxChanged( Doom3Fx fx )
 	{
@@ -1236,6 +1249,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				// After its sound, whose amplitude its lights may read.
 				if ( entity.Components.Get<Doom3Fx>() is { Changed: true } fx )
 					WriteChange( ref stream, new Change( FxTag, t.Number, false, 0, data: StateOf( fx ) ) );
+				if ( t.Damage >= 0 )
+					WriteChange( ref stream, new Change( DamageTag, t.Number, false, t.Damage ) );
 			}
 			if ( Doom3ScriptSystem.Get( Scene ) is { HasGlobals: true } withGlobals )
 				WriteGlobals( ref stream, withGlobals );
@@ -1307,6 +1322,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				break;
 			case ModelTag:
 				stream.Write( change.Text ?? "" );
+				break;
+			case DamageTag:
+				stream.Write( (byte)change.Value );
 				break;
 			case MapTag:
 				stream.Write( change.Text ?? "" );
@@ -1495,6 +1513,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						if ( t.Entity.IsValid() )
 							ApplyFx( t );
 						break;
+					case DamageTag:
+						t.Damage = stream.Read<byte>();
+						if ( t.Entity.IsValid() )
+							t.Entity.Components.Get<Doom3Damageable>()?.ApplyPhase( (Doom3Damageable.Phase)t.Damage );
+						break;
 					case KeyTag:
 					{
 						var key = stream.Read<string>() ?? "";
@@ -1663,6 +1686,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			Doom3Spawner.Get( Scene )?.ApplyModel( t.Entity, t.Model );
 		if ( t.Fx is not null )
 			ApplyFx( t );
+		if ( t.Damage >= 0 )
+			t.Entity.Components.Get<Doom3Damageable>()?.ApplyPhase( (Doom3Damageable.Phase)t.Damage );
 	}
 
 	void ApplyFx( Tracked t )

@@ -1211,10 +1211,16 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// else what Phase 2 gave it.
 		if ( struck.IsValid() )
 			MeleeStrike( struck.GameObject, tr.HitPosition, tr.Normal, berserk );
-		else if ( berserk )
-			ShootBullet( tr, damage.Damage * Doom3Powers.BerserkMeleeDamage, push * Doom3Powers.BerserkSpeed, ["melee"], false );
 		else
-			ShootBullet( tr, damage.Damage, push, ["melee"], false );
+		{
+			// On the host the hit is dealt in this call; a client's is claimed, and the host finds the def by this weapon
+			// (Doom3Damage.Of).
+			using var _ = Doom3Damage.Using( damage );
+			if ( berserk )
+				ShootBullet( tr, damage.Damage * Doom3Powers.BerserkMeleeDamage, push * Doom3Powers.BerserkSpeed, ["melee"], false );
+			else
+				ShootBullet( tr, damage.Damage, push, ["melee"], false );
+		}
 		if ( weapon.ImpactDamageEffect )
 		{
 			var type = Doom3Surfaces.TypeOf( tr );

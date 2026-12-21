@@ -956,6 +956,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			case "idDoor" when go is not null:
 				behavior = AddDoor( entity, go, value );
 				break;
+			case "idMoveable" or "idBarrel" or "idExplodingBarrel" when go is not null:
+			{
+				// What takes damage (Doom3Damageable). idMoveable::Spawn (0x100595d0): health (atoi, "0"), damageWhenActive;
+				// idExplodingBarrel::Spawn (0x10058570) reads health again with "5".
+				var damageable = go.AddComponent<Doom3Damageable>();
+				damageable.Explodes = spawnClass == "idExplodingBarrel";
+				damageable.SpawnHealth = PlayerItems.Atoi( value( "health" ) ?? (damageable.Explodes ? "5" : "0") );
+				damageable.SpawnCanDamage = PlayerItems.Atoi( value( "damageWhenActive" ) ) == 0;
+				behavior = damageable;
+				break;
+			}
 			case "idRotater" when go is not null:
 				behavior = AddRotater( go, value );
 				break;
@@ -1769,6 +1780,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			// moveable_cartonbox1 (a solid box of its size ~120) and 1362 for moveable_barrel1 (a solid cylinder ~227).
 			// The cause in the game's mass properties wasn't found; the factor is inferred from those throws.
 			body.InertiaScale = MoveableInertiaScale;
+			// The engine's impact damage isn't the game's: a moveable damages what it hits only by its def_damage
+			// (Doom3Damageable), and takes nothing from what it runs into.
+			body.EnableImpactDamage = false;
 			physicsProps.Add( go );
 			return go;
 		}

@@ -17,6 +17,18 @@ public sealed record DamageDescription
 	/// <summary>How far it reaches when it's splash damage (the game's default is 50).</summary>
 	public float Radius { get; init; }
 
+	/// <summary>
+	/// Whether the def has a <c>radius</c> key at all, whatever it says: what an exploding barrel takes for splash damage
+	/// (idExplodingBarrel::Damage, base gamex86.dll 0x10057710: FindKey("radius")), which sets it off rather than hurting it.
+	/// </summary>
+	public bool HasRadius { get; init; }
+
+	/// <summary>
+	/// The <c>damage</c> key as idEntity::Damage reads it for whatever isn't a player (base gamex86.dll 0x1001ec40): atoi of
+	/// the text, 0 without one. The scale it's given isn't applied.
+	/// </summary>
+	public int EntityPoints { get; init; }
+
 	/// <summary>How hard what's hit is pushed, or 0 if it doesn't say.</summary>
 	public float Push { get; init; }
 
@@ -252,6 +264,15 @@ public sealed record DebrisDescription
 
 	/// <summary>Smoke it trails while it lives (<c>smoke_fly</c>), or null; no brass has one.</summary>
 	public string FlySmoke { get; init; }
+
+	/// <summary><c>random_velocity</c>: each part of its launch speed is scaled by a random 0.5 to 1.5 (idDebris::Launch).</summary>
+	public bool RandomVelocity { get; init; }
+
+	/// <summary><c>angular_velocity</c>, degrees a second in its own axes.</summary>
+	public Vector3 AngularVelocity { get; init; }
+
+	/// <summary>Its <c>skin</c>, or null.</summary>
+	public string Skin { get; init; }
 }
 
 /// <summary>
@@ -428,6 +449,8 @@ public static class WeaponDecls
 			Points = (int)Math.Truncate( Number( Value( "damage" ), 20 ) ),
 			// The defaults are those of the game's splash damage (gamex86.dll).
 			Radius = Number( Value( "radius" ), 50 ),
+			HasRadius = Value( "radius" ) is not null,
+			EntityPoints = (int)Math.Truncate( Number( Value( "damage" ), 0 ) ),
 			Push = Number( Value( "push" ) ),
 			SplashPush = Number( Value( "push" ), damage * 100 ),
 			AttackerDamageScale = Number( Value( "attackerDamageScale" ), 0.5f ),
@@ -546,6 +569,10 @@ public static class WeaponDecls
 			Fuse = Number( Value( "fuse" ) ),
 			BounceSound = NonEmpty( Value( "snd_bounce" ) ),
 			FlySmoke = NonEmpty( Value( "smoke_fly" ) ),
+			// GetBool: atoi != 0 (0x1008efcf..0x1008f001)
+			RandomVelocity = (int)Math.Truncate( Number( Value( "random_velocity" ) ) ) != 0,
+			AngularVelocity = Vector( Value( "angular_velocity" ) ),
+			Skin = NonEmpty( Value( "skin" ) ) is { } skin ? DeclName.Normalize( skin ) : null,
 		};
 	}
 

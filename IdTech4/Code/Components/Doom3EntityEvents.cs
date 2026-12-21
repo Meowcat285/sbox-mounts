@@ -208,10 +208,12 @@ static class Doom3EntityEvents
 			case "getVectorKey":
 				c.Return( Vector( Value( entity, c.String( 0 ) ) ) );
 				return true;
-			// idEntity's (its event table 0x101e2510): getHealth 0x100be6d0 gives the health as a float; setHealth 0x100bfb40
-			// sets it to ftol of the value and turns fl.takedamage on. Health comes from the "health" key at spawn. What takes
-			// damage has its own (a Phase 5 monster's IDamageable); for anything else the value is only kept for getHealth, as
-			// nothing damages it in the mount (not kept in a save).
+			// idAI's alone in the Steam base gamex86.dll (its table at 0x101e45a8; idEntity's table 0x101e2510 and idMoveable's
+			// 0x101e3270 have neither): getHealth 0x100bf110; setHealth 0x100c0580 sets the health (+0xBC) to ftol of the
+			// value, sets bit 4 of the flags at +0xC0 (taken to be fl.takedamage) and a dead flag at +0x1448 from its sign.
+			// The mount answers them on anything: what takes damage has its own health (a moveable's Doom3Damageable, whose
+			// takedamage it leaves alone, as the game has no setHealth on moveables); for anything else the value is only
+			// kept for getHealth, as nothing damages it in the mount (not kept in a save).
 			case "getHealth":
 				c.Return( go.Components.Get<Sandbox.Component.IDamageable>() is { } hurtable ? MathF.Truncate( hurtable.Health )
 					: keptHealth.TryGetValue( entity, out var kept ) ? kept.Value : LeadingNumber( Value( entity, "health" ), true ) );
@@ -222,10 +224,11 @@ static class Doom3EntityEvents
 				else
 					keptHealth.AddOrUpdate( entity, new KeptHealth { Value = (int)c.Float( 0 ) } );
 				return true;
-			// idMoveable's alone (its table 0x101e11e8, handler 0x10056a40): whether the moveable damages what it hits (a flag
-			// at +0x51B), not whether it takes damage. The mount's moveables damage nothing they hit, so it changes nothing
-			// (mc_underground's crane loads turn it off).
-			case "enableDamage" when string.Equals( Value( entity, "spawnclass" ), "idMoveable", StringComparison.Ordinal ):
+			// idMoveable's (its event table 0x101e3270, handler 0x10057490; idBarrel and idExplodingBarrel inherit it): whether
+			// the moveable damages what it hits (a flag at +0x51B, Collide's def_damage), not whether it takes damage.
+			// mc_underground's crane loads turn it off.
+			case "enableDamage" when go.Components.Get<Doom3Damageable>() is { } moveable:
+				moveable.CanDamage = c.Float( 0 ) != 0;
 				return true;
 			// 0x1001f880
 			case "getEntityKey":

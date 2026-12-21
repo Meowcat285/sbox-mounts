@@ -352,9 +352,13 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// light of <paramref name="radius"/> every way (the engine's radius reaching the box's corners), shadows on (the game
 	/// sets no noShadows for either of a projectile's lights; dhewm3's dumps: no_shadows false for the BFG ball's and the
 	/// rocket's explosion light), and a record with the material's projected and falloff images, coloured by
-	/// <see cref="DrawMaterialLight"/>.
+	/// <see cref="DrawMaterialLight(float[])"/>.
 	/// </summary>
-	(PointLight, Doom3LightRecord, MaterialStage) MakeMaterialLight( IdTech4Mount mount, GameObject go, string shader, float radius )
+	(PointLight, Doom3LightRecord, MaterialStage) MakeMaterialLight( IdTech4Mount mount, GameObject go, string shader, float radius ) =>
+		MaterialLight( mount, go, shader, radius, lightImages );
+
+	/// <summary><see cref="MakeMaterialLight"/> for anything: <paramref name="images"/> keeps its images loaded for as long as it lives.</summary>
+	internal static (PointLight, Doom3LightRecord, MaterialStage) MaterialLight( IdTech4Mount mount, GameObject go, string shader, float radius, List<Resource> images )
 	{
 		var made = go.AddComponent<PointLight>();
 		made.Radius = new Vector3( radius ).Length;
@@ -362,7 +366,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		var material = mount.Decls.FindDeclaredMaterial( shader );
 		var stage = Doom3Light.LightStage( material );
 		var record = go.AddComponent<Doom3LightRecord>( false );
-		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shader ), false, lightImages );
+		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shader ), false, images );
 		record.Image = image?.Index ?? -1;
 		record.FalloffImage = falloff?.Index ?? -1;
 		record.Repeat = Doom3LightRecord.RepeatOf( stage, material );
@@ -373,9 +377,12 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	}
 
 	/// <summary>The light's colour from its stage and parms at the scene's time now, and its image's texture matrix when the stage turns it.</summary>
-	void DrawMaterialLight( float[] parms )
+	void DrawMaterialLight( float[] parms ) => DrawMaterialLight( Scene, light, lightRecord, lightStage, parms );
+
+	/// <summary><see cref="DrawMaterialLight(float[])"/> for a light made by <see cref="MaterialLight"/>.</summary>
+	internal static void DrawMaterialLight( Scene scene, PointLight light, Doom3LightRecord lightRecord, MaterialStage lightStage, float[] parms )
 	{
-		var globals = Doom3ScriptSystem.Get( Scene )?.GlobalParms;
+		var globals = Doom3ScriptSystem.Get( scene )?.GlobalParms;
 		var color = Doom3Light.StageColor( lightStage, Time.Now, parms, globals );
 		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		light.Enabled = color.x > 0 || color.y > 0 || color.z > 0;
@@ -639,7 +646,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( !body.IsValid() || exploded || IsProxy || Description is not { } description )
 			return;
 		var other = collision.Other.GameObject;
-		bool isActor = other?.GetComponentInParent<IDamageable>() is not null;
+		bool isActor = HitsActor( other );
 		if ( isActor && description.DetonateOnActor )
 		{
 			var normal = (WorldPosition - collision.Contact.Point).Normal;
@@ -786,7 +793,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			return;
 		}
 
-		bool isActor = tr.GameObject?.GetComponentInParent<IDamageable>() is not null;
+		bool isActor = HitsActor( tr.GameObject );
 		bool detonates = isActor ? description.DetonateOnActor : description.DetonateOnWorld;
 		if ( detonates || description.Bounce <= 0 )
 		{
@@ -812,6 +819,12 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		(type is null ? null : projectile.Sounds.GetValueOrDefault( $"snd_{type}" ))
 		?? projectile.Sounds.GetValueOrDefault( "snd_metal" )
 		?? projectile.Sounds.GetValueOrDefault( "snd_impact" );
+
+	/// <summary>
+	/// Whether it's an actor (the game's idActor): anything that takes damage, as the mount's characters do, but not a map
+	/// entity that takes damage as the game's moveables and barrels do (<see cref="Doom3Damageable"/>), which aren't.
+	/// </summary>
+	static bool HitsActor( GameObject go ) => go?.GetComponentInParent<IDamageable>() is not null and not Doom3Damageable;
 
 	/// <summary>
 	/// Berserk's ×2 on a direct hit (idProjectile 0x100A01F8) and on the BFG's beam damage (0x100A474D): when a player fired it
@@ -852,7 +865,11 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			float scale = DamagePower * BerserkScale( tr.GameObject );
 			float amount = player.IsValid() ? Doom3Vitals.Amount( tr.GameObject, damage, scale, false, IsAttacker( player.GameObject, Attacker ) ) : damage.Damage * scale;
 			if ( !player.IsValid() || amount > 0 )
+			{
+				// What takes damage as the game's entities do reads the def (Doom3Damageable)
+				using var _ = Doom3Damage.Using( damage );
 				BaseCombatWeapon.ShootBullet( tr, amount, push, Attacker, Weapon, ["projectile"], !player.IsValid() );
+			}
 			if ( player.IsValid() )
 				Knockback( player, tr.Direction, damage, IsAttacker( player.GameObject, Attacker ) );
 		}
@@ -1059,7 +1076,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 					Impulse = ((center - origin).Normal + Vector3.Up) * splash.SplashPush * power * (isAttacker ? splash.AttackerPushScale : 1),
 				};
 				info.Tags.Add( "explosion" );
-				target.OnDamage( info );
+				using ( Doom3Damage.Using( splash ) )
+					target.OnDamage( info );
 			}
 			if ( player.IsValid() )
 				HeadSplash( scene, player, target, origin, splash, power, attacker, weapon, isAttacker );
@@ -1067,8 +1085,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 		foreach ( var body in inReach.Select( x => x.GetComponentInParent<Rigidbody>() ).Where( x => x.IsValid() ).Distinct() )
 		{
-			// What was damaged was pushed by its damage.
-			if ( body.GameObject.GetComponentInParent<IDamageable>() is { } damaged && done.Contains( damaged ) && damaged != skipped )
+			// What was damaged was pushed by its damage; not a map entity that takes damage as the game's do (Doom3Damageable),
+			// which leaves its push to this, as the game's RadiusPush pushes everything in reach.
+			if ( body.GameObject.GetComponentInParent<IDamageable>() is { } damaged and not Doom3Damageable && done.Contains( damaged ) && damaged != skipped )
 				continue;
 			// Never a player's: the game moves players by their knockback alone (dhewm3: a rocket's direct hit, whose splash
 			// leaves the struck player out, gave exactly its 100 u/s knockback); pushing the body as well throws the struck

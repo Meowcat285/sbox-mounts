@@ -96,7 +96,7 @@ static class Doom3Surfaces
 
 	/// <summary>Whether something bleeds (the game's <c>bleed</c>), which characters, things that can be hurt and aren't loose, are taken to do. A player's controller moves by a rigidbody of its own, which doesn't make it loose.</summary>
 	public static bool Bleeds( GameObject hit ) =>
-		hit?.GetComponentInParent<Component.IDamageable>() is not null
+		hit?.GetComponentInParent<Component.IDamageable>() is not null and not Doom3Damageable
 		&& (hit.GetComponentInParent<Rigidbody>() is null || hit.GetComponentInParent<PlayerController>() is not null);
 
 	/// <summary>
