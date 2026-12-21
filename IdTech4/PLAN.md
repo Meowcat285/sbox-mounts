@@ -6004,11 +6004,11 @@ Read = disassembly of the Steam base gamex86.dll (d3xp's where named) or the def
 
 - Moveables whose model comes from a map `model` key (`moveable_base`, 208 in the campaign, including Vagary's rocks) load without a prop: static triangle-mesh bodies of mass 0 (caverns1 moveable_base_11: mass 0, one mesh shape; a moveable_cartonbox2: mass 51.8, one hull). A dynamic mesh body passes through the player's capsule, so their Collide damage never reaches a player; a hull-bodied carton box thrown the same way does hit (the player pushed 35.7). Fix: load map-model moveables with a hull and a mass under a resource path of their own, since the same model can be static elsewhere. Their mass and inertia aren't the game's either. Needed before Vagary's fight (Phase 5).
 
-#### Decisions for the user
+#### Decisions (answered by the user, 2026-12-21)
 
-- Engine impact damage on map props off, since the game's Collide replaces it. Recommendation: keep.
-- Sandbox "explosion" damage sets barrels off 400 ms later whatever the amount, as a Doom 3 splash does. Recommendation: keep.
-- Keep the checkout's rebuilt menu addon, or restore the backup.
+- Engine impact damage on map props stays off, since the game's Collide replaces it. Kept.
+- Sandbox "explosion" damage sets barrels off 400 ms later whatever the amount, as a Doom 3 splash does. Kept.
+- The checkout's rebuilt menu addon is kept (if clients hang in the menu after an engine rebuild, rebuild the addons).
 
 #### For later packages
 
