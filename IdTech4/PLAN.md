@@ -6073,12 +6073,12 @@ Read from the Steam base gamex86.dll unless marked run; d3xp compared where name
 - Objective screenshots show only where the game ships the image (base alphalabs4, mars_city1, mars_city2, delta5; every d3xp map). Other base maps show an empty frame; the game renders those from `camShot`.
 - idObjectiveComplete's `remove` (an inventory item) does nothing until 4e.
 
-#### Decisions for the user
+#### Decisions (answered by the user, 2026-12-21: all four kept)
 
-- In multiplayer each machine's own player closes its notices. Recommendation: keep.
-- Notices up at save time don't come back after a load (the game's do). Recommendation: keep; the objectives are in the PDA.
-- camShot renders for base maps without a shipped screenshot (a render-target slot each). Recommendation: later, with 4e.
-- The shear fix changes every sheared GUI. Recommendation: keep; it matches Doom3.exe and dhewm3.
+- In multiplayer each machine's own player closes its notices. Kept.
+- Notices up at save time don't come back after a load (the game's do), since the objectives are in the PDA. Kept.
+- camShot renders for base maps without a shipped screenshot (a render-target slot each): later, with 4e.
+- The shear fix changes every sheared GUI; it matches Doom3.exe and dhewm3. Kept.
 
 #### For later packages
 
