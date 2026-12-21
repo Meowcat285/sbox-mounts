@@ -5985,7 +5985,7 @@ The campaigns were made for one player. These rules say what the mount does with
     - a host overlay and log showing entries and when they fire;
     - an offline pass over the map logic listing likely problem places before the playtest (doors scripts lock, one-time triggers that close doors, teleporters, elevators);
     - the scripted test client walking a second player to check an entry.
-- **Storage: assets, not hand-written C# (the user's requirement).** Two kinds:
+- **Storage: data the tools write, not hand-written C# (the user's requirement).** Two kinds:
   - **Map overrides, one per map:** marks, catch-up volumes, gather gates, event catch-ups, arrival and respawn points, small key changes on map entities. Entities are referred to by `.map` name or number.
   - **Script patches, one per patched game script or topic:** what `$player1` means in a function (owner, host, every player, nearest living player), something to run before or after a function (such as a gather), or a replacement body in Doom 3 script, compiled by the mount's VM.
   - **Trial (2026-12-20, throwaway type, removed):** a mount's own `GameResource` type works fully in the mount's own project: offered by the editor, edited in the inspector, saved, and loaded in play. In a game using the packaged mount it doesn't load or edit:
@@ -5993,11 +5993,10 @@ The campaigns were made for one player. These rules say what the mount does with
     - The game's file system holds only core and the built-in addons (`engine/Sandbox.GameInstance/GameInstanceDll.cs:67-79`).
     - Mount types aren't added to the editor's type library (`Directory.cs:786`).
     - `build-mount` copies only `*_c` (`engine/Tools/SboxBuild/Steps/BuildMount.cs:13`) and didn't compile the mount's type.
-  - **Engine changes are off the table (the user, 2026-12-20).** So:
-    - The sources are real GameResource assets in `IdTech4/Assets`, edited in the IdTech4 project's editor. That's where the playtest is hosted, and they load there live.
-    - A generator turns each asset into a data-only `.g.cs` that carries its content (for example the JSON as a string), compiled into the mount, so games using the packaged mount get the same data. No C# logic is generated.
-    - At runtime the mount uses the asset when it can be loaded (its own project) and the compiled-in data otherwise.
-    - Generation never runs during play: writing a `.cs` recompiles and hotloads the mount mid-playtest. It runs after play or as a build step, with a check that each `.g.cs` matches its asset.
+  - **Engine changes are off the table (the user, 2026-12-20), so no assets either (the user, 2026-12-20).** Editor tooling in the IdTech4 project writes generated code directly. The generated code is the only source:
+    - One data-only `.g.cs` per map for its overrides, and per script or topic for patches, compiled into the mount, so every game using the packaged mount has it. It holds entries as plain data, no logic. Its format is stable and readable (entries in a fixed order, one per line or block), so diffs review well and the tool can read it back.
+    - The tool edits what the mount has compiled in: it reads the current entries, changes them, and writes the file again.
+    - Nothing writes a `.cs` during play: that recompiles and hotloads the mount mid-playtest. Entries placed during a playtest act at once from memory (a catch-up trigger works for the rest of the session). They're kept in a scratch file so a crash loses nothing, and written to the `.g.cs` when play stops.
 - **Fallback with no per-map work (my idea, not decided):** 4b's area flood (`Doom3Areas.Flood`, through open portals) could notice a player shut out from the others for a while and offer to move them.
 - **Screen and story effects that go to every player** (fades, tips, emails and security PDAs, hell's weapon removal, `pm_stamina` 0) can hurt or confuse a player who is far away. Stamina 0 for a player still far behind is very painful. Some of these may need the catch-up teleport first.
 
