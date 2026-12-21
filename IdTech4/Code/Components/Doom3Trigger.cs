@@ -444,7 +444,7 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 /// from the trigger's origin to the toucher's, which with the damageDef's knockback pushes the player out).</item>
 /// </list>
 /// The game hurts whatever touches it: players, monsters and func_activator (see <see cref="Victim"/>); in the mount also
-/// anything else that can be hurt and isn't a Doom 3 entity (Sandbox's NPCs, props with health). It has one next hurt
+/// s&amp;box's NPCs, as its monsters, but not props or other things with health. It has one next hurt
 /// time, so in a frame only the first toucher is hurt: the game's single player is hurt every <c>delay</c>. With several
 /// touchers the mount hurts every one in it on the frame it goes off, so that each is hurt at the single
 /// player's rate rather than taking turns (a choice: the game's multiplayer maps have no trigger_hurt in reach of two
@@ -474,7 +474,7 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 
 	readonly List<PlayerController> hurt = [];
 
-	/// <summary>What else that can be hurt is in it: by the object that came in, the damageable it belongs to.</summary>
+	/// <summary>The NPCs and marked Doom 3 entities in it (see <see cref="Victim"/>): by the object that came in, the damageable it belongs to.</summary>
 	readonly Dictionary<GameObject, IDamageable> others = [];
 
 	readonly List<IDamageable> hurtOthers = [];
@@ -518,17 +518,18 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	/// What else than a player a hurt trigger hurts when it's in its box. In the game only what calls TouchTriggers
 	/// (base 0x1001f1e0) touches triggers: players (think, 0x10083c49), monsters (idAI's movement, 0x100baf39, 0x100bb761,
 	/// 0x100bbccc) and func_activator (0x1004fda3); moveables and ragdolls never do. So of the map's own entities only those
-	/// marked <see cref="IDoom3TouchesTriggers"/> (none yet: Phase 5's monsters) are hurt. Anything that isn't a Doom 3
-	/// entity and can be hurt (Sandbox's NPCs, props with health, ...) is, with the def's damage.
+	/// marked <see cref="IDoom3TouchesTriggers"/> (none yet: Phase 5's monsters) are hurt. Of what isn't the map's, only
+	/// s&amp;box's NPCs (<see cref="Sandbox.Npcs.BaseNpc"/>, which Sandbox's scientist, combat and driver NPCs derive from) are
+	/// hurt, as the game's monsters would be: props with health and other damageables aren't (the user's choice, 2026-12-20).
 	/// </summary>
 	static IDamageable Victim( GameObject other )
 	{
-		if ( other.Components.Get<IDamageable>( FindMode.EnabledInSelf | FindMode.InAncestors ) is not { } damageable || damageable is not Component component )
-			return null;
-		if ( component.Components.Get<Doom3Entity>( FindMode.EverythingInSelfAndAncestors ) is not null
-			&& component.Components.Get<IDoom3TouchesTriggers>( FindMode.EverythingInSelfAndAncestors ) is null )
-			return null;
-		return damageable;
+		if ( other.Components.Get<Sandbox.Npcs.BaseNpc>( FindMode.EnabledInSelf | FindMode.InAncestors ) is { } npc )
+			return npc;
+		if ( other.Components.Get<IDoom3TouchesTriggers>( FindMode.EverythingInSelfAndAncestors ) is Component marked
+			&& marked.Components.Get<IDamageable>( FindMode.EnabledInSelf | FindMode.InAncestors | FindMode.InDescendants ) is { } damageable )
+			return damageable;
+		return null;
 	}
 
 	/// <summary>A game frame on the host: what's in it touches it.</summary>

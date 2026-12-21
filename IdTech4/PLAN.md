@@ -5920,7 +5920,26 @@ All of this was read from disassembly of the base gamex86.dll (d3xp where marked
 2. **damage_noair and armour:** the game ignores armor for it; Sandbox's armour soaks it. **Keep** (Sandbox's armour rule).
 3. **Multiplayer filter:** the mount plays the campaign in multiplayer as single player, so it uses the skill keys, not `not_multiplayer`, and keeps the BFG and soul cube. **Keep.**
 4. **Spawn-menu backpack:** item_backpack is no longer an ammo prefab, so it's gone from the spawn menu's ammo prefabs (it gave nothing there anyway). **Fine.**
-5. **What hurt triggers hurt beyond the game:** 23aa598b hurts every Sandbox thing that can be hurt (NPCs, props with health, vehicles, dynamite, grenades). In the game only actors touch triggers (players, monsters, func_activator). **NPCs only:** a follow-up fix (players, Sandbox NPCs, Doom 3 entities with `IDoom3TouchesTriggers`) was given to the 4b subagent on 2026-12-20; not landed when this was written.
+5. **What hurt triggers hurt beyond the game:** 23aa598b hurts every Sandbox thing that can be hurt (NPCs, props with health, vehicles, dynamite, grenades). In the game only actors touch triggers (players, monsters, func_activator). **NPCs only:** done in the follow-up below.
+
+#### Follow-up: hurt triggers hurt NPCs only (2026-12-20; committed)
+
+The user chose NPCs only for decision 5. A hurt trigger now hurts players, s&box NPCs, and Doom 3 entities marked `IDoom3TouchesTriggers`. Props with health and other damageables are no longer hurt.
+
+- The NPC type is the engine's `Sandbox.Npcs.BaseNpc` (`engine/Sandbox.Engine/Scene/Components/Game/Npc/BaseNpc.cs`, a Component and IDamageable). Every Sandbox NPC derives from it:
+  - `ScientistNpc`, `DriverNpc` and `ExampleNpc` directly;
+  - `CombatNpc` through the engine's `BaseCombatNpc`.
+- `Doom3HurtTrigger.Victim` checks, in order:
+  1. a `BaseNpc` on the object that came in or its ancestors;
+  2. otherwise an `IDoom3TouchesTriggers` with an `IDamageable` (on it, its ancestors or descendants);
+  3. otherwise nothing.
+- Doc comments updated: the class summary, `Victim`, and the `others` field.
+- Checked: offline build 0 errors / 87 warnings, and the packaged build in the checkout.
+- Host + 1 client on comm1's trigger_hurt_7 (damage_triggerhurt_15, delay 1, Marine):
+  - The ScientistNpc went 100 → 85 → 70 → 55 → 40 → 25 at 767 ms and then every 1000 ms.
+  - The physics Prop (health 500, Rigidbody and BoxCollider) stayed at 500.
+  - The client's proxies showed ScientistNpc 70 and Prop 500 mid-run.
+  - No warnings on either machine.
 
 #### For later packages
 
