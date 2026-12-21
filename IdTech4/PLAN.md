@@ -5948,7 +5948,12 @@ The campaigns were made for one player. These rules say what the mount does with
 - **How the playtest marks places (the user's plan):** the user hosts the playtest from the editor, steps out of the player camera where someone is left behind, and adds a markup volume there. To build before the playtest:
   - Changes made to the scene during play are thrown away when play stops, and the map scene is built from the game's files. So each volume must be written at once to a separate file per map (in the project, not in the game's data). The map builder reads it back.
   - An editor command could add a volume at the camera or at the player.
-  - Later, the same volumes could become the catch-up triggers.
+  - For simple cases, a volume can be the fix straight away (the user's idea): a catch-up trigger placed on the spot that, once a player enters it, brings every other player to it. It works for the rest of the playtest as soon as it's placed. Points to settle when it's built:
+    - Whether it waits for the countdown chosen for teleporters.
+    - That it fires once.
+    - Arrival spots that don't overlap.
+    - That it pulls back players who are already further ahead. Placing it at a choke point avoids that.
+  - Harder cases get a plain mark to look at after the playtest.
 - **Fallback with no per-map work (my idea, not decided):** 4b's area flood (`Doom3Areas.Flood`, through open portals) could notice a player shut out from the others for a while and offer to move them.
 - **Screen and story effects that go to every player** (fades, tips, emails and security PDAs, hell's weapon removal, `pm_stamina` 0) can hurt or confuse a player who is far away. Stamina 0 for a player still far behind is very painful. Some of these may need the catch-up teleport first.
 
