@@ -5568,6 +5568,160 @@ Run as Phases 1 to 3: I plan and review, one Opus subagent per package writes an
 4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`.
 5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2.
 
+### Package 4a: damage and vitals (2026-12-20; committed)
+
+Status: done and committed after my review (I read every changed file and rebuilt offline: 0 errors, 87 warnings; the runs below are the subagent's). The offline build has 0 errors and 87 warnings (the baseline), and the packaged build in the sbox-public checkout's `game\mounts` is current. Saves now use MapVersion 4, so the map part of every existing save and checkpoint is dropped when it loads (the session part still loads). What's new in the map part: script state can name players (save numbers 1,000,000 + slot, which a version 3 reader would fail to find), and hurt triggers keep `on` and `nextTime`. An old save's hurt triggers would only come back at their defaults (on, ready), so the bump is mainly for the player numbers; whether that is worth losing old checkpoints is a decision below.
+
+#### In the original
+
+All of this was read from disassembly of the base gamex86.dll (d3xp where marked), not run, unless marked "run". Runs used dhewm3 through the doom3-player-state skill; the traces are in `scratchpad\4a\ref\`.
+
+- **Damage points for a player** (idPlayer's CalcDamagePoints, base 0x10074b80, d3xp 0x10081e50):
+  1. `damage` is read from the damageDef with GetInt, default "20". That is an integer from the start: a "14.5" would be 14.
+  2. × the location scale (the mount has no hit locations, so 1).
+  3. Only in single player, and only when the inflictor isn't the world: × the skill scale, truncated by ftol. Recruit (0) is ×0.8 with a minimum of 1; Marine (1) is ×1; Veteran (2) is ×1.7; Nightmare (3) is ×3.5. The constants are at 0x101BB08C/90/94. World damage (trigger_hurt, the `damage` console command) is never scaled by skill. Run: all 4 skills, pistol and triggerhurt defs.
+  4. × the damage scale passed by the caller (projectile `damage` power, splash falloff, berserk).
+  5. If the player damaged themselves: × the def's `selfDamageScale` (default 1 in single player).
+  6. God mode gives 0.
+- **Armor, recorded only; Sandbox's point-for-point rule is used instead (user, 2026-12-20).** Code at 0x10074d0c..0x10074da2:
+  - protection = `g_armorProtection` (0.3; 0.6 in multiplayer). Spawn sets it to 0.2 at Veteran and Nightmare.
+  - save = ceil(damage × protection), computed as a float, capped at the armor.
+  - damage 0 → nothing.
+  - If save ≥ damage: 1 health and damage − 1 armor.
+  - Otherwise: damage − save health and save armor.
+  - Run: 100 armor at all skills; all rows match.
+- **Dynamic protection** (idPlayer::Damage, 0x10074e50, single player, `g_useDynamicProtection` 1):
+  - At Recruit and Marine, a hit more than 500 ms after the last one first lowers `g_damageScale` by 0.05 while it is above 0.25 (0x10075358..0x100753b8).
+  - Then health damage = ftol(damage × g_damageScale) (0x100753cc), with a minimum of 1. The last-hit time is stamped at 0x100754a4 (pain) or 0x10075446 (death).
+  - Player think (0x10083c62..0x10083cdd) raises the scale by 0.05 each frame while more than 500 ms have passed since the last hit, up to 1.
+  - In the game the scale is a global cvar; the mount keeps one per player.
+  - Run: trigger_hurt_7 on comm1 at Marine takes 14, not 15, every 1000 ms (15 × 0.95 = 14.25 → 14); repeated pistol hits land at 14, 13, 12...
+- **Player spawn** (0x10086f88, single player):
+  - Below Veteran: health = max(health, 25) (0x10086f96..a5), and the scale is reset to 1.
+  - Veteran and up: scale 1 and armorProtection 0.2 (0x10086fc8..0x10087000).
+  - Nightmare: the next health take is set for now + 5000.
+- **Nightmare drain** (0x10070978..0x100709f0):
+  - At Nightmare, outside cinematics, once the time passes the next take and health is above 25: health −5, clamped to 25; next take += 5000. It also plays a sound, which the mount doesn't do.
+  - Run: 100 → 95 at 5.2 s, 90 at 10.2 s.
+- **Level change** (Phase 3 3a facts, re-run here):
+  - Health and armor carry over, and the next map's spawn applies the floor of 25 below Veteran.
+  - Run: Marine health 13 arrived as 25; Veteran health 10 stayed 10; armor kept.
+- **player.def:** health 100, maxhealth 100, armor 0, maxarmor 125.
+- **Saves:** the game writes `g_skill` into its save (0x10039a1e) and sets it back on load (0x1003e9dd).
+- **Script events on players:**
+  - idEntity's event table (0x101e2510, used by idPlayer) has `setHealth` (0x100bfb40: health = ftol(value), and turns on takedamage) and `getHealth` (0x100be6d0).
+  - `enableDamage` (EV 0x104D2750) is only in idMoveable's table (0x101e11e8 → 0x10056a40). It switches whether the moveable damages what it hits; it isn't a toggle on players. mc_underground's crane box and beam are moveables.
+- **idTrigger_Hurt:**
+  - Spawn (0x1009cd30): `on` (GetBool, default "1") and `delay` (default 1.0).
+  - Activate (0x1009cd80) toggles on and off.
+  - Touch (0x1009ea50): when on and time ≥ nextTime, damages the toucher with the world as inflictor (so no skill scale), using `def_damage` (default damage_painTrigger). Then it activates its targets and calls its script, and sets nextTime = time + round(delay × 1000). Save at 0x1009ccf0.
+  - d3xp's Touch (0x100b3bd0) adds `playerOnly` and `kick_from_center`.
+  - Run: comm1 trigger_hurt_7, 14 every 1000 ms, 100 → −12 by 8 s.
+- **GUI focus** (0x10071dcb..0x10071e13): `player_health` is "%i", `player_stamina` "%i%%", and `player_armor` "%i%%" of the raw armor (no maximum).
+- **Player names:** SpawnPlayer (0x1003a46a) names each player `player%d` with client number + 1 (0x1003a49e), in multiplayer too (class player_doommarine_mp). So `$player1` is client 0, the listen server's own player.
+- **Respawn:** in single player, death loads the map's autosave (Phase 3 3d facts). In multiplayer a respawned player spawns anew from the def (health 100, armor 0), and Spawn's skill rules apply. The mount keeps Sandbox's respawn (user, 2026-12-20). The new player object starts with its own fresh dynamic protection, and the Nightmare drain covers it.
+- **`$player1` in shipped scripts:**
+  - Base: map_recycling2 `make_player_cough` (startSoundShader) and doom_util `waitForButtonPress` (getButtons); monorail's uses are commented out. Nothing calls `waitForButtonPress`: no script, def, GUI or map in base or d3xp pk4s (searched all), so `getButtons` has no live caller.
+  - d3xp: inventory, powerup, weapon, bloom and enemy events (list under Later packages).
+
+#### What was built
+
+- `Code/Formats/PlayerDamage.cs` (no engine references, tested offline by `scratchpad\4a\harness`):
+  - `Points` and `Final` work as above, with float products.
+  - `ArmorSave` keeps the game's armor rule for the record (unused).
+  - `DynamicProtection` keeps the per-player scale and counts the frames regained since the last hit. A clock that went backwards (an earlier save loaded) rebases to now.
+- `Code/Components/Doom3Vitals.cs` (GameObjectSystem):
+  - ConVar `doom3_skill` 0-3, default 1 (Marine), Saved; the host's value counts.
+  - `Doom3Vitals.Amount(target, damage, scale, fromWorld, self)` gives the health damage for a player victim on the host. Other targets keep `Damage × scale` as Phase 2 decided.
+  - `LevelStarted()` applies the floor of 25 below Veteran, resets protection and arms the Nightmare drain.
+  - `Drain` is a StartUpdate listener with ProfileScope `Doom3Vitals.Drain`. It does nothing unless the skill is 3 and a Doom 3 world is loaded.
+- Player damage paths now use `Amount`:
+  - Projectile direct hits, `RadiusDamage` splash and head splash (`Doom3Projectile.cs`).
+  - BFG beams and blast (`Doom3Projectile.Bfg.cs`).
+  - Melee (`Doom3Weapon.cs`): a struck player goes through the new host RPC `MeleeStrike` (knockback + damage; berserk is checked on the host). Other targets still use ShootBullet.
+  - `DamageDescription.Points` (WeaponDecls.cs) is the def's integer `damage`.
+- `Doom3HurtTrigger` (`Doom3Trigger.cs`, built by MapLoader for `idTrigger_Hurt`):
+  - Host-side IDoom3Physics with ProfileScope `Doom3HurtTrigger.Touch`.
+  - Keys `on`, `delay`, `def_damage`, plus `playerOnly` and `kick_from_center` for d3xp.
+  - Activate toggles it. It hurts every player touching it when it fires, then activates its targets and calls its script (the player is the activator).
+  - On and nextTime are kept in saves.
+- Players as script entities (`Doom3PlayerScript.cs`, `Doom3ScriptSystem.Players`):
+  - `$player1` is the host's player; other players get `$player2`, `$player3`... in the order they are first asked for. The game's single-player scripts assume one player, and the host's is the one that always exists.
+  - Traces that hit a player return its entity (`Doom3Trace.cs`), and a player entity as the pass entity is skipped.
+  - Answered natives: getHealth, setHealth (host), startSoundShader (played at the player), getKey/getFloatKey/getIntKey/getVectorKey (from player_doommarine's def; spawnclass gives idPlayer), getOrigin, getWorldOrigin, getAngles, getViewAngles, getLinearVelocity, isPowerupActive.
+  - remove/hide/show/bind/bindPosition/unbind are accepted and do nothing to the player.
+  - Weapon events are passed on to the player's active Doom 3 weapon script entity.
+  - Save numbers are 1,000,000 + slot (`Doom3ScriptNames`). A player missing on load gives a removed stand-in.
+- Entity health natives (`Doom3EntityEvents.cs`):
+  - getHealth/setHealth on any entity: an IDamageable's health, else a kept value, else its `health` key.
+  - enableDamage on an idMoveable is answered and does nothing.
+- `Doom3Gui.GiveFocusState` gives real `player_health` ("73") and `player_armor` ("42%").
+- `Doom3LevelChange.MapStarted` calls `Doom3Vitals.LevelStarted`.
+- `Doom3SaveState`: the session part keeps the skill (as the game's save does); `MapVersion` is 4.
+- Armor: nothing in 4a gives armor. Pickups and stations (4b) will write `IDamageable.Armour`, capped at MaxArmour. Sandbox's own save keeps Health and Armour, and the in-place map swap keeps the player object.
+
+#### Checked (all run)
+
+- Offline harness (`scratchpad\4a\harness`): the mount's numbers against all 42 player damage records of the dhewm3 runs match. The runs cover skills 0-3, armor 0 and 100, pistol/triggerhurt_15/explodingbarrel defs, dynamic protection sequences, level change floors and trigger_hurt. The first try in double precision was off by one on 5 armor rows at protection 0.2; float fixed it.
+- Editor (checkout's sbox-dev, mounttestingmap, comm1):
+  - In trigger_hurt_7 the player loses 14 at +66 ms, then every 1000 ms (100, 86, 72 ... 2, dead at 7 s), as in dhewm3.
+  - `$player1` resolves, with kind idPlayer.
+    - getHealth 100; setHealth(55.7) gives 55, and getHealth then reads 55.
+    - getKey spawnclass "idPlayer", classname "player_doommarine", name "player1"; getIntKey maxhealth 100.
+    - getOrigin is the player's; startSoundShader player_cough works; remove leaves the player in place.
+    - A trace along a line through the player hits it and returns `$player1`; with `$player1` as the pass entity it goes through.
+  - GUI focus with health 73.6 and armor 42 gives "73" and "42%".
+  - Save/load: trigger_hurt_7 toggled off at skill 2, saved, toggled back on at skill 1, loaded: off and skill 2 again. No new log lines.
+  - Level change through target_endlevel_1 (comm1 → recycling1) at Marine with health 13 and armor 30: same player, health 25, armor 30.
+- Multiplayer (host editor + client + late joiner, checkout's sbox.exe, 640×360):
+  - On flatgrass with a client connected, no Doom 3 log lines on either machine and no Doom 3 entities on the client.
+  - On comm1, the client's player (Bart) in trigger_hurt_7 lost 14 every 1000 ms, applied by the host. The late joiner (Lisa) got the same.
+  - `$player1` was the host's player, `$player2` the client's, `$player3` the late joiner's.
+  - Logs on all three: only engine pipeline-wait warnings and the known Doom3ParticleMesh view warning.
+- Same editor, recycling2:
+  - `make_player_cough` run through the VM (RunScript from the world): thread started; `startSoundShader` handled (23 calls in the scene); no unhandled event in the scene's coverage and no log lines.
+  - Rocket launcher fired at the feet through `doom3_weapon_trace`: Marine 100 → 53 (47), dhewm3 28 + 19 = 47 → 53. Veteran 100 → 13 (87), dhewm3 51 + 37 = 88 → 12 (see Open defects). dhewm3 runs: `ref\dmgrocket_s1`, `ref\dmgrocket_s2`.
+  - Fists swung after the rocket runs: no errors.
+  - Nightmare: health 100 → 95 at 5050 ms and 90 at 10050 ms after switching to skill 3 (dhewm3: 95 at 5.2 s and 90 at 10.2 s after spawn).
+- No GPU errors.
+
+#### Not checked, assumptions
+
+- **Precision:** the game multiplies in single precision as dhewm3 does. Doom3.exe's x87 control word wasn't checked. A case that would tell them apart: triggerhurt_100 at Marine with protection, 95 against 94.
+- Melee through `MeleeStrike` wasn't run with a player as the target (a client hitting another player); only built. Its amount path is the same `Amount` as projectiles. The fists were swung once solo after the change, with no errors; whether they struck anything wasn't checked.
+- Splash and BFG amounts on players weren't run in the editor; they share `Amount` with the harness-checked code. The soul cube was left alone: its targets are only NPCs (`FindEnemy` takes BaseNpc), never players.
+- The Nightmare drain doesn't stop in cinematics, and plays no sound.
+- Sandbox's spawn protection or god mode can refuse a hit after the dynamic protection has already moved on.
+- Sandbox doubles damage for the "head" tag; Doom 3 sources don't tag heads (hitboxTags off for players).
+- Per-player dynamic protection instead of the game's one global scale (multiplayer only matters).
+- trigger_hurt hurts every player touching it on the same fire, each with their own protection.
+
+#### Open defects
+
+- Player events still unanswered (counted by `doom3_script_coverage` as idPlayer):
+  - getButtons (doom_util waitForButtonPress), getCurrentWeapon, disableWeapon/enableWeapon, selectWeapon.
+  - d3xp's give/removeInventoryItem, setPowerupTime, hasEnemies, weaponAvailable, toggleBloom/setBloomParms, getWeaponEntity, get*Weapon, closestEnemyToPoint, touches, getMins/getMaxs, stopHelltime.
+- idTrigger_Fade is still unfinished.
+- **trigger_hurt hurts only players.** The game hurts any entity that takes damage (d3xp's `playerOnly` limits it). The mount's trigger tracks only touching players. Non-player IDamageables (Sandbox NPCs and props) in a hurt trigger take nothing. Left for Phase 5, when Doom 3 monsters exist (decision below).
+- Self rocket at Veteran: 87 against the game's 88 (body 51 + head 37). Marine matches exactly (47). The vitals arithmetic is the same as in the harness, so the 1 point is the splash falloff the mount measures from its own bounds (Phase 2), which truncates 51 to 50.
+
+#### Decisions for the user
+
+- MapVersion 4 drops the map part of existing saves and checkpoints. The alternative is version 3 with player numbers that an old reader can't resolve; old saves don't have them, so loading old saves under version 3 would work.
+- trigger_hurt on non-players: now or with Phase 5's monsters.
+- `$player1` is the host's player; other players get 2, 3... in the order first asked for, not by client number as the game does. The game's single-player scripts only use `$player1`.
+
+#### For later packages
+
+- Skill also changes:
+  - Which entities spawn: not_easy/not_medium/not_hard (0x100382a3), and at Nightmare the medkits are skipped.
+  - weapon_nightmare (0x100852fa).
+  - AI melee damage (0x100b931e, Phase 5).
+  - Armor protection 0.2 at Veteran and up (recorded only, as armor uses Sandbox's rule).
+- 4b: health/armor stations and pickups write Health/Armour capped at MaxHealth/MaxArmour. Check `Doom3Gui.AddHealth` against the dll then.
+- Items taken are gone for everyone (shared progression).
+- **Spawn filters by skill are missing:** the mount spawns every entity whatever `not_easy`/`not_medium`/`not_hard` say (0x100382a3), so at Marine some items and monsters exist that the game leaves out. Fix with 4b (items) at the latest, reading `doom3_skill` at map build.
+
 ## Phase 5: AI
 
 - **Host:** monsters become `BaseNpc` subclasses (as GoldSrc's `CreatureNpc` and the others), with the def's `scriptobject` running on the VM.

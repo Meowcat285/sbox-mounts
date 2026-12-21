@@ -217,6 +217,8 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 		{
 			changingInstance = null;
 			Arrived( world );
+			// The game spawns its player again in the next map: health raised to the skill's floor, damage scale back to 1.
+			Doom3Vitals.Get( Scene )?.LevelStarted();
 		}
 		if ( levelTriggers.Count == 0 || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
 			return;

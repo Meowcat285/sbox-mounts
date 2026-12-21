@@ -123,6 +123,14 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>Whether a Doom 3 map is in this scene, enabled or not.</summary>
 	internal bool HasWorld => worlds.Count > 0;
 
+	/// <summary>The game of a map in this scene, for what isn't in any map (a player's def keys).</summary>
+	internal IdTech4Mount AnyGame => worlds.FirstOrDefault( x => x.IsValid() )?.Game;
+
+	Doom3PlayerScript.Registry players;
+
+	/// <summary>Players as script entities (see <see cref="Doom3PlayerScript"/>), made when a script first reaches one.</summary>
+	internal Doom3PlayerScript.Registry Players => players ??= new Doom3PlayerScript.Registry( this );
+
 	/// <summary>
 	/// Whether anything of Doom 3's that needs the clocks and scripts is in this scene: a map, an entity (made at run time,
 	/// outside any map, included) or a weapon, held, put away or lying about. A mount's scene systems run in every scene of
@@ -1388,7 +1396,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( (thread?.Owner ?? thread?.Self?.Handler) is Weapons.WeaponScript weapon && string.Equals( name?.TrimStart( '$' ), "player1", StringComparison.OrdinalIgnoreCase ) )
 			return weapon.Owner;
 		var near = (thread?.Self?.Handler as Doom3Entity)?.GameObject;
-		return Find( name, near )?.Script;
+		// A map's entity first; then players, $player1 the host's (see Doom3PlayerScript).
+		return Find( name, near )?.Script ?? Players.Find( name?.TrimStart( '$' ) );
 	}
 
 	public void Print( ScriptThread thread, string text, bool newline ) => Log.Info( $"[Doom 3 script] {text.TrimEnd( '\n' )}" );

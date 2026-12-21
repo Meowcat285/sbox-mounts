@@ -102,23 +102,29 @@ public sealed partial class Doom3Projectile
 			if ( !target.IsValid() )
 				continue;
 			if ( freq is not null && CanDamage( Scene, WorldPosition, target ) )
-				DamageTarget( target, freq, freq.Damage * (DamagePower != 0 ? DamagePower : 1), freq.Push );
+				DamageTarget( target, freq, DamagePower != 0 ? DamagePower : 1, freq.Push );
 			nextBeamDamage = Time.NowDouble + 0.333;
 			break;
 		}
 	}
 
-	void DamageTarget( GameObject target, DamageDescription damage, float amount, float push )
+	/// <summary>One target's damage; the scale is the one the game passes (the ball's power), with berserk's added here.</summary>
+	void DamageTarget( GameObject target, DamageDescription damage, float scale, float push )
 	{
 		if ( target.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is not { } damageable )
 			return;
+		// A player takes the game's whole amount at the skill (Doom3Vitals); nothing if that's none.
+		float amount = Doom3Vitals.Amount( target, damage, scale * BerserkScale( target ), false, IsAttacker( target, Attacker ) );
 		var center = target.GetBounds().Center;
 		var direction = (target.WorldPosition - WorldPosition).Normal;
 		// The game's Damage knocks a player back from the ball to the player's origin, the feet (dhewm3 doom3-mp-run: a beam
 		// tick's knockback dir equals the feet minus the ball's position, 20 = the default knockback, 100 u/s)
-		if ( target.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is { } player )
+		var player = target.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants );
+		if ( player.IsValid() )
 			Knockback( player, target.WorldPosition - WorldPosition, damage, IsAttacker( target, Attacker ) );
-		var info = new DamageInfo( amount * BerserkScale( target ), Attacker, Weapon )
+		if ( amount <= 0 && player.IsValid() )
+			return;
+		var info = new DamageInfo( amount, Attacker, Weapon )
 		{
 			Origin = WorldPosition,
 			Position = center,
@@ -138,7 +144,7 @@ public sealed partial class Doom3Projectile
 				continue;
 			if ( target.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is not null )
 				continue;
-			DamageTarget( target, damage, damage.Damage * (DamagePower != 0 ? DamagePower : 1), damage.Push );
+			DamageTarget( target, damage, DamagePower != 0 ? DamagePower : 1, damage.Push );
 		}
 	}
 

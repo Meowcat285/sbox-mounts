@@ -839,17 +839,21 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 
 	/// <summary>
 	/// From idPlayer::UpdateFocus (0x10071bfe on): when a player focuses an entity's GUI, its state gets the player's
-	/// inventory count, health, stamina and armor, and the entity's <c>gui_parm</c> keys again. A host's player has no
-	/// stamina or armor that the mount knows of, so they're full and none.
+	/// inventory count, health, stamina and armor, and the entity's <c>gui_parm</c> keys again. Health is "%i" of the health
+	/// (0x10071dc0..); armor is "%i%%" of the armor itself, not of a maximum (0x10071e2d..): Sandbox's player's
+	/// <see cref="Component.IDamageable.Armour"/>, which is Doom 3's armor here. Stamina is "%i%%" of stamina / pm_stamina
+	/// × 100, which the mount hasn't got, so it's full.
 	/// </summary>
 	void GiveFocusState( Guid by )
 	{
 		var vitals = PlayerOf( by )?.Components.GetInDescendantsOrSelf<Component.IDamageable>();
-		int health = vitals is { MaxHealth: > 0 } ? (int)vitals.Health : 100;
+		bool known = vitals is { MaxHealth: > 0 };
+		int health = known ? (int)vitals.Health : 100;
+		int armor = known ? (int)vitals.Armour : 0;
 		OnHost( Doom3GuiEvent.State, 0, 0, false, "inv_count", "0", by );
-		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_health", health.ToString(), by );
+		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_health", health.ToString( System.Globalization.CultureInfo.InvariantCulture ), by );
 		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_stamina", "100%", by );
-		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_armor", "0%", by );
+		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_armor", $"{armor.ToString( System.Globalization.CultureInfo.InvariantCulture )}%", by );
 		IEnumerable<KeyValuePair<string, string>> keys = Entity.IsValid() ? Entity.Keys : Parms;
 		foreach ( var (key, value) in keys.ToArray() )
 			if ( key.StartsWith( "gui_parm", StringComparison.OrdinalIgnoreCase ) )

@@ -407,7 +407,8 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 			if ( !seen.Add( other ) )
 				continue;
 			entity.ActivateTargets( other );
-			Run( entity, function, otherEntity?.Script );
+			// A player is passed as their script entity (Doom3PlayerScript): alphalabs3's crane checks its spawnclass.
+			Run( entity, function, otherEntity is not null ? otherEntity.Script : Scripts?.Players.EntityOf( other ) );
 		}
 		seen.Clear();
 	}
@@ -430,9 +431,120 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 }
 
 /// <summary>
-/// A trigger class whose effect the mount doesn't have yet (<c>trigger_hurt</c>, idTrigger_Hurt; <c>trigger_fade</c>,
-/// idTrigger_Fade: player effects for later phases). It's a named entity that scripts can find, enable and disable, and
-/// activating it says once per class that nothing is seen of it.
+/// <c>trigger_hurt</c> (idTrigger_Hurt). Base gamex86.dll:
+/// <list type="bullet">
+/// <item>Spawn (0x1009cd30): <c>on</c> (GetBool, "1"), <c>delay</c> (GetFloat, "1.0"), its next hurt time is now.</item>
+/// <item>Activate (0x1009cd80) turns it on or off; <c>enable</c> / <c>disable</c> are idTrigger's, as for any trigger.</item>
+/// <item>Touch (0x1009ea50): when it's on and the game time has reached its next hurt time, the toucher's Damage with no
+/// inflictor or attacker (the world: so skill doesn't count, see <see cref="Doom3Vitals"/>), no direction, its
+/// <c>def_damage</c> (default <c>damage_painTrigger</c>; a map's <c>damage</c> key isn't read) at scale 1; then it activates
+/// its targets with the toucher, starts its <c>call</c> function, and its next hurt time is <c>delay</c> on (fistp:
+/// rounded). Save/restore (0x1009ccf0) keeps on, delay and the next hurt time.</item>
+/// <item>Resurrection of Evil (Touch 0x100b3bd0) adds <c>playerOnly</c> and <c>kick_from_center</c> (the direction is
+/// from the trigger's origin to the toucher's, which with the damageDef's knockback pushes the player out).</item>
+/// </list>
+/// The game hurts whatever touches it; in the mount only players touch triggers (monsters are Phase 5). It has one next
+/// hurt time, so in a frame only the first toucher is hurt: the game's single player is hurt every <c>delay</c>. With
+/// several players the mount hurts every player in it on the frame it goes off, so that each is hurt at the single
+/// player's rate rather than taking turns (a choice: the game's multiplayer maps have no trigger_hurt in reach of two
+/// players to compare with). It runs on the host's game frames (with the movers), so it goes off on the game's frame
+/// times: dhewm3, standing in comm1's trigger_hurt_7, a hit every 60 tics. Touching raises SIG_TOUCH each frame, before
+/// the touch is handled (idEntity::TouchTriggers, 0x1001f323).
+/// </summary>
+[Title( "Doom 3 Hurt Trigger" ), Category( "Doom 3" ), Icon( "healing" )]
+public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListener, IDoom3Activatable, IDoom3Physics
+{
+	[Property] public bool On { get; set; } = true;
+	[Property] public float Delay { get; set; } = 1;
+	[Property] public string DamageDef { get; set; } = "damage_painTrigger";
+
+	/// <summary>Resurrection of Evil's <c>playerOnly</c>; nothing else touches triggers in the mount anyway.</summary>
+	[Property] public bool PlayerOnly { get; set; }
+
+	/// <summary>Resurrection of Evil's <c>kick_from_center</c>.</summary>
+	[Property] public bool KickFromCenter { get; set; }
+
+	static readonly Sandbox.Diagnostics.ProfileScope Scope = new( "Doom3HurtTrigger.Touch" );
+
+	/// <summary>The game time it may next hurt, in milliseconds; 0 (the map's start) until it first has.</summary>
+	int nextTime;
+
+	readonly Doom3TouchingPlayers touching = new();
+
+	readonly List<PlayerController> hurt = [];
+
+	protected override void OnEnabled() => Scripts?.AddPhysics( this );
+
+	protected override void OnDisabled() => Scripts?.RemovePhysics( this );
+
+	bool IDoom3Physics.RunsEverywhere => false;
+
+	(Vector3 Position, Rotation Rotation)? IDoom3Physics.LocalAt( float time ) => null;
+
+	public void Activate( GameObject activator )
+	{
+		if ( Doom3EntitySync.IsAuthority )
+			On = !On;
+	}
+
+	private protected override void KeepState( Doom3StateFields state )
+	{
+		base.KeepState( state );
+		On = state.Value( "on", On );
+		nextTime = state.Value( "nextTime", nextTime );
+	}
+
+	void ITriggerListener.OnTriggerEnter( GameObject other ) => touching.Enter( other );
+
+	void ITriggerListener.OnTriggerExit( GameObject other ) => touching.Exit( other );
+
+	/// <summary>A game frame on the host: what's in it touches it.</summary>
+	void IDoom3Physics.RunPhysics( int time )
+	{
+		if ( !Touchable || touching.IsEmpty || !GoesOff )
+			return;
+		using var _ = Scope.Start();
+		hurt.Clear();
+		hurt.AddRange( touching.Now() );
+		var damage = On && time >= nextTime && Entity?.Game is { } game ? Formats.WeaponDecls.ReadDamage( game.Decls, DamageDef ) : null;
+		bool goesOff = On && time >= nextTime;
+		foreach ( var player in hurt )
+		{
+			if ( !player.IsValid() )
+				continue;
+			Doom3Signal.Raise( Entity, Doom3Signal.Touch );
+			if ( !goesOff )
+				continue;
+			if ( damage is not null )
+				Hurt( player, damage );
+			if ( Entity is { } entity )
+			{
+				entity.ActivateTargets( player.GameObject );
+				entity.CallScript();
+			}
+		}
+		hurt.Clear();
+		if ( goesOff )
+			nextTime = time + Milliseconds( Delay );
+	}
+
+	void Hurt( PlayerController player, Formats.DamageDescription damage )
+	{
+		var direction = KickFromCenter ? (player.WorldPosition - WorldPosition).Normal : Vector3.Zero;
+		Doom3Projectile.Knockback( player, direction, damage, false );
+		float amount = Doom3Vitals.Amount( player.GameObject, damage, 1, true, false );
+		if ( amount <= 0 || player.GameObject.Components.Get<IDamageable>( FindMode.EverythingInSelfAndDescendants ) is not { } damageable )
+			return;
+		var info = new DamageInfo( amount, null, null ) { Origin = WorldPosition, Position = player.WorldPosition };
+		info.Tags.Add( "doom3_trigger_hurt" );
+		damageable.OnDamage( info );
+	}
+}
+
+/// <summary>
+/// A trigger class whose effect the mount doesn't have yet (<c>trigger_fade</c>, idTrigger_Fade: a player effect for a
+/// later phase). It's a named entity that scripts can find, enable and disable, and activating it says once per class that
+/// nothing is seen of it.
 /// <para>
 /// A fade activates its targets once it's done, <c>fadeTime</c> seconds on (base 0x1009ebd0, d3xp 0x100b3e50), and that
 /// part is done here: hellhole's ending starts with a fade, whose targets are the rest of it.

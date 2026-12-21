@@ -1157,9 +1157,13 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// claim, which carries no knockback). Its direction is level along the striker's facing: dhewm3 doom3-mp-run, the
 	/// server's knockback record of a client's fists, dir (-1, 0, 0) for a client facing yaw 180 with pitch 5 and with
 	/// pitch 30. Facing, not striker to target, is inferred (both were the same in that run).
+	/// <para>
+	/// The damage too, as the game's Damage does it after the knockback: the host works out the player's amount at the skill
+	/// (<see cref="Doom3Vitals"/>), which a client's claim couldn't carry, so a struck player is never claimed.
+	/// </para>
 	/// </summary>
 	[Rpc.Host]
-	void MeleeKnockback( GameObject target )
+	void MeleeStrike( GameObject target, Vector3 position, Vector3 normal, bool berserk )
 	{
 		if ( !Rpc.Caller.IsHost && Rpc.Caller != Network.Owner )
 			return;
@@ -1167,6 +1171,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			|| target?.Components.Get<PlayerController>() is not { } player || player.WorldPosition.Distance( striker.WorldPosition ) > 256 )
 			return;
 		Doom3Projectile.Knockback( player, striker.EyeAngles.WithPitch( 0 ).Forward, damage, player == striker );
+		// Berserk as the striker's machine saw it, held to what the host knows of the striker's powers.
+		berserk &= Doom3Powers.Has( striker.GameObject, Doom3Powers.Berserk );
+		float amount = Doom3Vitals.Amount( player.GameObject, damage, berserk ? Doom3Powers.BerserkMeleeDamage : 1, false, player == striker );
+		if ( amount <= 0 || player.GameObject.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is not { } damageable )
+			return;
+		var info = new DamageInfo( amount, Attacker, GameObject ) { Position = position, Normal = normal };
+		info.Tags.Add( "melee" );
+		damageable.OnDamage( info );
 	}
 
 	/// <summary>
@@ -1192,15 +1204,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			PlaySound( sound, Weapons.SoundChannel.Body2 );
 			return false;
 		}
-		// A player struck gets the game's knockback alone (see MeleeKnockback), not Sandbox's impulse on its body.
+		// A player struck gets the game's knockback alone (see MeleeStrike), not Sandbox's impulse on its body.
 		var struck = tr.GameObject?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
 		float push = struck.IsValid() ? 0 : damage.Push > 0 ? damage.Push / 10 : BulletForce;
-		if ( berserk )
+		// A player struck takes the game's whole amount at the skill, which the host works out (see MeleeStrike); anything
+		// else what Phase 2 gave it.
+		if ( struck.IsValid() )
+			MeleeStrike( struck.GameObject, tr.HitPosition, tr.Normal, berserk );
+		else if ( berserk )
 			ShootBullet( tr, damage.Damage * Doom3Powers.BerserkMeleeDamage, push * Doom3Powers.BerserkSpeed, ["melee"], false );
 		else
 			ShootBullet( tr, damage.Damage, push, ["melee"], false );
-		if ( struck.IsValid() )
-			MeleeKnockback( struck.GameObject );
 		if ( weapon.ImpactDamageEffect )
 		{
 			var type = Doom3Surfaces.TypeOf( tr );

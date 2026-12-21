@@ -286,6 +286,8 @@ public sealed partial class Doom3SaveState : Component
 		Doom3Progression.Get( Scene )?.Write( session );
 		session["levelTriggers"] = new JsonArray( (Doom3LevelChange.Get( Scene )?.LevelTriggers ?? [])
 			.Select( x => (JsonNode)new JsonArray( x.Level, x.Trigger ) ).ToArray() );
+		// The game's save has g_skill (SaveGame, base 0x10039a1e) and a load sets it (0x1003e9dd).
+		session["skill"] = Doom3Vitals.Skill;
 		return session;
 	}
 
@@ -294,6 +296,8 @@ public sealed partial class Doom3SaveState : Component
 		if ( part is not JsonObject session )
 			return;
 		Doom3Progression.Get( Scene )?.Restore( session );
+		if ( session["skill"] is JsonValue skill && skill.TryGetValue<int>( out int level ) )
+			Doom3Vitals.SkillSetting = Math.Clamp( level, 0, 3 );
 		if ( session["levelTriggers"] is JsonArray triggers )
 			Doom3LevelChange.Get( Scene )?.RestoreLevelTriggers( triggers.OfType<JsonArray>().Where( x => x.Count == 2 ).Select( x => ((string)x[0], (string)x[1]) ) );
 	}

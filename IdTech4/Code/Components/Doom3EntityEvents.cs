@@ -63,6 +63,18 @@ static class Doom3EntityEvents
 		return args;
 	}
 
+	/// <summary>The object of a script entity: a map entity's, or a player's (<see cref="Doom3PlayerScript"/>, an activator).</summary>
+	internal static GameObject ObjectOf( ScriptEntity entity ) =>
+		(entity?.Handler as Doom3Entity)?.GameObject ?? (entity?.Handler as Doom3PlayerScript)?.Player;
+
+	/// <summary>Health set by scripts on entities that take no damage (see <c>setHealth</c>).</summary>
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Doom3Entity, KeptHealth> keptHealth = new();
+
+	sealed class KeptHealth
+	{
+		public float Value;
+	}
+
 	public static bool TryCall( Doom3Entity entity, ref ScriptCall c )
 	{
 		// A light's own events, and colour, which idLight has its own SetColor / GetColor for; then shader parms.
@@ -162,11 +174,11 @@ static class Doom3EntityEvents
 				return true;
 			// Not one of idEntity's events: each class answers EV_Activate itself (ProcessEvent, at once).
 			case "activate":
-				entity.Activate( (c.Entity( 0 )?.Handler as Doom3Entity)?.GameObject );
+				entity.Activate( ObjectOf( c.Entity( 0 ) ) );
 				return true;
 			// 0x1001f3e0 → ActivateTargets 0x1001f100.
 			case "activateTargets":
-				entity.ActivateTargets( (c.Entity( 0 )?.Handler as Doom3Entity)?.GameObject );
+				entity.ActivateTargets( ObjectOf( c.Entity( 0 ) ) );
 				return true;
 			// 0x1001f3f0: how many targets were found when the map spawned.
 			case "numTargets":
@@ -195,6 +207,25 @@ static class Doom3EntityEvents
 				return true;
 			case "getVectorKey":
 				c.Return( Vector( Value( entity, c.String( 0 ) ) ) );
+				return true;
+			// idEntity's (its event table 0x101e2510): getHealth 0x100be6d0 gives the health as a float; setHealth 0x100bfb40
+			// sets it to ftol of the value and turns fl.takedamage on. Health comes from the "health" key at spawn. What takes
+			// damage has its own (a Phase 5 monster's IDamageable); for anything else the value is only kept for getHealth, as
+			// nothing damages it in the mount (not kept in a save).
+			case "getHealth":
+				c.Return( go.Components.Get<Sandbox.Component.IDamageable>() is { } hurtable ? MathF.Truncate( hurtable.Health )
+					: keptHealth.TryGetValue( entity, out var kept ) ? kept.Value : LeadingNumber( Value( entity, "health" ), true ) );
+				return true;
+			case "setHealth":
+				if ( go.Components.Get<Sandbox.Component.IDamageable>() is { } damageable )
+					damageable.Health = (int)c.Float( 0 );
+				else
+					keptHealth.AddOrUpdate( entity, new KeptHealth { Value = (int)c.Float( 0 ) } );
+				return true;
+			// idMoveable's alone (its table 0x101e11e8, handler 0x10056a40): whether the moveable damages what it hits (a flag
+			// at +0x51B), not whether it takes damage. The mount's moveables damage nothing they hit, so it changes nothing
+			// (mc_underground's crane loads turn it off).
+			case "enableDamage" when string.Equals( Value( entity, "spawnclass" ), "idMoveable", StringComparison.Ordinal ):
 				return true;
 			// 0x1001f880
 			case "getEntityKey":

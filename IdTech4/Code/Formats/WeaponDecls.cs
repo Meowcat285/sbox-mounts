@@ -8,6 +8,12 @@ public sealed record DamageDescription
 	public string Name { get; init; }
 	public float Damage { get; init; }
 
+	/// <summary>
+	/// The <c>damage</c> key as a player's damage reads it: GetInt, atoi of the text with "20" when there's none (idPlayer's
+	/// damage points, gamex86.dll 0x10074B83..0x10074B9A).
+	/// </summary>
+	public int Points { get; init; } = 20;
+
 	/// <summary>How far it reaches when it's splash damage (the game's default is 50).</summary>
 	public float Radius { get; init; }
 
@@ -419,6 +425,7 @@ public static class WeaponDecls
 		{
 			Name = entity.Name,
 			Damage = damage,
+			Points = (int)Math.Truncate( Number( Value( "damage" ), 20 ) ),
 			// The defaults are those of the game's splash damage (gamex86.dll).
 			Radius = Number( Value( "radius" ), 50 ),
 			Push = Number( Value( "push" ) ),

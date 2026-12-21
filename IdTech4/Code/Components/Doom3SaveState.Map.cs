@@ -44,7 +44,8 @@ public sealed partial class Doom3SaveState
 
 	static bool savesMap = true;
 
-	const int MapVersion = 3;
+	/// <summary>4 since package 4a: players in the scripts' state (Doom3PlayerScript), hurt triggers' on and next time.</summary>
+	const int MapVersion = 4;
 
 	/// <summary>What a load brought of the map, until it's put back.</summary>
 	JsonObject map;

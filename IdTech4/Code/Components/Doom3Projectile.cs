@@ -847,7 +847,12 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			// knockback's 100 u/s), so Sandbox's bullet impulse on the player's body is left out.
 			var player = tr.GameObject?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
 			var push = player.IsValid() ? 0 : (description.Push > 0 ? description.Push : damage.Push) * DirectPushScale;
-			BaseCombatWeapon.ShootBullet( tr, damage.Damage * DamagePower * BerserkScale( tr.GameObject ), push, Attacker, Weapon, ["projectile"] );
+			// A player takes the game's whole amount at the skill, and no hitgroup doubling: the player's only location scale
+			// is head 1 (def/player.def), where Sandbox's player doubles a "head" hit.
+			float scale = DamagePower * BerserkScale( tr.GameObject );
+			float amount = player.IsValid() ? Doom3Vitals.Amount( tr.GameObject, damage, scale, false, IsAttacker( player.GameObject, Attacker ) ) : damage.Damage * scale;
+			if ( !player.IsValid() || amount > 0 )
+				BaseCombatWeapon.ShootBullet( tr, amount, push, Attacker, Weapon, ["projectile"], !player.IsValid() );
 			if ( player.IsValid() )
 				Knockback( player, tr.Direction, damage, IsAttacker( player.GameObject, Attacker ) );
 		}
@@ -1028,15 +1033,14 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( sight.Hit && sight.Fraction < 0.99f )
 				continue;
 
-			float amount = splash.Damage * power * (1 - distance / splash.Radius);
 			bool isAttacker = IsAttacker( component.GameObject, attacker );
-			if ( isAttacker )
-				amount *= splash.AttackerDamageScale;
+			float scale = power * (1 - distance / splash.Radius) * (isAttacker ? splash.AttackerDamageScale : 1);
 			var player = component.GameObject.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
-			// A player's own: × selfDamageScale too (idPlayer's damage points; dhewm3 weapon capture, a grenade held until it goes
-			// off: 570 to the body, 532 to the head, with 20)
-			if ( isAttacker && player.IsValid() )
-				amount *= splash.SelfDamageScale;
+			// A player takes the game's whole amount at the skill (Doom3Vitals; the inflictor is the projectile or barrel,
+			// never the world), with selfDamageScale for their own (idPlayer's damage points; dhewm3 weapon capture, a grenade
+			// held until it goes off: 570 to the body, 532 to the head, with 20). dhewm3 (doom3-player-state, 2026-12-20):
+			// a barrel's 300 at scale 0.0732, Veteran → 510 → 37; Nightmare → 1050 → 76 (before armor).
+			float amount = player.IsValid() ? Doom3Vitals.Amount( component.GameObject, splash, scale, false, isAttacker ) : splash.Damage * scale;
 			// The game damages a player whatever the amount, and its Damage knocks the player back: direction from the
 			// explosion to the entity's origin (the feet) 24 units up (0x10041070..0x100410B5)
 			if ( player.IsValid() )
@@ -1095,7 +1099,10 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( sight.Hit && sight.Fraction < 0.99f )
 			return;
 		Knockback( player, head + Vector3.Up * 24 - origin, splash, isAttacker );
-		float amount = splash.Damage * power * (1 - distance / splash.Radius) * (isAttacker ? splash.AttackerDamageScale * splash.SelfDamageScale : 1);
+		// The head passes its damage on to the player, whose damage points it is (dhewm3: the damage record's target is player1,
+		// location 65), at the game's whole amount for the skill.
+		float scale = power * (1 - distance / splash.Radius) * (isAttacker ? splash.AttackerDamageScale : 1);
+		float amount = Doom3Vitals.Amount( player.GameObject, splash, scale, false, isAttacker );
 		if ( amount <= 0 )
 			return;
 		var direction = (head + Vector3.Up * 24 - origin).Normal;

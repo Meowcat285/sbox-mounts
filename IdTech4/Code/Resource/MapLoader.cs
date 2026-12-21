@@ -945,7 +945,22 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				behavior = touch;
 				break;
 			}
-			case "idTrigger_Hurt" or "idTrigger_Fade":
+			case "idTrigger_Hurt":
+			{
+				// Spawn 0x1009cd30: on (GetBool "1": atoi), delay (1.0); def_damage is read when it hurts (0x1009ea50).
+				go ??= Place( entity, false );
+				var hurt = go.AddComponent<Doom3HurtTrigger>();
+				hurt.On = (int)Number( value( "on" ), 1 ) != 0;
+				hurt.Delay = Number( value( "delay" ), 1 );
+				hurt.DamageDef = value( "def_damage" ) is { Length: > 0 } def ? def : "damage_painTrigger";
+				// Resurrection of Evil's Touch (0x100b3bd0) reads these two; Doom 3's doesn't.
+				hurt.PlayerOnly = mount is ResurrectionOfEvilMount && Flag( value( "playerOnly" ) );
+				hurt.KickFromCenter = mount is ResurrectionOfEvilMount && Flag( value( "kick_from_center" ) );
+				AddTriggerBox( go, brushModel );
+				behavior = hurt;
+				break;
+			}
+			case "idTrigger_Fade":
 				go ??= Place( entity, false );
 				behavior = go.AddComponent<Doom3UnfinishedTrigger>();
 				((Doom3UnfinishedTrigger)behavior).ClassName = spawnClass;
@@ -1192,6 +1207,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				(trigger.TouchClient, trigger.TouchOther) = (false, false);
 		}
 
+		// Without brushes (relays) nothing's ever in it.
+		AddTriggerBox( go, brushModel );
+		return trigger;
+	}
+
+	/// <summary>A trigger collider over the box of a trigger's brushes, if it has any.</summary>
+	void AddTriggerBox( GameObject go, string brushModel )
+	{
 		if ( brushModel is not null && collision?.Models.GetValueOrDefault( brushModel ) is { Count: > 0 } polygons )
 		{
 			var box = BBox.FromPoints( polygons.SelectMany( x => x.Points ) );
@@ -1200,8 +1223,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			collider.Scale = box.Size;
 			collider.IsTrigger = true;
 		}
-		// Without brushes (relays) nothing's ever in it.
-		return trigger;
 	}
 
 	GameObject Place( MapEntity entity, bool isStatic )

@@ -85,7 +85,8 @@ static class Doom3Trace
 		bool triggers = (contents & (ContentsTrigger | ContentsFlashlightTrigger)) != 0;
 		if ( !solid && !body && !triggers )
 			return;
-		var passObject = (pass?.Handler as Doom3Entity)?.GameObject;
+		// A player passed (see Doom3PlayerScript) is left out like an entity: whatever of theirs is hit.
+		var passObject = (pass?.Handler as Doom3Entity)?.GameObject ?? (pass?.Handler as Doom3PlayerScript)?.Player;
 
 		var trace = box is { } bounds ? scene.Trace.Box( bounds, start, end ) : scene.Trace.Ray( start, end );
 		if ( triggers )
@@ -103,7 +104,10 @@ static class Doom3Trace
 			var owner = collider.GameObject.Components.GetInAncestorsOrSelf<Doom3Entity>();
 			if ( passObject is not null && owner?.GameObject == passObject )
 				continue;
-			bool isPlayer = collider.GameObject.Components.GetInAncestorsOrSelf<PlayerController>() is not null;
+			var player = collider.GameObject.Components.GetInAncestorsOrSelf<PlayerController>();
+			bool isPlayer = player is not null;
+			if ( isPlayer && player.GameObject == passObject )
+				continue;
 			if ( collider.IsTrigger ? !triggers : isPlayer ? !body : !solid )
 				continue;
 			best = hit;
@@ -115,6 +119,7 @@ static class Doom3Trace
 		result.Fraction = fraction;
 		result.EndPosition = start + (end - start) * fraction;
 		result.Normal = found.Normal;
-		result.Entity = found.Collider.GameObject.Components.GetInAncestorsOrSelf<Doom3Entity>()?.Script;
+		result.Entity = found.Collider.GameObject.Components.GetInAncestorsOrSelf<Doom3Entity>()?.Script
+			?? (Doom3Entity.PlayerOf( found.Collider ) is { } hitPlayer ? Doom3ScriptSystem.Get( scene )?.Players.EntityOf( hitPlayer.GameObject ) : null);
 	}
 }
