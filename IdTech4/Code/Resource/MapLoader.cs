@@ -773,6 +773,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			{
 				startPlaced = true;
 				point.Priority = 2;
+				// The game activates that start's targets with the player as the map starts (SelectInitialSpawnPoint posts
+				// activateTargets to it, 0x1007878b): it's an entity for that, on its own object so that the spawn point stays
+				// what saves from before it knew (a save's "gone" list removes entities by number).
+				if ( entity.Values.Keys.Any( x => x.StartsWith( "target", StringComparison.OrdinalIgnoreCase ) ) )
+				{
+					var start = Place( entity, false );
+					start.Name = $"{entity} (targets)";
+					AddInfo( entity, start, entityName, number, "", false ).InhibitedSkills = inhibited;
+					Remember( start );
+				}
 			}
 			return spawn;
 		}
@@ -786,7 +796,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var spawnClass = Value( "spawnclass" ) ?? "";
 		// func_explosion (idExplodable) hides itself when it spawns (its Spawn, gamex86.dll 0x1004fe00, is a call to Hide) and
 		// is shown when it's triggered (Doom3Particles.Activate).
-		bool hidden = entity.Bool( "hide" ) || spawnClass == "idExplodable";
+		// The objective items hide themselves too (idObjective's Spawn 0x10049d40, idObjectiveComplete's 0x1004b0c0).
+		bool hidden = entity.Bool( "hide" ) || spawnClass is "idExplodable" or "idObjective" or "idObjectiveComplete";
 
 		// Weapons and ammo that can be picked up, as the mount's prefabs of them.
 		if ( mount.FindItemPrefab( className ) is { } itemPath && PrefabFile.Load( $"mount://{mount.Ident}/{itemPath}" ) is { } prefab )
@@ -1086,6 +1097,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				break;
 			case "idItem" or "idMoveableItem" when go is not null:
 				behavior = AddItem( entity, spawnClass, go, value );
+				break;
+			case "idFuncRadioChatter":
+				go ??= Place( entity, false );
+				behavior = go.AddComponent<Doom3RadioChatter>();
 				break;
 			case "idVacuumEntity":
 				go ??= Place( entity, false );

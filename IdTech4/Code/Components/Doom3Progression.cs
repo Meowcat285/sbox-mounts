@@ -33,8 +33,18 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 	/// <summary>For Phase 4 (<c>idTarget_GiveEmail</c>): emails given apart from a PDA, by <c>email</c> decl name. Nothing writes it yet.</summary>
 	public IReadOnlyList<string> Emails => emails;
 
-	/// <summary>For Phase 4 (<c>target_primaryobjective</c> and the objective items): the current objectives. Nothing writes it yet.</summary>
+	/// <summary>
+	/// The map's current objectives (the objective items, package 4d): title, text and the screenshot's image, in the order
+	/// given. They're the map's, not the session's: the game's list is the player's (+0x1400), which no persistent key
+	/// carries to the next map, so a new map starts with none (<see cref="MapStarted"/>), and saves keep them with the map.
+	/// </summary>
 	public IReadOnlyList<(string Title, string Text, string Shot)> Objectives => objectives;
+
+	/// <summary>The PDA's <c>missionobjective</c>, which <c>target_primaryobjective</c> sets (0x10099b10); the game's default text until then.</summary>
+	public string MissionObjective { get; private set; } = DefaultMission;
+
+	/// <summary>What idTarget_SetPrimaryObjective sets without a <c>text</c> key (0x10099b37).</summary>
+	public const string DefaultMission = "#str_04253";
 
 	/// <summary>Goes up with every change, so screens showing it know to look again.</summary>
 	public int Version { get; private set; }
@@ -75,6 +85,69 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 		return true;
 	}
 
+	/// <summary>On the host: an objective given (GiveObjective, 0x10081490: added at the end, whatever is there already).</summary>
+	public void AddObjective( string title, string text, string shot )
+	{
+		if ( !IsHostHere )
+			return;
+		objectives.Add( (title ?? "", text ?? "", shot ?? "") );
+		Changed();
+	}
+
+	/// <summary>On the host: an objective done (CompleteObjective, 0x100817a0): the first with that title, ignoring case, goes.</summary>
+	public void CompleteObjective( string title )
+	{
+		if ( !IsHostHere )
+			return;
+		int index = objectives.FindIndex( x => string.Equals( x.Title, title ?? "", StringComparison.OrdinalIgnoreCase ) );
+		if ( index < 0 )
+			return;
+		objectives.RemoveAt( index );
+		Changed();
+	}
+
+	/// <summary>On the host: the PDA's mission objective (idTarget_SetPrimaryObjective).</summary>
+	public void SetMissionObjective( string text )
+	{
+		if ( !IsHostHere || MissionObjective == (text ??= DefaultMission) )
+			return;
+		MissionObjective = text;
+		Changed();
+	}
+
+	/// <summary>On the host, as a map starts: its objectives and mission objective are none and the default.</summary>
+	internal void MapStarted()
+	{
+		if ( !IsHostHere || (objectives.Count == 0 && MissionObjective == DefaultMission) )
+			return;
+		objectives.Clear();
+		MissionObjective = DefaultMission;
+		Changed();
+	}
+
+	/// <summary>The map's part of the store, for a save's map part (see <see cref="Doom3SaveState"/>), or null when it's as a map starts.</summary>
+	internal JsonObject WriteMap()
+	{
+		if ( objectives.Count == 0 && MissionObjective == DefaultMission )
+			return null;
+		return new JsonObject
+		{
+			["objectives"] = new JsonArray( objectives.Select( x => (JsonNode)new JsonArray( x.Title, x.Text, x.Shot ) ).ToArray() ),
+			["mission"] = MissionObjective,
+		};
+	}
+
+	/// <summary>On the host: the map's part as <see cref="WriteMap"/> gave it, null for none.</summary>
+	internal void RestoreMap( JsonNode saved )
+	{
+		if ( !IsHostHere )
+			return;
+		objectives.Clear();
+		objectives.AddRange( (saved?["objectives"] as JsonArray ?? []).OfType<JsonArray>().Where( x => x.Count == 3 ).Select( x => ((string)x[0], (string)x[1], (string)x[2]) ) );
+		MissionObjective = (string)saved?["mission"] ?? DefaultMission;
+		Changed();
+	}
+
 	void Changed()
 	{
 		Version++;
@@ -96,7 +169,7 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 
 	internal string Write() => string.Join( '\n',
 		string.Join( Entry, pdas ), string.Join( Entry, videos ), string.Join( Entry, emails ),
-		string.Join( Entry, objectives.Select( x => $"{x.Title}{Part}{x.Text}{Part}{x.Shot}" ) ) );
+		string.Join( Entry, objectives.Select( x => $"{x.Title}{Part}{x.Text}{Part}{x.Shot}" ) ), MissionObjective );
 
 	/// <summary>Adds the store to what a save keeps (see <see cref="Doom3SaveState"/>).</summary>
 	internal void Write( JsonObject saved )
@@ -105,7 +178,7 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 		saved["pdas"] = Array( pdas );
 		saved["videos"] = Array( videos );
 		saved["emails"] = Array( emails );
-		saved["objectives"] = new JsonArray( objectives.Select( x => (JsonNode)new JsonArray( x.Title, x.Text, x.Shot ) ).ToArray() );
+		// The objectives are the map's: its save part has them (WriteMap).
 	}
 
 	/// <summary>On the host: the store becomes what a save kept, and clients are sent it.</summary>
@@ -122,8 +195,7 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 		Set( pdas, "pdas" );
 		Set( videos, "videos" );
 		Set( emails, "emails" );
-		objectives.Clear();
-		objectives.AddRange( List( "objectives" ).OfType<JsonArray>().Where( x => x.Count == 3 ).Select( x => ((string)x[0], (string)x[1], (string)x[2]) ) );
+		// A session part's "objectives" (saves before package 4d, where nothing wrote any) is left: they come with the map.
 		Changed();
 	}
 
@@ -146,6 +218,7 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 			var parts = entry.Split( Part );
 			objectives.Add( (parts.ElementAtOrDefault( 0 ) ?? "", parts.ElementAtOrDefault( 1 ) ?? "", parts.ElementAtOrDefault( 2 ) ?? "") );
 		}
+		MissionObjective = lines.Length > 4 && lines[4].Length > 0 ? lines[4] : DefaultMission;
 		Version++;
 	}
 }

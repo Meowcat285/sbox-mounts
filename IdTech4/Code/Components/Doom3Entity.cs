@@ -243,6 +243,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			}
 			// Players' air is full in a new map (before a load puts the save's back).
 			Doom3Air.Get( Scene )?.MapStarted( this );
+			// So are the objectives, which are the map's (a load with the map puts the save's back with it).
+			Doom3Progression.Get( Scene )?.MapStarted();
 			saveState?.Restore();
 			// After a load has set the save's skill, before scripts see the map.
 			Doom3SkillFilter.Apply( this );

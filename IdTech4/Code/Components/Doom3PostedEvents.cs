@@ -22,6 +22,12 @@ sealed class Doom3PostedEvents
 	public const string LevelTrigger = "levelTrigger";
 	public const string PostArrival = "postArrival";
 	public const string SetLinearVelocity = "setLinearVelocity";
+	/// <summary>
+	/// The mount's own: the player start's targets, activated by the local player (the game posts <c>activateTargets</c> to
+	/// the spot with the player, 0x100787a6). Its player is found when it runs, as the host's may not be there yet as the
+	/// map starts.
+	/// </summary>
+	public const string StartTargets = "<startTargets>";
 	public const string Timer = "<timer>";
 	public const string TriggerAction = "<triggerAction>";
 
@@ -65,6 +71,8 @@ sealed class Doom3PostedEvents
 				scripts.Find( (string)trigger, world.GameObject )?.Activate( scripts.LocalPlayer );
 		} )],
 		[PostArrival] = [On<Doom3Elevator>( ( elevator, _ ) => elevator.PostArrival() )],
+		[Doom3RadioChatter.ResetRadioHud] = [On<Doom3RadioChatter>( ( radio, player ) => radio.Reset( (GameObject)player ) )],
+		[StartTargets] = [On<Doom3Entity>( ( start, _ ) => start.ActivateTargets( Doom3ScriptSystem.Get( start.Scene )?.LocalPlayer ) )],
 		[SetLinearVelocity] = [On<Doom3Entity>( ( entity, velocity ) => entity.SetLinearVelocity( (Vector3)velocity ) )],
 		[Timer] = [On<Doom3TimerTrigger>( ( trigger, _ ) => trigger.Timer() ), On<Doom3Speaker>( ( speaker, _ ) => speaker.Timer() )],
 		[TriggerAction] =

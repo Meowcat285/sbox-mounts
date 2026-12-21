@@ -131,6 +131,12 @@ public sealed class GuiWindow : IGuiScope
 
 	public IEnumerable<GuiWindow> All => Children.SelectMany( x => x.All ).Prepend( this );
 
+	/// <summary>
+	/// Whether it and what's in it are left out of <see cref="Tick"/>: for a GUI of which only some windows are shown (the
+	/// HUD's notices, <c>Doom3Hud</c>), so the rest cost nothing and play none of their timelines' sounds.
+	/// </summary>
+	public bool Skipped { get; set; }
+
 	/// <summary>Whether <see cref="Tick"/> would run at this time.</summary>
 	internal bool WouldTick( float time ) => time - lastTime >= 16;
 
@@ -141,7 +147,7 @@ public sealed class GuiWindow : IGuiScope
 	/// <returns>Whether it ran (it may have changed).</returns>
 	public bool Tick( float time )
 	{
-		if ( time - lastTime < 16 )
+		if ( Skipped || time - lastTime < 16 )
 			return false;
 		lastTime = time;
 

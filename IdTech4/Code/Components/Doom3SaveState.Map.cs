@@ -14,7 +14,7 @@ namespace IdTech4;
 /// gets; <c>gone</c>, the numbers no longer there; <c>made</c>, what was made at run time (number and keys); <c>entities</c>,
 /// a record for each that changed; <c>items</c>, the weapons and ammo lying about (<see cref="Doom3MapItem"/>);
 /// <c>globals</c>, the global shader parms; <c>scripts</c> (<see cref="Scripting.ScriptRuntime.Write"/>) and <c>events</c>
-/// (<see cref="Doom3PostedEvents.Write"/>). A record has <c>at</c>, <c>turn</c> and <c>master</c> (where it is in what it's
+/// (<see cref="Doom3PostedEvents.Write"/>); <c>objectives</c> (<see cref="Doom3Progression.WriteMap"/>). A record has <c>at</c>, <c>turn</c> and <c>master</c> (where it is in what it's
 /// bound to), <c>keepsTurn</c>, <c>off</c>, <c>hidden</c>, <c>model</c>, <c>keys</c>, <c>body</c> for what physics moves,
 /// and the state of its components by name (<see cref="IDoom3Saved"/>), its light's and GUIs' too.
 /// </para>
@@ -149,6 +149,8 @@ public sealed partial class Doom3SaveState
 			["globals"] = new JsonArray( scripts.GlobalParms.Select( x => (JsonNode)x ).ToArray() ),
 			["scripts"] = threads,
 			["events"] = scripts.PostedEvents.Write( world ),
+			// The map's objectives and the PDA's mission objective (package 4d), when they aren't what a map starts with.
+			["objectives"] = Doom3Progression.Get( Scene )?.WriteMap(),
 		};
 	}
 
@@ -482,6 +484,7 @@ public sealed partial class Doom3SaveState
 			throw new InvalidOperationException( $"there are {scripts.GlobalParms.Count} global parms, not {globals.Length}" );
 		var putScripts = scripts.PrepareScripts( world, map["scripts"] as JsonObject );
 		var putEvents = scripts.PostedEvents.Prepare( world, map["events"].AsArray() );
+		var objectives = map["objectives"]?.DeepClone();
 
 		return () =>
 		{
@@ -522,6 +525,7 @@ public sealed partial class Doom3SaveState
 				putBody();
 			putScripts();
 			putEvents();
+			Doom3Progression.Get( Scene )?.RestoreMap( objectives );
 			Log.Info( $"Doom 3: {world.MapName} goes on from frame {frame} of its save: {records.Count} entities changed, {gone.Count} gone, {madeAgain.Count} made again, "
 				+ $"{scripts.PostedEvents.Count} events to come, in {watch.Elapsed.TotalMilliseconds:0} ms" );
 		};

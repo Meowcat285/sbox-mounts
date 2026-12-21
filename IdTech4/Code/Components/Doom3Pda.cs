@@ -122,7 +122,10 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		// TogglePDA (and SelectWeapon) refuse with no PDAs: the game shows its "no PDA" tip instead.
 		if ( store is null || store.Pdas.Count == 0 )
 		{
-			Log.Info( $"Doom 3: {game.Localize( "#str_02034" )}" );
+			// ShowTip( text_infoTitle, text_noPDA, autoHide ) of the player's entityDef (0x1007b6b0): the HUD's tip, gone after 5 s.
+			var player = game.Decls?.Entities.GetValueOrDefault( "player_doommarine" );
+			Doom3Hud.Get( Scene )?.ShowTip( (player is null ? null : game.Decls.ValueOf( player, "text_infoTitle" )) ?? "#str_02908",
+				(player is null ? null : game.Decls.ValueOf( player, "text_noPDA" )) ?? "#str_02034", true );
 			return;
 		}
 		if ( mount != game || gui is null )
@@ -273,6 +276,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		{
 			storeVersion = store.Version;
 			UpdateInfo( false );
+			UpdateObjectives();
 			changed = true;
 		}
 		Draw();
@@ -530,12 +534,16 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		changed = true;
 	}
 
-	/// <summary>The objectives (0x10070a50): the session's (Phase 4 writes them; none yet).</summary>
+	/// <summary>
+	/// The objectives (0x10070a50): the map's, as the objective items give them (package 4d), and the mission objective,
+	/// which idTarget_SetPrimaryObjective sets on the player's PDA GUI (0x10099b10).
+	/// </summary>
 	void UpdateObjectives()
 	{
 		if ( gui is null || Doom3Progression.Get( Scene ) is not { } store )
 			return;
 		var state = gui.State;
+		state.Set( "missionobjective", store.MissionObjective );
 		for ( int n = 1; n <= 3; n++ )
 			state.Set( $"objective{n}", "" );
 		for ( int n = 1; n <= store.Objectives.Count && n <= 3; n++ )

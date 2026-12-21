@@ -126,6 +126,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>The game of a map in this scene, for what isn't in any map (a player's def keys).</summary>
 	internal IdTech4Mount AnyGame => worlds.FirstOrDefault( x => x.IsValid() )?.Game;
 
+	/// <summary>The worldspawn of the first map in this scene, or null.</summary>
+	internal Doom3Entity FirstWorld => worlds.FirstOrDefault( x => x.IsValid() );
+
 	Doom3PlayerScript.Registry players;
 
 	/// <summary>Players as script entities (see <see cref="Doom3PlayerScript"/>), made when a script first reaches one.</summary>
@@ -1310,6 +1313,12 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				Call( world, value, key );
 		foreach ( var entity in Scene.GetAllComponents<Doom3Entity>().Where( x => x != world && x.Number >= 0 && !x.IsSpawned && WorldOf( x.GameObject ) == world ).OrderBy( x => x.Number ).ToArray() )
 			entity.ConstructScriptObject();
+		// The player start's targets, activated with the player in the first game frame (SelectInitialSpawnPoint posts
+		// activateTargets to the start for 0 ms, base gamex86.dll 0x1007878b..0x100787a6). A load puts its save's events in
+		// place of this one. The start has an entity only when it's the map's first and has targets (MapLoader).
+		if ( Scene.GetAllComponents<Doom3Entity>().Where( x => x.Number >= 0 && WorldOf( x.GameObject ) == world
+			&& string.Equals( x.Key( "classname" ), "info_player_start", StringComparison.OrdinalIgnoreCase ) ).OrderBy( x => x.Number ).FirstOrDefault() is { } start )
+			Post( start, 0, Doom3PostedEvents.StartTargets );
 	}
 
 	/// <summary>

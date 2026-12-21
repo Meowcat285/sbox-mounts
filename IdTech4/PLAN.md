@@ -5565,7 +5565,7 @@ Run as Phases 1 to 3: I plan and review, one Opus subagent per package writes an
 1. **4a, damage and vitals.** Facts from base and d3xp `gamex86.dll` and `doom3-player-state`: how the player takes a damageDef (amounts, skill scaling, truncation, the armor rule for the record), max health, what carries across a level change. The skill ConVar. Damage the mount deals to players at the game's amounts. Armor in Sandbox's `Armour`, carried and saved. Players as script entities (`$player1`, traces that hit a player; 5 script sites) with the player natives the scripts call (`getHealth`, `setHealth`, `enableDamage` and whatever the coverage report lists). `Doom3Gui.GiveFocusState` gives real health and armor. `idTrigger_Hurt`. **Done 2026-12-20 (ce3e8182), section below.**
 2. **4b, health and armor items, and air.** **Done 2026-12-20, section below.** `idItem` health and armor pickups from `def/items.def` (amounts, caps, sounds, when the game refuses one), taken once for everyone as ammo is; health and armor stations checked against the dll (`Doom3Gui.AddHealth` exists). The game's air rule: airless places, air draining and refilling, damage when out, air tanks.
 3. **4c, barrels and moveable damage.** Map entities that take damage: `idExplodingBarrel` (burn, explode, splash, debris), `idMoveable` health and damage, the entity natives for damage, from any damage source (Doom 3 weapons and Sandbox's). **Done 2026-12-21, section below.**
-4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`.
+4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`. **Done 2026-12-21, section below.**
 5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2.
 
 ### Package 4a: damage and vitals (2026-12-20; committed)
@@ -6013,6 +6013,77 @@ Read = disassembly of the Steam base gamex86.dll (d3xp's where named) or the def
 #### For later packages
 
 - Hull and mass for map-model moveables (above), before Phase 5. d3xp's `monster_damage` on AI (Phase 5), barrel respawn on multiplayer maps, decals.
+
+### Package 4d: the HUD's notices, the `hud.gui` overlay (2026-12-21; committed)
+
+#### In the original
+
+Read from the Steam base gamex86.dll unless marked run; d3xp compared where named. hud.gui: base and d3xp each have their own, with the same window and event names. The subagent's full draft, with every address, is in its scratchpad (`4d\PLAN-4d.md`); the main ones:
+
+- **idObjective** (item_objective): Spawn (0x10049d40) hides it and posts `<camshot>` at 250 ms, which renders the `camShot` entity's view to `<map>/<screenshot>.tga` (0x1004b800). Activate (0x1004ba70), with the local player and `inv_objective` set: HUD state `screenshot`, `objective` 1, `objectivetext`, `objectivetitle`; GiveObjective (0x10081490) appends to the player's list and raises `newObjective`; the first idObjectiveComplete with that title (no case) gets `objEnabled` 1; 2 s later the player's place is taken, then every 100 ms, once they're over 64 units from it, `closeObjective` and the item removes itself (0x1004ab70).
+- **idObjectiveComplete**: Spawn (0x1004b0c0) sets `objEnabled` 0 and hides it. Activate (0x1004b0f0) does nothing until enabled; then removes the `remove` inventory item, sets `objective` 2 and the text, CompleteObjective (0x100817a0) drops the first entry with that title and raises `newObjectiveComplete`; the same 64-unit close.
+- **idTarget_SetPrimaryObjective** (0x10099b10): the PDA's `missionobjective`, the `text` key or `#str_04253`. Nothing on the HUD.
+- **Objectives across maps:** the list is the player's and no persistent key carries it, so a new map starts with none (read).
+- **idTarget_Tip** (0x1009a1e0, d3xp the same): with a tip up, activate is posted again for 5.1 s; otherwise ShowTip(`text_title`, `text_tip`) and a 96-unit close from 2 s on. The entity stays.
+- **The player's ShowTip** (0x1006dbd0): nothing if a tip is up; `tip`, `tiptitle`, `tipWindowUp`, and with its third argument it hides after 5 s. The player's own tips (no PDA: `text_noPDA`/`text_infoTitle`, 0x1007b6b0) use that.
+- **Attack** (FireWeapon, 0x10079299..0x100792ce) closes the tip and the objective notice; with the world's `no_Weapons` only the tip (0x1007a555). Not while a world GUI has focus (0x1007a181).
+- **idFuncRadioChatter** (0x10054dd0, d3xp 0x1005e320): the activator if a player, else the local player; `radioChatterUp`; `snd_radiochatter` on the player's channel 11, and `time` becomes length + 150 ms; `<resetradiohud>` after `time` (default 5.0) raises `radioChatterDown` and activates the targets with the player (0x10054ea0).
+- **Air** (UpdateAir 0x10073490): `noAir` once as the player goes airless, `Air` as they leave; `player_air` every frame; `updateArmorHealthAir` colours the air text red at 35 or less.
+- **Player start** (SelectInitialSpawnPoint 0x100786d0): the first `info_player_start` is posted `activateTargets` for 0 ms with the player (0x1007878b..0x100787a6).
+- **GUI shear** (Doom3.exe 0x544980): shear x goes to row 0, column 1 and shear y to row 1, column 0 (0x544b6e..0x544be5); with row vectors (seen in dhewm3) x' = x + shear.y·y, y' = y + shear.x·x. The mount had the axes swapped: hud.gui's `shear 0,-0.33` italics rose instead of leaning.
+
+#### What was built
+
+- `Doom3Hud` (new GameObjectSystem): base or d3xp `guis/hud.gui` for the local player in a ScreenPanel (ZIndex 9000, under the PDA), 640×480 stretched over the whole screen as dhewm3 does at widescreen. Drawn: AirWin, RadioWin, ObjPopBox, ObjPopBoxC, TipPopBox. Run but not drawn: the notices' timeline windows. Every other window is `Skipped` (new `GuiWindow` flag). Hidden while the PDA is open; off once nothing is up and timelines have had 3 s. Built when a Doom 3 map is first in the scene; nothing in the editor, on a dedicated server or without a map. ProfileScopes Update, Tick, Sync.
+- Each machine's notices are its own player's: movement (64 / 96 units from 2 s on, every 100 ms) and attack close them; a map tip finding one up comes again 5.1 s later; the player's own tips close after 5 s.
+- `Doom3Target`: idObjective, idObjectiveComplete, idTarget_SetPrimaryObjective, idTarget_Tip on the host; objective items start hidden (MapLoader); an objective item is removed 2.1 s after activation (the game's is removed when its one player's notice closes).
+- `Doom3Progression`: `AddObjective`, `CompleteObjective`, `SetMissionObjective`; cleared as a map starts; saved in the map part (`objectives`), no longer the session part; MapVersion stays 4. Clients get the mission as a fifth line of the store.
+- `Doom3Pda`: fills `missionobjective`; no PDA shows the game's tip instead of a log line.
+- `Doom3RadioChatter` (new): the host picks the sample, sets `time`, broadcasts; every machine plays it listen-local at the shader's volume; files preloaded at map start (a first play otherwise started about 1 s late).
+- `Doom3Air`: the host sends each player whether they're airless; `noAir`/`Air` and `player_air` follow.
+- Start targets: the first `info_player_start` with targets gets an entity of its own object (so a save's `gone` list can't take the spawn point); `StartMap` posts `<startTargets>`, activated with the host's player.
+- `GuiPanel`: shear axes swapped to match Doom3.exe. This changes every sheared GUI: base and d3xp hud, mphud, pda (`0,1`), lvlmaps/genericmap, caves/shutters, screens/bluescan4, scan5/5a/5b/5b2.
+- Three HostOnly broadcasts with public argument types: `BroadcastObjective`, `BroadcastTip`, `BroadcastRadio`.
+
+#### Checked
+
+- By me: read every changed and new file; offline build 0 errors, 87 warnings; no sbox or dhewm3 process left.
+- The subagent's word (checkout editor, packaged mount, hidden desktop):
+  - Flatgrass: no HUD object or GUI work, host alone and with a client.
+  - mars_city1: objective notice and store entry; item gone at 2.1 s; moved 100 units at 2.5 s, closed then, box gone at 3.1 s; completion removes the entry and shows ObjPopBoxC; two tips together queue and the second shows at 5.1 s; save/load brings objectives and mission back.
+  - Level change mars_city1 → mc_underground with an objective held: the list empty, the mission the new start's `#str_06775`.
+  - alphalabs1: the start sets the mission; the no-PDA tip goes at 5.0 s; radio window down at file length + 150 ms. erebus1: start sets the mission; radio sound ended 9.62 s, window down 9.73 s; then mission and objective.
+  - Start targets: admin's relay fired; cpu inconclusive; erebus2 indistinguishable (no text).
+  - Air 30 red text, 80 normal, 100 hidden.
+  - Look against dhewm3's hud.gui with the same state: tip, objective, radio and air boxes match after the shear fix. Shear on other GUIs (flat renders vs dhewm3): scan5, bluescan4, caves/shutters and pda.gui's start screen match.
+  - Multiplayer (editor host + client + late joiner, 640×360, erebus1): radio, mission and objective on host and client; the late joiner had the list and mission with no notice up; a later tip reached all three; no "Unhandled type" or exceptions.
+
+#### Not checked, assumptions
+
+- No dhewm3 timing traces of the notices: 2 s, 100 ms, 64, 96, 5.1 s, 5 s are read only.
+- Attack closing a notice, `no_Weapons`, checkpoints and a save within the 2.1 s window not run.
+- Radio channel and volume not traced; whether a gain over 1 is louder in s&box not measured. A radio shader that isn't declared plays nothing (the game makes one from the file name).
+- `#str_` text localized at draw time (assumed the game does before setting it).
+- Death doesn't reset the overlay.
+- Start targets that are items (erebus1's flashlight, bloodstone, PDAs) do nothing in the mount yet.
+- bluescan4's bottom text (TextBottom) is missing in the mount; not a sheared window, not checked whether it was before.
+
+#### Open defects
+
+- Objective screenshots show only where the game ships the image (base alphalabs4, mars_city1, mars_city2, delta5; every d3xp map). Other base maps show an empty frame; the game renders those from `camShot`.
+- idObjectiveComplete's `remove` (an inventory item) does nothing until 4e.
+
+#### Decisions for the user
+
+- In multiplayer each machine's own player closes its notices. Recommendation: keep.
+- Notices up at save time don't come back after a load (the game's do). Recommendation: keep; the objectives are in the PDA.
+- camShot renders for base maps without a shipped screenshot (a render-target slot each). Recommendation: later, with 4e.
+- The shear fix changes every sheared GUI. Recommendation: keep; it matches Doom3.exe and dhewm3.
+
+#### For later packages
+
+- 4e: audio log window (add it to `Doom3Hud.Drawn`/`Timelines`), pickup notices, the inventory `remove`, camShot renders, items activated by start targets (check erebus1's start with doom3-player-state), `text_PDANeeded`.
+- Phase 5/6: location and NPC name windows.
 
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 

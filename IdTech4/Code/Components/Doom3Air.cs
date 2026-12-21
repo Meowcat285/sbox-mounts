@@ -45,6 +45,7 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 		public bool Airless;
 		public int LastDamage = int.MinValue / 2;
 		public int SentPercent = -1;
+		public bool SentAirless;
 
 		/// <summary>The connection whose player it is, to stop their breathing when the player goes.</summary>
 		public Guid Owner;
@@ -94,7 +95,7 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 			return;
 		players.Clear();
 		StopNoAir( Guid.Empty );
-		SendAir( 100 );
+		SendAir( 100, false );
 	}
 
 	internal void AddVacuum( Doom3Vacuum vacuum )
@@ -238,6 +239,8 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 				{
 					state.Airless = false;
 					StopNoAir( go.Network.OwnerId );
+					// Their HUD's air indicator goes with it.
+					Send( go, state, PlayerItems.AirPercent( state.Air ) );
 				}
 				continue;
 			}
@@ -265,17 +268,8 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 				}
 			}
 			int percent = PlayerItems.AirPercent( state.Air );
-			if ( percent != state.SentPercent )
-			{
-				state.SentPercent = percent;
-				if ( Networking.IsActive && go.Network.Owner is { } owner && owner != Connection.Local )
-				{
-					using ( Rpc.FilterInclude( owner ) )
-						SendAir( percent );
-				}
-				else
-					LocalAirPercent = percent;
-			}
+			if ( percent != state.SentPercent || state.Airless != state.SentAirless )
+				Send( go, state, percent );
 		}
 		// Players that went (a death Sandbox destroyed before it was seen here, a disconnect): their breathing stops.
 		if ( players.Count > 0 && players.Keys.Any( x => !x.IsValid() ) )
@@ -391,9 +385,29 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 		}
 	}
 
+	/// <summary>
+	/// Whether the local player is somewhere without air, as the host last sent it: what the HUD's <c>noAir</c> and <c>Air</c>
+	/// follow (UpdateAir raises them as the player goes airless and comes out, base gamex86.dll 0x100734cf and 0x100735b9).
+	/// </summary>
+	public static bool LocalAirless { get; private set; }
+
+	/// <summary>A player's air for their HUD: to them, or here if they're this machine's.</summary>
+	static void Send( GameObject go, PlayerAir state, int percent )
+	{
+		state.SentPercent = percent;
+		state.SentAirless = state.Airless;
+		if ( Networking.IsActive && go.Network.Owner is { } owner && owner != Connection.Local )
+		{
+			using ( Rpc.FilterInclude( owner ) )
+				SendAir( percent, state.Airless );
+		}
+		else
+			(LocalAirPercent, LocalAirless) = (percent, state.Airless);
+	}
+
 	/// <summary>The local player's air, from the host, as it changes.</summary>
 	[Rpc.Broadcast( NetFlags.HostOnly )]
-	static void SendAir( int percent ) => LocalAirPercent = percent;
+	static void SendAir( int percent, bool airless ) => (LocalAirPercent, LocalAirless) = (percent, airless);
 
 	static SoundHandle noAirLoop;
 
