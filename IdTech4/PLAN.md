@@ -5914,19 +5914,47 @@ All of this was read from disassembly of the base gamex86.dll (d3xp where marked
 - Weapons and the single-ammo prefabs still ignore `triggerFirst`, `no_touch` and `triggersize` (pre-existing; 71 health/armor items had triggerFirst, plus ammo and weapons). Only Doom3Item honours them.
 - A player teleported in keeps their speed: one test lost 10 health on arrival, most likely Sandbox fall damage (not air). Not mount code.
 
-#### Decisions for the user
+#### Decisions (the user answered 2026-12-20)
 
-1. **Armor cap:** pickups stop at Sandbox's MaxArmour 100 (the game allows 125, so a second vest at 90 gives 10, not 35). Keep it, or raise the player's MaxArmour to 125 for Doom 3 maps?
-2. **damage_noair and armour:** the game ignores armor for it; Sandbox's armour soaks it. Keep, or have the mount take it from health directly (bypassing Sandbox's OnDamage, so death handling would need care)?
-3. **Multiplayer filter:** the mount plays the campaign in multiplayer as single player, so it uses the skill keys, not `not_multiplayer`, and keeps the BFG and soul cube. Keep?
-4. **Spawn-menu backpack:** item_backpack is no longer an ammo prefab, so it's gone from the spawn menu's ammo prefabs (it gave nothing there anyway). Fine?
-5. **What hurt triggers hurt beyond the game:** as asked, every Sandbox thing that can be hurt (NPCs, props with health, vehicles, dynamite, grenades) is hurt in a trigger_hurt. In the game only actors touch triggers (players, monsters, func_activator), so the faithful choice would be only Sandbox's `BaseNpc` (its counterpart of idAI). Keep all, or NPCs only?
+1. **Armor cap:** pickups stop at Sandbox's MaxArmour 100 (the game allows 125, so a second vest at 90 gives 10, not 35). **Keep 100.**
+2. **damage_noair and armour:** the game ignores armor for it; Sandbox's armour soaks it. **Keep** (Sandbox's armour rule).
+3. **Multiplayer filter:** the mount plays the campaign in multiplayer as single player, so it uses the skill keys, not `not_multiplayer`, and keeps the BFG and soul cube. **Keep.**
+4. **Spawn-menu backpack:** item_backpack is no longer an ammo prefab, so it's gone from the spawn menu's ammo prefabs (it gave nothing there anyway). **Fine.**
+5. **What hurt triggers hurt beyond the game:** 23aa598b hurts every Sandbox thing that can be hurt (NPCs, props with health, vehicles, dynamite, grenades). In the game only actors touch triggers (players, monsters, func_activator). **NPCs only:** a follow-up fix (players, Sandbox NPCs, Doom 3 entities with `IDoom3TouchesTriggers`) was given to the 4b subagent on 2026-12-20; not landed when this was written.
 
 #### For later packages
 
 - 4d HUD: `Doom3Air.LocalAirPercent` (client), `AirOf`/`IsAirless` (host); `Doom3Item.PickedUp` with InvName/InvIcon for the pickup notice. The game sends the HUD events "noAir"/"Air" on the transitions; the mount has no such event yet, only the sound RPCs there and the percent.
 - 4c: idMoveableItem damage and physics are as before; only the pickup was added.
 - Phase 5 (AI): no monster cares about air. Monster entities (and func_activator if it's done) should carry `IDoom3TouchesTriggers` with an `IDamageable` so hurt triggers hurt them. They get the def's damage with no skill (read above).
+
+### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
+
+The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.
+
+**Player numbering.** The host is `player1`. Other players get `player2`, `player3`... in the order scripts first reach them, and keep the number for the session (4a's `Doom3PlayerScript`). The game numbers by client slot instead. No base or RoE script or map names a player other than `$player1` (34 files name it), so this was kept.
+
+**What `$player1` means.** Base and RoE scripts call these events on it (26 script files): removeInventoryItem/giveInventoryItem 14 each, setPowerupTime 12, hasEnemies 12, weaponAvailable 11, getOrigin 10, enableWeapon/disableWeapon 10 each, startSoundShader 9, toggleBloom/setBloomParms 5 each, selectWeapon/isPowerupActive/getWeaponEntity/getPreviousWeapon/getCurrentWeapon 4 each, getIdealWeapon/closestEnemyToPoint 3 each, touches/getMins/getMaxs/getLinearVelocity 2 each, stopHelltime/getButtons 1 each. Maps also have 41 `"focus" "player1"` keys (mars_city1/2, mc_underground, alphalabs4, delta2a, delta4, monorail, erebus6).
+- **In a weapon's script, the weapon's owner.** RoE's bloodstone weapon scripts store `$player1.getPreviousWeapon()` and later `selectWeapon` it, and check `weaponAvailable` and `isPowerupActive(HELLTIME)`. They run once for each player holding the weapon, so `$player1` must be that player.
+- **In map scripts, actions go to every player, each with their own state:** disableWeapon/enableWeapon; `selectWeapon( "name" )` for each player who has that weapon (erebus1 pistol, erebus2 passive bloodstone); item gives and removals; powerups (setPowerupTime is the envirosuit in erebus5 and phobos2-4); bloom; sounds; stopHelltime.
+- **In map scripts, questions answer for the host:** getOrigin, getButtons, weapon queries, hasEnemies and closestEnemyToPoint (so the alphalabs2 scientist and the sentry bot follow and guard the host, as the user wanted), touches, and the `focus` keys.
+- **Overrides:** where following the game makes multiplayer play wrong, a named exception says what `$player1` means there and why. All of them live in one list in the code and are listed here. Decided so far:
+  - The bosses' `$player1.getOrigin()` (maledict and the hunters' helltime and invulnerability scripts) aims at the nearest living player. Build it in Phase 5 with monster targeting.
+- Most of these events don't exist yet (4a lists them as open). Each package that adds one follows this rule.
+
+**Players left behind** (late joiners and respawns at the map's start, one-way doors, one-time triggers, elevators that can't be called back, one-way teleporters). **Deferred:** when the campaign is more playable, the user will run a 2-3 player playtest and note where players are left behind. The catch-up design comes from that list. Don't start it before then. Ideas so far:
+- **Teleporters:** after a timeout with an on-screen countdown, everyone is moved through (the user's choice).
+- **Elevators and one-time progress:** find every place where those behind can't follow or call it back, and move them to the player who went ahead. This is likely the same teleport system, maybe with catch-up points authored per map.
+- **Fallback with no per-map work (my idea, not decided):** 4b's area flood (`Doom3Areas.Flood`, through open portals) could notice a player shut out from the others for a while and offer to move them.
+- **Screen and story effects that go to every player** (fades, tips, emails and security PDAs, hell's weapon removal, `pm_stamina` 0) can hurt or confuse a player who is far away. Stamina 0 for a player still far behind is very painful. Some of these may need the catch-up teleport first.
+
+**Cinematics** (84 `func_cameraview`, plus `idCameraAnim`; not built yet). Any player can skip, but only with a deliberate input, such as a double key press. Who watches and how players are held during it: decide when cinematics are built.
+
+**Helltime's slowdown** (RoE) stays on hold while the user asks other players and devs how it should work in multiplayer (Phase 2's note).
+
+**Candidates still open:**
+- RoE's bloodstone walls (`d3xp_bloodstone.script` checks `$player1` touches them with the passive bloodstone): host only under the rule above, unless they're made an override for any player.
+- The game's own code (gamex86.dll) may act on "the local player" in places not checked yet. Each package checks its own entities.
 
 ## Phase 5: AI
 
