@@ -5945,6 +5945,10 @@ The campaigns were made for one player. These rules say what the mount does with
 **Players left behind** (late joiners and respawns at the map's start, one-way doors, one-time triggers, elevators that can't be called back, one-way teleporters). **Deferred:** when the campaign is more playable, the user will run a 2-3 player playtest and note where players are left behind. The catch-up design comes from that list. Don't start it before then. Ideas so far:
 - **Teleporters:** after a timeout with an on-screen countdown, everyone is moved through (the user's choice).
 - **Elevators and one-time progress:** find every place where those behind can't follow or call it back, and move them to the player who went ahead. This is likely the same teleport system, maybe with catch-up points authored per map.
+- **How the playtest marks places (the user's plan):** the user hosts the playtest from the editor, steps out of the player camera where someone is left behind, and adds a markup volume there. To build before the playtest:
+  - Changes made to the scene during play are thrown away when play stops, and the map scene is built from the game's files. So each volume must be written at once to a separate file per map (in the project, not in the game's data). The map builder reads it back.
+  - An editor command could add a volume at the camera or at the player.
+  - Later, the same volumes could become the catch-up triggers.
 - **Fallback with no per-map work (my idea, not decided):** 4b's area flood (`Doom3Areas.Flood`, through open portals) could notice a player shut out from the others for a while and offer to move them.
 - **Screen and story effects that go to every player** (fades, tips, emails and security PDAs, hell's weapon removal, `pm_stamina` 0) can hurt or confuse a player who is far away. Stamina 0 for a player still far behind is very painful. Some of these may need the catch-up teleport first.
 
