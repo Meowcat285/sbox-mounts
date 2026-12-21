@@ -96,10 +96,11 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	/// <summary>
 	/// Whether its rigidbody simulates on this machine when it's shown: on the host, unless it's a pickup (which rides what
-	/// it's bound to). Clients never simulate map props: a loose one is the host's network object, a bound one is moved by
+	/// it's bound to, or is loose and simulates like a loose prop). Clients never simulate map props: a loose one is the host's network object, a bound one is moved by
 	/// <see cref="Doom3EntitySync"/>. The same rule as <see cref="OnStart"/>'s.
 	/// </summary>
-	internal bool SimulatesHere => Doom3EntitySync.IsAuthority && Components.Get<BaseInventoryItem>() is null && Components.Get<Doom3Ammo>() is null;
+	internal bool SimulatesHere => Doom3EntitySync.IsAuthority
+		&& (Doom3EntitySync.IsNetworked( GameObject ) || Components.Get<BaseInventoryItem>() is null && Components.Get<Doom3Ammo>() is null);
 
 	bool startHiddenDone;
 	List<string> resolvedTargets;
@@ -331,12 +332,15 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// Activate everything that this targets. From idEntity::ActivateTargets (gamex86.dll 0x1001f100): in the order of its
 	/// targets, each is activated at once (ProcessEvent) and its GUIs are triggered. On the host only.
 	/// </summary>
-	public void ActivateTargets( GameObject activator )
+	public void ActivateTargets( GameObject activator ) => ActivateTargets( Scene, Targets.ToArray(), activator );
+
+	/// <summary><see cref="ActivateTargets(GameObject)"/> for one that's no longer in the map, by its targets' names.</summary>
+	internal static void ActivateTargets( Scene scene, string[] targets, GameObject activator )
 	{
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
-		foreach ( var target in Targets.ToArray() )
-			Activate( Scene, target, activator, triggerGuis: true, signal: true );
+		foreach ( var target in targets )
+			Activate( scene, target, activator, triggerGuis: true, signal: true );
 	}
 
 	/// <summary>

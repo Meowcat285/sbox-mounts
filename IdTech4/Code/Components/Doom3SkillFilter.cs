@@ -6,7 +6,7 @@ namespace IdTech4;
 /// <para>
 /// Every machine builds the whole map, as its built form is shared whatever the skill (the scene cache, and clients that don't
 /// know the host's skill when they build it); the map marks which skills keep each entity out
-/// (<see cref="Doom3Entity.InhibitedSkills"/>, <see cref="Doom3MapItem.InhibitedSkills"/>). On the host they go before the
+/// (<see cref="Doom3Entity.InhibitedSkills"/>). On the host they go before the
 /// map's scripts start, so scripts never see them, as in the game, where they're never spawned. Clients remove theirs from
 /// the host's removal records (and those who join later never see them); a loose pickup is the host's network object,
 /// which goes for clients as it goes. Entity numbers stay as the map file has them, as in the game (an entity kept out
@@ -31,18 +31,11 @@ static class Doom3SkillFilter
 		{
 			if ( !entity.IsValid() || entity.GameObject.IsDestroyed || Doom3EntitySync.MapParentOf( entity.GameObject ) != parent )
 				continue;
-			// A loose prop is the host's network object, which goes for clients as it goes.
+			// A loose prop or pickup is the host's network object, which goes for clients as it goes.
 			if ( !Doom3EntitySync.IsNetworked( entity.GameObject ) )
 				sync?.Removed( entity );
 			entity.GameObject.Enabled = false;
 			entity.GameObject.Destroy();
-		}
-		foreach ( var item in world.Scene.GetAllComponents<Doom3MapItem>().Where( x => (x.InhibitedSkills & bit) != 0 ).ToArray() )
-		{
-			if ( !item.IsValid() || item.GameObject.IsDestroyed || Doom3EntitySync.MapParentOf( item.GameObject ) != parent )
-				continue;
-			item.GameObject.Enabled = false;
-			item.GameObject.Destroy();
 		}
 	}
 }

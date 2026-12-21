@@ -28,6 +28,9 @@ public sealed class Doom3Ammo : Component
 		// Only the machine that runs the map gives it: clients' copies of one that's bound to another entity give nothing.
 		if ( !Doom3EntitySync.IsAuthority || AmmoType is null || Amount <= 0 )
 			return;
+		// A map's may have to be activated first (Doom3Item).
+		if ( Components.Get<Doom3Item>() is { CanBeTaken: false } )
+			return;
 		var box = Components.Get<BoxCollider>();
 		var bounds = box is null ? BBox.FromPositionAndSize( WorldPosition ) : BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform );
 		foreach ( var player in PlayersNow( Scene ) )
@@ -38,15 +41,23 @@ public sealed class Doom3Ammo : Component
 			var inventory = player.GameObject.Components.GetInDescendantsOrSelf<BaseInventoryComponent>();
 			if ( !inventory.IsValid() || bounds.ClosestPoint( inventory.WorldPosition ).Distance( inventory.WorldPosition ) > inventory.PickupRadius )
 				continue;
-			if ( inventory.GetAmmo( AmmoType ) >= AmmoType.MaxReserve || GiveAmmo( inventory, AmmoType, Amount ) <= 0 )
-				continue;
-			PlayTaken( Mount, Sound ?? "", bounds.Center, player.Network.OwnerId );
-			// One bound to another entity is a map entity on every machine: clients remove theirs, and late joiners never see it.
-			if ( Components.Get<Doom3Entity>() is { Number: >= 0 } entity && !Doom3EntitySync.IsNetworked( GameObject ) )
-				Doom3EntitySync.Get( Scene )?.Removed( entity );
-			GameObject.Destroy();
-			return;
+			if ( Take( player ) )
+				return;
 		}
+	}
+
+	/// <summary>Gives it to a player, and it's gone, unless they can't carry more of that ammo. On the host.</summary>
+	internal bool Take( PlayerController player )
+	{
+		var inventory = player.GameObject.Components.GetInDescendantsOrSelf<BaseInventoryComponent>();
+		if ( !inventory.IsValid() || AmmoType is null || inventory.GetAmmo( AmmoType ) >= AmmoType.MaxReserve || GiveAmmo( inventory, AmmoType, Amount ) <= 0 )
+			return false;
+		PlayTaken( Mount, Sound ?? "", WorldPosition, player.Network.OwnerId );
+		if ( Components.Get<Doom3Item>() is { } item )
+			item.Taken( player.GameObject );
+		else
+			GameObject.Destroy();
+		return true;
 	}
 
 	/// <summary>

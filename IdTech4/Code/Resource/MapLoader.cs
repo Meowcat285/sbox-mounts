@@ -60,6 +60,8 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 			proc = new Proc( files.Read( $"maps/{name}.proc" ) );
 			collision = files.Has( $"maps/{name}.cm" ) ? new CollisionMap( files.Read( $"maps/{name}.cm" ) ) : null;
 			map = new MapFile( files.Read( $"maps/{name}.map" ) );
+			for ( int i = 0; i < map.Entities.Count; i++ )
+				map.Entities[i] = Host.Localize( map.Entities[i] );
 		}
 		var builder = new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept );
 		builder.Build( Path );
@@ -750,7 +752,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	{
 		var className = entity.ClassName;
 		var def = Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() );
-		string Value( string key ) => entity.Get( key ) ?? (def is null ? null : Decls.ValueOf( def, key ));
+		string Value( string key ) => entity.Get( key ) ?? (def is null ? null : mount.SpawnArgOf( def, key ));
 		// Made while the game runs, it has the name it was given; otherwise its own.
 		var entityName = runtimeName ?? entity.Name;
 		// The skills at which the game doesn't spawn it: kept on what's made of it for the host to take away (Doom3SkillFilter).
@@ -806,20 +808,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			item.Name = entity.ToString();
 			// One bound to another entity is a map entity like the rest, built on every machine and riding its master
 			// (Doom3Entity turns its motion off): a network object under the map's objects would reach clients without its
-			// parent. Doom3Weapon makes the host's a network object when it's taken; Doom3Ammo has clients remove theirs.
-			// A hidden one is too, so that it's shown by number (no base map has one).
+			// parent. Doom3Weapon makes the host's a network object when it's taken; Doom3Item has clients remove theirs.
+			// A hidden one is too, so that it's shown by number.
 			// One made while the game runs is too: clients build their own from the host's spawn record.
 			if ( atRunTime || MasterOf( entity ) is not null || hidden )
-			{
 				item.NetworkMode = NetworkMode.Never;
-				AddInfo( entity, item, entityName, number, spawnClass, hidden ).InhibitedSkills = inhibited;
-			}
-			else
-			{
-				var mapItem = item.AddComponent<Doom3MapItem>();
-				mapItem.Number = number;
-				mapItem.InhibitedSkills = inhibited;
-			}
+			// Whether it can be taken, and what's activated when it is.
+			SetUpItem( item.AddComponent<Doom3Item>(), spawnClass, Value );
+			AddInfo( entity, item, entityName, number, spawnClass, hidden ).InhibitedSkills = inhibited;
 			item.Enabled = true;
 			Remember( item );
 			return item;
@@ -923,8 +919,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			|| !gives.Any( x => PlayerItems.StatOf( x.Key ) is PlayerItems.Stat.Health or PlayerItems.Stat.Armor or PlayerItems.Stat.Air or PlayerItems.Stat.Ammo ) )
 			return null;
 		var item = go.AddComponent<Doom3Item>();
-		item.Mount = mount.Ident;
+		SetUpItem( item, spawnClass, value );
 		item.Gives = gives.ToDictionary( x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase );
+		return item;
+	}
+
+	/// <summary>What every idItem has, whatever it gives.</summary>
+	void SetUpItem( Doom3Item item, string spawnClass, Func<string, string> value )
+	{
+		item.Mount = mount.Ident;
 		item.Sound = value( "snd_acquire" );
 		item.InvName = value( "inv_name" );
 		item.InvIcon = value( "inv_icon" );
@@ -940,7 +943,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			item.Box = new BBox( mins, maxs );
 		else if ( Vector( value( "size" ) ) is { } size )
 			item.Box = new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) );
-		return item;
 
 		// GetVector: three numbers, or none.
 		static Vector3? Vector( string text )

@@ -738,6 +738,24 @@ public abstract class IdTech4Mount : BaseGameMount
 		text?.StartsWith( '#' ) == true && Files is not null ? (strings ??= ReadStrings()).GetValueOrDefault( text, text ) : text;
 
 	/// <summary>
+	/// An entity as the game spawns it: every value of its spawnArgs that starts with <c>#str_</c> is replaced by its text,
+	/// whatever the key (base gamex86.dll 0x1001d580, whose only call is in idEntity::Spawn, 0x10023bcf, before the name, the
+	/// targets and the GUIs' parms are read; Resurrection of Evil's 0x10020930 and 0x100316d6). Maps name script functions and
+	/// info_locations that way too. A name without a text stays, and so does what scripts set later (setKey).
+	/// </summary>
+	internal MapEntity Localize( MapEntity entity )
+	{
+		if ( !entity.Values.Values.Any( IsStringName ) )
+			return entity;
+		return new MapEntity( entity.Values.ToDictionary( x => x.Key, x => IsStringName( x.Value ) ? Localize( x.Value ) : x.Value, StringComparer.OrdinalIgnoreCase ) );
+
+		static bool IsStringName( string value ) => value.StartsWith( "#str_", StringComparison.Ordinal );
+	}
+
+	/// <summary>A key that an entity gets from its entityDef, which is one of its spawnArgs as well (see <see cref="Localize(MapEntity)"/>).</summary>
+	internal string SpawnArgOf( EntityDecl def, string key ) => Localize( Decls.ValueOf( def, key ) );
+
+	/// <summary>
 	/// The game's text in English, by the names that stand in for it: every <c>strings/*.lang</c> whose name starts with the
 	/// language, in name order. Doom3.exe lists <c>strings</c> for <c>.lang</c> files, sorted (0x422588), and goes by the
 	/// names against <c>sys_lang</c> (0x420c50; read far enough to see the names cut and compared, not every branch);

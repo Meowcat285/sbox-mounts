@@ -143,7 +143,7 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 			return "player_doommarine";
 		if ( system.AnyGame is not { } game || game.Decls.Entities.GetValueOrDefault( "player_doommarine" ) is not { } def )
 			return string.Equals( key, "spawnclass", StringComparison.OrdinalIgnoreCase ) ? "idPlayer" : null;
-		return game.Decls.ValueOf( def, key );
+		return game.SpawnArgOf( def, key );
 	}
 
 	/// <summary>The players scripts have reached in a scene, by slot.</summary>

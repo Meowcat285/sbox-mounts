@@ -6085,6 +6085,47 @@ Read from the Steam base gamex86.dll unless marked run; d3xp compared where name
 - 4e: audio log window (add it to `Doom3Hud.Drawn`/`Timelines`), pickup notices, the inventory `remove`, camShot renders, items activated by start targets (check erebus1's start with doom3-player-state), `text_PDANeeded`.
 - Phase 5/6: location and NPC name windows.
 
+### Review fixes R1: `#str_` spawnArgs, and targets of weapon and ammo pickups (2026-12-21; committed)
+
+**In the original**
+- Every spawnArg that starts with `#str_` is replaced by its text as the entity spawns, before its name, targets and GUI parms are read (gamex86.dll 0x1001d580, only call 0x10023bcf in idEntity::Spawn; d3xp 0x10020930, 0x100316d6). dhewm3 agrees: map keys, `sys.setSpawnArg` before `sys.spawn`, and entityDef values are translated; a later `setKey` isn't; an id without a text stays. So info_locations are named by their text.
+- Weapons and ammo are idItems. dhewm3: each fires its targets as it's taken, with that player as activator, also a weapon that's carried already and gives ammo. One that gives nothing stays and fires nothing. `triggerFirst`: the first activation arms it, touch or a second one takes it. `no_touch`: only an activation takes it. A hidden one can be taken.
+- The player start's targets give weapons: RoE erebus1's Artifact at tic 0.
+
+**What was built**
+- `IdTech4Mount.Localize( MapEntity )`, run on every map entity before the map is built and on entities made at run time (their kept and sent keys stay raw); `SpawnArgOf` for keys that come from the entityDef. FindFunction, setKey and the GUIs are unchanged.
+- Every weapon and ammo pickup of a map has a `Doom3Entity` and a `Doom3Item`, loose ones too, so relays and scripts find it by name. `Doom3Item` says whether it can be taken and does what follows; `Doom3Weapon` and `Doom3Ammo` ask it. `Doom3MapItem` is gone.
+- A weapon that's kept loses both components, on clients too, and fires its targets once it's in the inventory.
+- Nothing can be taken while a save's map is being put back.
+- **MapVersion is 5**: pickups are ordinary entity records, the `items` list is gone. A version 4 save starts its map from the beginning.
+
+**Changes in play**
+- A loose map weapon that's carried already gives only its def's ammo, as bound ones did (soul cube and Artifact weapons: nothing).
+- RoE erebus1 gives the flashlight and the Artifact at the start.
+- Objectives, info_locations and GUI parms hold their text. GUI parms that name videos or GUIs (`video/video_bfg`) do too.
+
+**Checked** (packaged build, checkout's editor and `sbox.exe`, hidden desktop)
+- All maps, with the mount's compiled scripts: base 36 maps, 3301 `#str_` keys, none without a text, 41 name a function; d3xp mount 56 maps (base's included), 4725 and 47. Not functions: comm1 `airlock_door1_gui` gui_parm6 (`airlock_door1_open`, no namespace), and `func_static_52802` gui_parm2 and 3 on mc_underground and phobos1 (`map_mc_underground1::...`). dhewm3 doesn't find those names either.
+- Buttons through `Doom3Gui.Send`: alphalabs3 crane (host; client, the crane moved 11.5 units), delta1 reactor, delta3 teleporter 1 (host). comm1 `trigger_relay_323` starts its script.
+- alphalabs1: grenades 6 fire the relay and open func_door_172, new or already carried; at 50 grenades they stay and fire nothing. The cabinet's grenades and clip can't be taken before its relay, and are after. Same activations as dhewm3.
+- hellhole: 8 cells refused at full ammo, then taken; trigger_count_2 fires light_3263 (dhewm3 the same).
+- hell1: touch doesn't take the Soul Cube, trigger_relay_90 gives it. Its target, trigger_relay_42, isn't in the map.
+- cpu: the bound rocket launcher fires trigger_once_84.
+- Save and load (alphalabs1): the armed clip is armed, the taken grenades are gone, the relay doesn't fire again.
+- Host, client, late joiner (alphalabs1, alphalabs3): a client took grenades 6 and weapon_chaingun_1, whose targets fired on the host; dropped and taken again, the chaingun fired nothing. All three had the same entities by number, name and hidden, also after a load with both clients in, where the dropped grenades were there once.
+- Prefabs without a map: shotgun twice and shells, as before.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
+
+**Not checked**
+- RoE's deltax GUIs and any GUI pressed in RoE; the videos and GUIs that `#str_` parms name.
+- A version 4 save (only the version check was read). The cost of the extra components, in frames or messages.
+- cpuboss's hidden BFG and erebus1's grabber.
+- A game that cancels the pickup after `OnAdding`: the weapon has left the map by then (as before); its targets wait for whoever takes it.
+
+**Differences left**
+- `triggersize` isn't used for weapons and ammo: they're taken within Sandbox's pickup radius (48). RoE's grabber has 64.
+- A hidden item can't be taken by touch.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

@@ -362,7 +362,19 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1Pool ) );
 		KeepsClip = Doom3SaveState.WillKeepClip( this, inventory );
 		GivePersonalPda();
+		if ( mapTargets is { } targets )
+		{
+			mapTargets = null;
+			Doom3Entity.ActivateTargets( Scene, targets, TakerOf( inventory ) );
+		}
 	}
+
+	/// <summary>The player whose inventory it is, as what's activated by taking a weapon is given it.</summary>
+	static GameObject TakerOf( BaseInventoryComponent inventory ) => Doom3Entity.PlayerOf( inventory.GameObject )?.GameObject ?? inventory.GameObject;
+
+	/// <summary>A map's may have to be activated first (<see cref="Doom3Item"/>). Only the host knows whether it was.</summary>
+	protected override bool OnCanPickup( BaseInventoryComponent inventory ) =>
+		!(Doom3EntitySync.IsAuthority && Components.Get<Doom3Item>() is { CanBeTaken: false }) && base.OnCanPickup( inventory );
 
 	/// <summary>Picking up one that's carried already gives what ammo it comes with, as the game does.</summary>
 	protected override bool OnAdding( BaseInventoryComponent inventory )
@@ -372,7 +384,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		{
 			if ( !base.OnAdding( inventory ) )
 				return false;
-			LeaveMap( true );
+			LeaveMap();
 			return true;
 		}
 		// A map's item gives what the game's does: nothing more than its def's ammo.
@@ -380,39 +392,41 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		int amount = StartingAmmo > 0 ? StartingAmmo : fromMap ? 0 : RepeatAmmo;
 		if ( existing.UsesAmmo && existing.PrimaryAmmoType is not null && amount > 0 && inventory.GiveAmmo( existing.PrimaryAmmoType, amount ) > 0 )
 		{
-			LeaveMap( false );
-			GameObject.Destroy();
+			if ( Components.Get<Doom3Item>() is { } item )
+				item.Taken( TakerOf( inventory ) );
+			else
+				GameObject.Destroy();
 		}
 		return false;
 	}
 
 	/// <summary>
-	/// Taken on the host. One that the map bound to another entity is a local copy on every machine (see
-	/// <c>MapBuilder</c>): clients remove theirs, and the host's, if it's kept, becomes a network object, as what's in an
-	/// inventory has to be. It's no longer a map entity anywhere.
+	/// Taken on the host to be kept. It's a map entity no longer, so once it's dropped again it's a weapon like any other: it
+	/// activates nothing, and needn't be activated. One that the map bound to another entity is a local copy on every machine (see
+	/// <c>MapBuilder</c>): clients remove theirs, and the host's becomes a network object, as what's in an inventory has to be.
 	/// </summary>
-	void LeaveMap( bool kept )
+	void LeaveMap()
 	{
 		// Every weapon picked up comes here; only one that lay in the map is the map's.
-		bool wasMaps = Components.Get<Doom3MapItem>() is not null || Components.Get<Doom3Entity>() is { Number: >= 0 };
-		if ( Components.Get<Doom3MapItem>() is { } item )
-		{
-			item.Destroy();
-			// On clients too: left there it has the id that the map's own item gets when the same map is loaded again, and
-			// that one then comes without its weapon's definition.
-			if ( kept && GameObject.Network.Active )
-				GameObject.Network.Refresh( item );
-		}
-		if ( wasMaps )
-		{
-			fromMap = kept;
-			SetSaved();
-		}
-		if ( Components.Get<Doom3Entity>() is not { Number: >= 0 } entity || Doom3EntitySync.IsNetworked( GameObject ) )
+		if ( Components.Get<Doom3Entity>() is not { Number: >= 0 } entity )
 			return;
-		Doom3EntitySync.Get( Scene )?.Removed( entity );
-		entity.Destroy();
-		if ( !kept )
+		fromMap = true;
+		SetSaved();
+		mapTargets = entity.Targets.ToArray();
+		bool networked = Doom3EntitySync.IsNetworked( GameObject );
+		if ( !networked )
+			Doom3EntitySync.Get( Scene )?.Removed( entity );
+		foreach ( var part in new Component[] { entity, Components.Get<Doom3Item>() } )
+		{
+			if ( !part.IsValid() )
+				continue;
+			part.Destroy();
+			// On clients too: left there it has the id that the map's own gets when the same map is loaded again, and that
+			// one then comes without its weapon's definition.
+			if ( GameObject.Network.Active )
+				GameObject.Network.Refresh( part );
+		}
+		if ( networked )
 			return;
 		GameObject.SetParent( null, true );
 		if ( GetComponent<Rigidbody>( true ) is { } body )
@@ -423,6 +437,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>On the host: whether it was taken from its map in this session, whose object it was until then.</summary>
 	bool fromMap;
+
+	/// <summary>On the host: what the map's weapon it was targets, until it's in the inventory that took it.</summary>
+	string[] mapTargets;
 
 	/// <summary>
 	/// A weapon taken from a map is saved like any other, so that one that's dropped lies there after a load. With the map

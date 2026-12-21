@@ -24,6 +24,12 @@ namespace IdTech4;
 /// respawn, which the game's items do only in multiplayer, after <c>respawn</c> seconds). Single player's items neither spin
 /// nor bob unless they have <c>spin</c>, which no shipped campaign item has, and that isn't done.
 /// </para>
+/// <para>
+/// The map's weapons and ammo are idItems too and have one beside their <see cref="Doom3Weapon"/> or <see cref="Doom3Ammo"/>,
+/// which finds out who touches it and what they get (so <see cref="Gives"/> is empty). This says whether it can be taken and
+/// does what follows. dhewm3: a weapon or ammo box that gives nothing, as its ammo is full, stays and activates nothing; a
+/// weapon that's carried already and gives ammo is taken like a new one.
+/// </para>
 /// </summary>
 [Title( "Doom 3 Item" ), Category( "Doom 3" ), Icon( "medical_services" )]
 public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
@@ -64,9 +70,22 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 
 	bool? canPickUp;
 
+	/// <summary>A player has it. Its targets may lead back to it, which mustn't give it twice.</summary>
+	bool taken;
+
+	/// <summary>It's being activated by the player who gets it, whether or not touching takes it.</summary>
+	bool activating;
+
 	/// <summary>
-	/// On the host, after a player took an item: where the HUD's pickup notice goes (the game's AddPickupName with
-	/// <c>inv_name</c> and <c>inv_icon</c>, 0x1007ef30), for packages 4d/4e.
+	/// Whether a player who reaches it gets it now, on the host. Not while a save's map is being put back, which decides
+	/// whether it's still there.
+	/// </summary>
+	internal bool CanBeTaken => !taken && (activating
+		|| CanPickUp && Components.Get<Doom3Entity>() is not { IsHidden: true } && Doom3ScriptSystem.Get( Scene ) is not { IsHeld: true });
+
+	/// <summary>
+	/// On the host, as a player takes an item other than a weapon or ammo, which Sandbox tells of itself: where the HUD's
+	/// pickup notice goes (the game's AddPickupName with <c>inv_name</c> and <c>inv_icon</c>, 0x1007ef30).
 	/// </summary>
 	public static event Action<GameObject, Doom3Item> PickedUp;
 
@@ -74,10 +93,10 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 
 	protected override void OnFixedUpdate()
 	{
-		if ( !CanPickUp || !Doom3EntitySync.IsAuthority || Scene.IsEditor )
+		if ( !Doom3EntitySync.IsAuthority || Gives.Count == 0 || !CanPickUp || Scene.IsEditor )
 			return;
 		using var _ = ScopeTouch.Start();
-		if ( Components.Get<Doom3Entity>() is { IsHidden: true } )
+		if ( !CanBeTaken )
 			return;
 		var origin = WorldPosition;
 		var box = new BBox( origin + Box.Mins, origin + Box.Maxs );
@@ -97,15 +116,29 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 
 	public void Activate( GameObject activator )
 	{
-		if ( !Doom3EntitySync.IsAuthority )
+		if ( taken || activating || !Doom3EntitySync.IsAuthority )
 			return;
 		if ( !CanPickUp && TriggerFirst )
 		{
 			CanPickUp = true;
 			return;
 		}
-		if ( Doom3Vitals.PlayerOf( activator ) is { } player )
-			Pickup( player );
+		if ( Doom3Vitals.PlayerOf( activator ) is not { } player )
+			return;
+		activating = true;
+		try
+		{
+			if ( Components.Get<Doom3Weapon>() is { } weapon )
+				player.GameObject.Components.GetInDescendantsOrSelf<BaseInventoryComponent>()?.PickupWorldItem( weapon );
+			else if ( Components.Get<Doom3Ammo>() is { } ammo )
+				ammo.Take( player );
+			else
+				Pickup( player );
+		}
+		finally
+		{
+			activating = false;
+		}
 	}
 
 	/// <summary>Gives it to a player and takes it away if anything was given. On the host.</summary>
@@ -114,9 +147,20 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 		if ( !Give( player ) )
 			return false;
 		Doom3Ammo.PlayTaken( Mount, Sound ?? "", WorldPosition, player.Network.OwnerId );
-		var entity = Components.Get<Doom3Entity>();
-		entity?.ActivateTargets( player.GameObject );
 		PickedUp?.Invoke( player.GameObject, this );
+		Taken( player.GameObject );
+		return true;
+	}
+
+	/// <summary>
+	/// A player was given what it has: activates its targets and takes it out of the map. On the host. Not for a weapon the
+	/// player keeps, which goes on as theirs (see <see cref="Doom3Weapon"/>).
+	/// </summary>
+	internal void Taken( GameObject player )
+	{
+		taken = true;
+		var entity = Components.Get<Doom3Entity>();
+		entity?.ActivateTargets( player );
 		// Gone for scripts and every machine now (the game removes it 5 s on, hidden till then). A moveable one is the host's
 		// network object, which goes for clients as it goes; the rest are map entities that clients remove by number.
 		if ( entity is { Number: >= 0 } && this.IsValid() && !Doom3EntitySync.IsNetworked( GameObject ) )
@@ -126,7 +170,6 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 			GameObject.Enabled = false;
 			GameObject.Destroy();
 		}
-		return true;
 	}
 
 	bool Give( PlayerController player )

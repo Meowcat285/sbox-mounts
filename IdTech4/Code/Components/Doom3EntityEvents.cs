@@ -57,7 +57,7 @@ static class Doom3EntityEvents
 		if ( decls is not null && entity.Key( "classname" ) is { } name && decls.Entities.GetValueOrDefault( name.ToLowerInvariant() ) is { } def )
 			foreach ( var key in decls.KeysOf( def ) )
 				if ( !key.Equals( "inherit", StringComparison.OrdinalIgnoreCase ) )
-					args[key] = decls.ValueOf( def, key );
+					args[key] = entity.Game.SpawnArgOf( def, key );
 		foreach ( var (key, value) in entity.Keys )
 			args[key] = value;
 		return args;
@@ -280,7 +280,7 @@ static class Doom3EntityEvents
 			return value;
 		var decls = entity.Game?.Decls;
 		var def = entity.Key( "classname" ) is { } name ? decls?.Entities.GetValueOrDefault( name.ToLowerInvariant() ) : null;
-		return def is null ? null : decls.ValueOf( def, key );
+		return def is null ? null : entity.Game.SpawnArgOf( def, key );
 	}
 
 	static float Number( string text ) =>

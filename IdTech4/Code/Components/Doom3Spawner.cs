@@ -174,7 +174,8 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		if ( mount is null )
 			return null;
 		var files = FilesFor( mount, world );
-		var entity = new MapEntity( new Dictionary<string, string>( keys, StringComparer.OrdinalIgnoreCase ) );
+		// What's kept and sent are the keys it was spawned with; every machine puts in the texts itself.
+		var entity = mount.Localize( new MapEntity( new Dictionary<string, string>( keys, StringComparer.OrdinalIgnoreCase ) ) );
 		var def = mount.Decls.Entities.GetValueOrDefault( entity.ClassName.ToLowerInvariant() );
 		var spawnClass = entity.Get( "spawnclass" ) ?? (def is null ? null : mount.Decls.ValueOf( def, "spawnclass" )) ?? "";
 		var name = entity.Name is { Length: > 0 } given ? given : $"{spawnClass}_{entity.ClassName}_{number}";
