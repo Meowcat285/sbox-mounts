@@ -753,6 +753,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		string Value( string key ) => entity.Get( key ) ?? (def is null ? null : Decls.ValueOf( def, key ));
 		// Made while the game runs, it has the name it was given; otherwise its own.
 		var entityName = runtimeName ?? entity.Name;
+		// The skills at which the game doesn't spawn it: kept on what's made of it for the host to take away (Doom3SkillFilter).
+		int inhibited = InhibitedSkillsOf( entity );
 
 		if ( spawnClasses.Contains( className ) )
 		{
@@ -799,10 +801,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			if ( atRunTime || MasterOf( entity ) is not null || hidden )
 			{
 				item.NetworkMode = NetworkMode.Never;
-				AddInfo( entity, item, entityName, number, spawnClass, hidden );
+				AddInfo( entity, item, entityName, number, spawnClass, hidden ).InhibitedSkills = inhibited;
 			}
 			else
-				item.AddComponent<Doom3MapItem>().Number = number;
+			{
+				var mapItem = item.AddComponent<Doom3MapItem>();
+				mapItem.Number = number;
+				mapItem.InhibitedSkills = inhibited;
+			}
 			item.Enabled = true;
 			Remember( item );
 			return item;
@@ -842,7 +848,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// Scripts and triggers find entities by name, so every named one is there, even with nothing to show, and so is every
 		// one made while the game runs, which scripts hold.
 		var made = go ?? light;
-		if ( made is null && (atRunTime || !string.IsNullOrEmpty( entity.Name )) )
+		if ( made is null && (atRunTime || !string.IsNullOrEmpty( entity.Name ) || inhibited != 0) )
 			made = Place( entity, false );
 		// Every entity with s_shader plays it when it spawns unless it waits for a trigger (idEntity::Spawn, gamex86.dll
 		// 0x10023fbd), whatever its class (speakers, lights, func_statics...), so it's there even when its model was batched.
@@ -853,7 +859,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				made.AddComponent<Doom3SoundEmitter>();
 		}
 		if ( made is not null )
-			AddInfo( entity, made, entityName, number, spawnClass, hidden );
+			AddInfo( entity, made, entityName, number, spawnClass, hidden ).InhibitedSkills = inhibited;
 		Remember( made );
 		return made;
 
@@ -873,10 +879,69 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// hide, show or remove it).
 	/// </summary>
 	bool IsStatic( MapEntity entity ) => !atRunTime && staticClasses.Contains( entity.ClassName ) && MasterOf( entity ) is null && !entity.Bool( "hide" )
-		&& (string.IsNullOrEmpty( entity.Name ) || !referencedNames.Contains( entity.Name ));
+		&& (string.IsNullOrEmpty( entity.Name ) || !referencedNames.Contains( entity.Name )) && InhibitedSkillsOf( entity ) == 0;
+
+	/// <summary>
+	/// The skills at which the game doesn't spawn an entity of the map (bit N for skill N; <see cref="PlayerItems.Inhibited"/>,
+	/// from its keys and its entityDef's). None for one made while the game runs, which the game's filter never sees.
+	/// </summary>
+	int InhibitedSkillsOf( MapEntity entity )
+	{
+		if ( atRunTime )
+			return 0;
+		var def = Decls.Entities.GetValueOrDefault( entity.ClassName.ToLowerInvariant() );
+		return PlayerItems.InhibitedSkills( key => key.Equals( "classname", StringComparison.OrdinalIgnoreCase ) ? entity.ClassName
+			: entity.Get( key ) ?? (def is null ? null : Decls.ValueOf( def, key )), mount is ResurrectionOfEvilMount );
+	}
 
 	/// <summary>Whether an entity's collider follows it when it's moved.</summary>
 	bool CollidesMoving( MapEntity entity, string spawnClass ) => Moves( spawnClass ) || MasterOf( entity ) is not null;
+
+	/// <summary>
+	/// A health, armor, air or ammo item that isn't one of the mount's ammo prefabs (see <see cref="Doom3Item"/>): those with
+	/// any of those keys among their <c>inv_*</c> (the entity's over its entityDef's). Others (PDAs, keys, videos, objectives,
+	/// Resurrection of Evil's enviro tank) are left as they were. Null if it isn't one.
+	/// </summary>
+	Doom3Item AddItem( MapEntity entity, string spawnClass, GameObject go, Func<string, string> value )
+	{
+		var def = Decls.Entities.GetValueOrDefault( entity.ClassName.ToLowerInvariant() );
+		var keys = (def is null ? [] : Decls.KeysOf( def ).Reverse().Select( k => new KeyValuePair<string, string>( k, Decls.ValueOf( def, k ) ) ))
+			.Concat( entity.Values );
+		var gives = PlayerItems.Attributes( keys );
+		if ( value( "inv_weapon" ) is not null || value( "inv_carry" ) is not null
+			|| !gives.Any( x => PlayerItems.StatOf( x.Key ) is PlayerItems.Stat.Health or PlayerItems.Stat.Armor or PlayerItems.Stat.Air or PlayerItems.Stat.Ammo ) )
+			return null;
+		var item = go.AddComponent<Doom3Item>();
+		item.Mount = mount.Ident;
+		item.Gives = gives.ToDictionary( x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase );
+		item.Sound = value( "snd_acquire" );
+		item.InvName = value( "inv_name" );
+		item.InvIcon = value( "inv_icon" );
+		item.TriggerFirst = PlayerItems.Atoi( value( "triggerFirst" ) ) != 0;
+		item.StartsTouchable = !item.TriggerFirst && PlayerItems.Atoi( value( "no_touch" ) ) == 0;
+		var triggerSize = value( "triggersize" );
+		if ( spawnClass == "idMoveableItem" || triggerSize is not null )
+		{
+			float size = Number( triggerSize, 16 );
+			item.Box = new BBox( new Vector3( -size, -size, -size ), new Vector3( size, size, size ) );
+		}
+		else if ( Vector( value( "mins" ) ) is { } mins && Vector( value( "maxs" ) ) is { } maxs )
+			item.Box = new BBox( mins, maxs );
+		else if ( Vector( value( "size" ) ) is { } size )
+			item.Box = new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) );
+		return item;
+
+		// GetVector: three numbers, or none.
+		static Vector3? Vector( string text )
+		{
+			if ( text is null )
+				return null;
+			var parts = text.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
+			if ( parts.Length != 3 || !Lexer.TryParse( parts[0], out float x ) || !Lexer.TryParse( parts[1], out float y ) || !Lexer.TryParse( parts[2], out float z ) )
+				return null;
+			return new Vector3( x, y, z );
+		}
+	}
 
 	/// <summary>
 	/// What an entity does: doors, triggers and what's activated by them. Others stay as they're placed.
@@ -1008,6 +1073,25 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				behavior = go.AddComponent<Doom3Target>();
 				((Doom3Target)behavior).ClassName = spawnClass;
 				break;
+			case "idItem" or "idMoveableItem" when go is not null:
+				behavior = AddItem( entity, spawnClass, go, value );
+				break;
+			case "idVacuumEntity":
+				go ??= Place( entity, false );
+				behavior = go.AddComponent<Doom3Vacuum>();
+				break;
+			case "idFuncPortal" or "idVacuumSeparatorEntity":
+			{
+				go ??= Place( entity, false );
+				var blocker = go.AddComponent<Doom3PortalBlocker>();
+				blocker.IsSeparator = spawnClass == "idVacuumSeparatorEntity";
+				// idVacuumSeparatorEntity::Spawn (0x10053990): origin ±16, state 6 (location and air). idFuncPortal::Spawn
+				// (0x100549c0): its bounds grown by 32, state 7 with start_on (atoi) else 0.
+				blocker.StartOn = blocker.IsSeparator || PlayerItems.Atoi( value( "start_on" ) ) != 0;
+				blocker.Reach = blocker.IsSeparator ? 16 : 32;
+				behavior = blocker;
+				break;
+			}
 			default:
 				return go;
 		}

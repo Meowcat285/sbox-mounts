@@ -443,9 +443,10 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 /// <item>Resurrection of Evil (Touch 0x100b3bd0) adds <c>playerOnly</c> and <c>kick_from_center</c> (the direction is
 /// from the trigger's origin to the toucher's, which with the damageDef's knockback pushes the player out).</item>
 /// </list>
-/// The game hurts whatever touches it; in the mount only players touch triggers (monsters are Phase 5). It has one next
-/// hurt time, so in a frame only the first toucher is hurt: the game's single player is hurt every <c>delay</c>. With
-/// several players the mount hurts every player in it on the frame it goes off, so that each is hurt at the single
+/// The game hurts whatever touches it: players, monsters and func_activator (see <see cref="Victim"/>); in the mount also
+/// anything else that can be hurt and isn't a Doom 3 entity (Sandbox's NPCs, props with health). It has one next hurt
+/// time, so in a frame only the first toucher is hurt: the game's single player is hurt every <c>delay</c>. With several
+/// touchers the mount hurts every one in it on the frame it goes off, so that each is hurt at the single
 /// player's rate rather than taking turns (a choice: the game's multiplayer maps have no trigger_hurt in reach of two
 /// players to compare with). It runs on the host's game frames (with the movers), so it goes off on the game's frame
 /// times: dhewm3, standing in comm1's trigger_hurt_7, a hit every 60 tics. Touching raises SIG_TOUCH each frame, before
@@ -458,7 +459,7 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	[Property] public float Delay { get; set; } = 1;
 	[Property] public string DamageDef { get; set; } = "damage_painTrigger";
 
-	/// <summary>Resurrection of Evil's <c>playerOnly</c>; nothing else touches triggers in the mount anyway.</summary>
+	/// <summary>Resurrection of Evil's <c>playerOnly</c>: only players are hurt (see <see cref="Victim"/> for the rest).</summary>
 	[Property] public bool PlayerOnly { get; set; }
 
 	/// <summary>Resurrection of Evil's <c>kick_from_center</c>.</summary>
@@ -472,6 +473,11 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	readonly Doom3TouchingPlayers touching = new();
 
 	readonly List<PlayerController> hurt = [];
+
+	/// <summary>What else that can be hurt is in it: by the object that came in, the damageable it belongs to.</summary>
+	readonly Dictionary<GameObject, IDamageable> others = [];
+
+	readonly List<IDamageable> hurtOthers = [];
 
 	protected override void OnEnabled() => Scripts?.AddPhysics( this );
 
@@ -494,18 +500,57 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 		nextTime = state.Value( "nextTime", nextTime );
 	}
 
-	void ITriggerListener.OnTriggerEnter( GameObject other ) => touching.Enter( other );
+	void ITriggerListener.OnTriggerEnter( GameObject other )
+	{
+		if ( touching.Enter( other ) || Doom3Entity.PlayerOf( other ) is not null || !Doom3EntitySync.IsAuthority )
+			return;
+		if ( Victim( other ) is { } damageable )
+			others[other] = damageable;
+	}
 
-	void ITriggerListener.OnTriggerExit( GameObject other ) => touching.Exit( other );
+	void ITriggerListener.OnTriggerExit( GameObject other )
+	{
+		touching.Exit( other );
+		others.Remove( other );
+	}
+
+	/// <summary>
+	/// What else than a player a hurt trigger hurts when it's in its box. In the game only what calls TouchTriggers
+	/// (base 0x1001f1e0) touches triggers: players (think, 0x10083c49), monsters (idAI's movement, 0x100baf39, 0x100bb761,
+	/// 0x100bbccc) and func_activator (0x1004fda3); moveables and ragdolls never do. So of the map's own entities only those
+	/// marked <see cref="IDoom3TouchesTriggers"/> (none yet: Phase 5's monsters) are hurt. Anything that isn't a Doom 3
+	/// entity and can be hurt (Sandbox's NPCs, props with health, ...) is, with the def's damage.
+	/// </summary>
+	static IDamageable Victim( GameObject other )
+	{
+		if ( other.Components.Get<IDamageable>( FindMode.EnabledInSelf | FindMode.InAncestors ) is not { } damageable || damageable is not Component component )
+			return null;
+		if ( component.Components.Get<Doom3Entity>( FindMode.EverythingInSelfAndAncestors ) is not null
+			&& component.Components.Get<IDoom3TouchesTriggers>( FindMode.EverythingInSelfAndAncestors ) is null )
+			return null;
+		return damageable;
+	}
 
 	/// <summary>A game frame on the host: what's in it touches it.</summary>
 	void IDoom3Physics.RunPhysics( int time )
 	{
-		if ( !Touchable || touching.IsEmpty || !GoesOff )
+		if ( !Touchable || (touching.IsEmpty && others.Count == 0) || !GoesOff )
 			return;
 		using var _ = Scope.Start();
 		hurt.Clear();
 		hurt.AddRange( touching.Now() );
+		hurtOthers.Clear();
+		if ( !PlayerOnly && others.Count > 0 )
+		{
+			foreach ( var (go, damageable) in others )
+			{
+				// Removing while going through is allowed for a Dictionary.
+				if ( !go.IsValid() || damageable is not Component { IsValid: true, Active: true } )
+					others.Remove( go );
+				else if ( !hurtOthers.Contains( damageable ) )
+					hurtOthers.Add( damageable );
+			}
+		}
 		var damage = On && time >= nextTime && Entity?.Game is { } game ? Formats.WeaponDecls.ReadDamage( game.Decls, DamageDef ) : null;
 		bool goesOff = On && time >= nextTime;
 		foreach ( var player in hurt )
@@ -524,6 +569,28 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 			}
 		}
 		hurt.Clear();
+		// The rest as the game's idEntity::Damage takes it: the def's damage, no skill, armour or protection (those are
+		// idPlayer's: the skill scales at 0x101BB08C..94 are only read in its damage points, 0x10074c15..3f).
+		foreach ( var damageable in hurtOthers )
+		{
+			if ( damageable is not Component { IsValid: true } component )
+				continue;
+			Doom3Signal.Raise( Entity, Doom3Signal.Touch );
+			if ( !goesOff )
+				continue;
+			if ( damage is not null && Doom3Vitals.Amount( component.GameObject, damage, 1, true, false ) is > 0 and var amount )
+			{
+				var info = new DamageInfo( amount, null, null ) { Origin = WorldPosition, Position = component.WorldPosition };
+				info.Tags.Add( "doom3_trigger_hurt" );
+				damageable.OnDamage( info );
+			}
+			if ( Entity is { } entity && component.IsValid() )
+			{
+				entity.ActivateTargets( component.GameObject );
+				entity.CallScript();
+			}
+		}
+		hurtOthers.Clear();
 		if ( goesOff )
 			nextTime = time + Milliseconds( Delay );
 	}
@@ -539,6 +606,15 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 		info.Tags.Add( "doom3_trigger_hurt" );
 		damageable.OnDamage( info );
 	}
+}
+
+/// <summary>
+/// On a Doom 3 entity whose game class touches triggers as players do (idAI's monsters, func_activator): hurt triggers hurt
+/// its <see cref="Component.IDamageable"/>. Other map entities (moveables, ragdolls) never touch triggers in the game, so
+/// they aren't hurt without it. Nothing has it yet: Phase 5's monsters will.
+/// </summary>
+public interface IDoom3TouchesTriggers
+{
 }
 
 /// <summary>

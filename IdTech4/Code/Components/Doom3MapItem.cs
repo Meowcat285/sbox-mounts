@@ -14,4 +14,7 @@ public sealed class Doom3MapItem : Component
 {
 	/// <summary>Its place in the <c>.map</c> file, as <see cref="Doom3Entity.Number"/>.</summary>
 	[Property] public int Number { get; set; } = -1;
+
+	/// <summary>The skills that keep it out of the map, as <see cref="Doom3Entity.InhibitedSkills"/>.</summary>
+	[Property] public int InhibitedSkills { get; set; }
 }

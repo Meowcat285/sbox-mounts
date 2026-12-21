@@ -1052,12 +1052,18 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 		yield return words;
 	}
 
+	/// <summary>
+	/// A health station's <c>addhealth</c> (idPlayer's GUI command handler, base gamex86.dll 0x1007c96d; the only station
+	/// command in the shipped GUIs, there are no armor stations): with health under 100 (the game's constant; Sandbox's
+	/// MaxHealth here, also 100), the entity's <c>gui_parm1</c> (atoi) is what's left; up to 10 of it is given, capped, and
+	/// what's left goes back to the entity's key and the GUI's state. How often it's sent is the GUI script's business.
+	/// </summary>
 	void AddHealth( GameObject player )
 	{
 		if ( player?.Components.GetInDescendantsOrSelf<Component.IDamageable>() is not { } vitals || vitals.MaxHealth <= 0 || vitals.Health >= vitals.MaxHealth )
 			return;
 		var key = "gui_parm1";
-		int stored = Lexer.TryParse( Entity?.Key( key ) ?? Parms.GetValueOrDefault( key ) ?? "0", out float parsed ) ? (int)parsed : 0;
+		int stored = Formats.PlayerItems.Atoi( Entity?.Key( key ) ?? Parms.GetValueOrDefault( key ) ?? "0" );
 		int given = Math.Min( 10, stored );
 		SetState( key, (stored - given).ToString() );
 		vitals.Health = MathF.Min( vitals.Health + given, vitals.MaxHealth );

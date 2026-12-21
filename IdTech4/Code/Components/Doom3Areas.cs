@@ -172,6 +172,87 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 	/// <summary>How many areas the map has (0 without one).</summary>
 	internal int AreaCount => MapNow()?.Proc.AreaCount ?? 0;
 
+	/// <summary>The map's world entity whose areas these are, or null (see <see cref="Doom3Air"/>).</summary>
+	internal Doom3Entity MapWorld => MapNow()?.World;
+
+	/// <summary>
+	/// The first portal whose points' box touches a box in the scene, as the game's FindPortal (Doom3.exe 0x4b8060) does for
+	/// doors, func_portal and info_vacuumSeparator; -1 for none or no map.
+	/// </summary>
+	internal int FindPortal( BBox box )
+	{
+		if ( MapNow() is not { } current )
+			return -1;
+		for ( int i = 0; i < current.Points.Length; i++ )
+		{
+			if ( current.Points[i] is not { Length: > 0 } points )
+				continue;
+			var bounds = BBox.FromPoints( points );
+			if ( bounds.Mins.x > box.Maxs.x || bounds.Mins.y > box.Maxs.y || bounds.Mins.z > box.Maxs.z
+				|| bounds.Maxs.x < box.Mins.x || bounds.Maxs.y < box.Mins.y || bounds.Maxs.z < box.Mins.z )
+				continue;
+			return i;
+		}
+		return -1;
+	}
+
+	/// <summary>
+	/// Which portals doors shut now (brought up to date first), with the lowest map number of the doors on each (for the
+	/// order in which the map's spawn set their states); null without a map. The arrays are the system's own: read only.
+	/// </summary>
+	internal (bool[] Shut, int[] DoorNumbers)? DoorStates()
+	{
+		if ( MapNow() is not { } current )
+			return null;
+		UpdateDoors( current );
+		if ( doorNumbersOf != current )
+		{
+			doorNumbersOf = current;
+			doorNumbers = new int[current.Doors.Length];
+			for ( int i = 0; i < doorNumbers.Length; i++ )
+				doorNumbers[i] = current.Doors[i] is { Count: > 0 } doors ? doors.Min( x => x.Entity?.Number ?? int.MaxValue ) : -1;
+		}
+		return (current.Shut, doorNumbers);
+	}
+
+	Map doorNumbersOf;
+	int[] doorNumbers;
+
+	/// <summary>
+	/// The areas joined to <paramref name="start"/> through portals that <paramref name="blocked"/> doesn't stop, as the
+	/// game's renderer floods its connected areas for one portal-state bit (Doom3.exe 0x4b7640, read by AreasAreConnected
+	/// 0x4b76a0). Into <paramref name="joined"/>, which is resized to the area count; false without a map or a valid start.
+	/// </summary>
+	internal bool Flood( int start, Func<int, bool> blocked, ref bool[] joined )
+	{
+		if ( MapNow() is not { } current || (uint)start >= (uint)current.Proc.AreaCount )
+			return false;
+		if ( joined is null || joined.Length != current.Proc.AreaCount )
+			joined = new bool[current.Proc.AreaCount];
+		else
+			Array.Clear( joined );
+		var stack = new Stack<int>();
+		joined[start] = true;
+		stack.Push( start );
+		while ( stack.Count > 0 )
+		{
+			int area = stack.Pop();
+			foreach ( int portal in current.AreaPortals[area] )
+			{
+				if ( blocked( portal ) )
+					continue;
+				var p = current.Proc.Portals[portal];
+				int other = p.Positive == area ? p.Negative : p.Positive;
+				if ( (uint)other < (uint)joined.Length && !joined[other] )
+				{
+					joined[other] = true;
+					stack.Push( other );
+				}
+			}
+		}
+		return true;
+	}
+
 	readonly Dictionary<CameraComponent, View> views = [];
 	float frameTime = float.NaN;
 

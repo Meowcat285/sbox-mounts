@@ -5563,7 +5563,7 @@ Run as Phases 1 to 3: I plan and review, one Opus subagent per package writes an
 **Packages, in order:**
 
 1. **4a, damage and vitals.** Facts from base and d3xp `gamex86.dll` and `doom3-player-state`: how the player takes a damageDef (amounts, skill scaling, truncation, the armor rule for the record), max health, what carries across a level change. The skill ConVar. Damage the mount deals to players at the game's amounts. Armor in Sandbox's `Armour`, carried and saved. Players as script entities (`$player1`, traces that hit a player; 5 script sites) with the player natives the scripts call (`getHealth`, `setHealth`, `enableDamage` and whatever the coverage report lists). `Doom3Gui.GiveFocusState` gives real health and armor. `idTrigger_Hurt`. **Done 2026-12-20 (ce3e8182), section below.**
-2. **4b, health and armor items, and air.** `idItem` health and armor pickups from `def/items.def` (amounts, caps, sounds, when the game refuses one), taken once for everyone as ammo is; health and armor stations checked against the dll (`Doom3Gui.AddHealth` exists). The game's air rule: airless places, air draining and refilling, damage when out, air tanks.
+2. **4b, health and armor items, and air.** **Done 2026-12-20, section below.** `idItem` health and armor pickups from `def/items.def` (amounts, caps, sounds, when the game refuses one), taken once for everyone as ammo is; health and armor stations checked against the dll (`Doom3Gui.AddHealth` exists). The game's air rule: airless places, air draining and refilling, damage when out, air tanks.
 3. **4c, barrels and moveable damage.** Map entities that take damage: `idExplodingBarrel` (burn, explode, splash, debris), `idMoveable` health and damage, the entity natives for damage, from any damage source (Doom 3 weapons and Sandbox's).
 4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`.
 5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2.
@@ -5720,7 +5720,213 @@ All of this was read from disassembly of the base gamex86.dll (d3xp where marked
   - Armor protection 0.2 at Veteran and up (recorded only, as armor uses Sandbox's rule).
 - 4b: health/armor stations and pickups write Health/Armour capped at MaxHealth/MaxArmour. Check `Doom3Gui.AddHealth` against the dll then.
 - Items taken are gone for everyone (shared progression).
-- **Spawn filters by skill are missing:** the mount spawns every entity whatever `not_easy`/`not_medium`/`not_hard` say (0x100382a3), so at Marine some items and monsters exist that the game leaves out. Fix with 4b (items) at the latest, reading `doom3_skill` at map build.
+- **Spawn filters by skill are missing:** the mount spawns every entity whatever `not_easy`/`not_medium`/`not_hard` say (0x100382a3), so at Marine some items and monsters exist that the game leaves out. Done in 4b (host-side removal at map start).
+
+### Package 4b: health and armor items, and air (2026-12-20; committed)
+
+Status: committed after my review (I read every changed file and rebuilt offline: 0 errors, 87 warnings, the baseline; I ran nothing in the game, so the runs below are the subagent's). The offline build has 0 errors and 87 warnings (the baseline). The packaged build in the sbox-public checkout's `game\mounts` is current. MapVersion stays 4 (the user confirmed 2026-12-20: no saves exist, so no compatibility is needed).
+
+The save format changes like this:
+- The map part gains component states under new names, `item` (`armed`) and `portalBlocker` (`flipped`, `stamp`). Both are kept as the difference from how the entity spawned, so an entity a save has no record of reads as spawned.
+- The players part gains an optional `air`.
+- A save from before 4b would lose its map part on a map with a backpack ("item N isn't there": backpacks are no longer loose items). Not run; moot as no saves exist.
+
+Also in this package, at the user's request: hurt triggers hurt non-players (see the hurt trigger bullets in each section).
+
+#### In the original
+
+All of this was read from disassembly of the base gamex86.dll (d3xp where marked), not run, unless marked "run". Runs used dhewm3 through the doom3-player-state skill (entity sets through its `record entity all`); the traces are in `scratchpad\4b\ref\`.
+
+- **Spawn filter by skill** (idGameLocal::InhibitEntitySpawn, base 0x10038280, d3xp 0x1003c3a0):
+  - Single player: skill 0 reads `not_easy`, 1 `not_medium`, 2 and 3 `not_hard`. Each is a GetBool (atoi), so admin's `"not_hard" " 1"` counts.
+  - d3xp only: at 3, `not_nightmare` too, when `not_hard` didn't already keep the entity out. Base has no `not_nightmare` string; the 68 such keys in d3xp maps count only there.
+  - At 3, the classnames `item_medkit` and `item_medkit_small` are kept out (Icmp, ignoring case); d3xp adds `moveable_item_medkit` and `moveable_item_medkit_small`.
+  - Multiplayer (not done, see decisions): only `not_multiplayer` is read, and `weapon_bfg` and `weapon_soulcube` are kept out unless a server flag (0x1043F420) says otherwise.
+  - Called at map spawn (0x1003b581, where inhibited entities are counted and skipped, so their numbers go unused) and at loadgame (0x1003ea1f), which runs after g_skill is set from the save (0x1003e9dd). Script spawns don't go through it (run: an `item_medkit` spawned at Nightmare exists).
+  - Run: admin at skills 0-3 and erebus2 at 2-3. No entity the rule keeps out exists in dhewm3, and every other named entity does. The only misses are info_locations, which appear in dhewm3 under `#str_` names. Inferred, not read: the game seems to rename them to their location strings.
+- **Who a hurt trigger hurts** (scope addition, 2026-12-20; read, not run):
+  - idTrigger_Hurt::Touch (base 0x1009ea50) has no check on the toucher's class. When on and time ≥ nextTime, it calls the toucher's virtual Damage (vtable +0xA0) with no inflictor or attacker, the zero direction, def_damage, scale 1.0 and location −1. Then come ActivateTargets(toucher), CallScript, and one nextTime for the whole trigger.
+  - Touches come only from idEntity::TouchTriggers (0x1001f1e0). It collects the CONTENTS_TRIGGER (0x1000) clip models in the entity's bounds, skips itself, checks the trigger answers EV_Touch (0x101EC3A8) and that the clip model is really touched, then sends EV_Touch.
+  - Its only callers in base:
+    - idPlayer's think (0x10083c49);
+    - idActivator's Think (0x1004fda3, `func_activator`, from its vtable 0x101b6104 and type info "idActivator");
+    - three idAI movement functions (0x100baf39, 0x100bb761, 0x100bbccc, next to AI move debug strings).
+  - Moveables, ragdolls and items never touch triggers, so trigger_hurt hurts players, monsters and func_activator only.
+  - The skill scales (0x101BB08C/90/94) are read only in idPlayer's damage points (0x10074c15..3f). Dynamic protection and armor are idPlayer::Damage's. So a non-player takes the def's damage with none of 4a's player factors.
+  - d3xp's Touch (0x100b3bd0) reads `playerOnly` (atoi). When set, it returns before anything (no damage, no targets) unless the toucher is an idPlayer (type range check 0x100b3c38).
+- **Items** (idItem, base 0x1004a370 Spawn, 0x1004a740 Pickup, 0x1004a960 Touch, 0x1004a9a0 Event_Trigger; idPlayer::GiveItem 0x10080cb0):
+  - GetAttributes (0x1004b510) gives every `inv_*` key, prefix stripped. idPlayer::Give runs on each, and the item is taken if any of them returned true. A dead player gets nothing; in multiplayer neither does a spectator.
+  - idPlayer::Give (base 0x10080ad0, d3xp 0x10092e80):
+    - `health` is refused at or above maxhealth (100). Otherwise atoi is added and capped; an amount of 0 still returns true.
+    - `stamina` is refused at 100; atof is added, capped at 100.
+    - `heartRate` adds, capped at 130.
+    - `air` is refused at or above pm_air (1800). Otherwise airTics = ftol(airTics + atoi × pm_air × 0.01), capped, so 50 is 900 tics.
+    - Anything else goes to idInventory::Give (0x1007efe0):
+      - `armor` is refused at or above maxarmor (125); otherwise added and capped.
+      - `ammo_*` is refused at the type's maximum; otherwise added (0 still counts) and capped.
+      - name/icon/item return false. Unknown keys log "Unknown stat" and return false.
+  - Trigger:
+    - idItem: the entity's own clip box (`size` "32 32 32" from the item defs gives −16..16 by −16..16 by 0..32). With `triggersize` set, the clip model becomes a cube of ±triggersize about the origin instead (0x1004a3f6; 0x1053AC4C is the zero vector).
+    - idMoveableItem (RoE's `moveable_item_*`): a cube of ±`triggersize`, default "16.0" (0x1004c0bc).
+  - canPickUp = !(triggerFirst || no_touch). Touch needs a player and canPickUp. Event_Trigger arms a triggerFirst item that can't be picked up yet; otherwise, with a player as activator, it picks up.
+  - Pickup:
+    1. `snd_acquire` on channel 7.
+    2. ActivateTargets(player).
+    3. Hide.
+    4. In multiplayer, respawn after `respawn` seconds (default 20) unless dropped or no_respawn; otherwise a 5000 ms post (taken to be the remove), unless inv_objective, dropped or inv_carry.
+  - `spin` (or multiplayer) makes it spin and bob 4 units (`cos`).
+  - Run (test map, skills 0 and 3):
+    - medkit refused at 100 and taken the moment health dropped (+25); small medkit +15.
+    - shard +5; vest +50 to 125; shard refused at 125.
+    - canister refused at full air.
+    - backpack of zeros still taken (ammo under maximum).
+    - Nightmare's drain explains a 90 → 95 instead of 100.
+- **Item defs:**
+  - base:
+    - item_medkit: inv_health 25, snd_acquire guisounds_health.
+    - item_medkit_small: 15.
+    - item_armor_security: inv_armor 50, sound_vest_acquire.
+    - item_armor_shard: 5, sound_shard_acquire.
+    - item_aircannister: inv_air 50, air_cannister_pickup.
+    - item_backpack: every inv_* 0, with maps setting their own (admin's gives armor 50 and ammo); pack_pickup.
+  - d3xp: `moveable_item_*` versions of all of these; item_envirotank (inv_enviroTime 30).
+  - powerup_megahealth (inv_health 200, idItemPowerup) is multiplayer only.
+- **Health station** (idPlayer GUI command "addhealth", base 0x1007c96d): if health < 100 (a constant), stored = atoi(spawnArg gui_parm1), given = min(10, stored); the spawnArg and the GUI state gui_parm1 become stored − given; health += given, capped at 100. "addhealth" is the only station command in the shipped GUIs (healthstation, e2_healthstation, p1_healthstation); there are no armor chargers.
+- **Air** (idPlayer::UpdateAir, base 0x10073410, d3xp 0x10080460, every player think at 60 Hz):
+  - Nothing happens with health ≤ 0.
+  - The vacuum area is set by idVacuumEntity::Spawn (0x10053cc0) as PointInArea(origin); a second info_vacuum only warns. With none (−1), there's no air rule.
+  - Airless means AreasAreConnected(vacuumArea, playerArea, PS_BLOCK_AIR = 4). In Doom3.exe (0x4b76a0) an area of −1 gives false, and otherwise it compares the two areas' flood numbers for that bit (0x4b7640, re-flooded by SetPortalState 0x4b7750 on each change).
+  - Portal states (SetPortalState 0x10038f60; the last one set wins):
+    - doors: shut 7, open 0;
+    - func_portal: 7 with start_on, else 0, flipped on activate (0x10054a30, 0x10050aa0); its portal is found from its bounds grown by 32;
+    - info_vacuumSeparator: 6 until activated, then 0 (0x10053990, 0x10050580); found from origin ±16;
+    - location separators: 2 (no air bit).
+  - Without air:
+    - on entering, snd_decompress (channel 0), the looping snd_noAir (channel 4) and the HUD's "noAir";
+    - airTics −1 a tic, staying at 0;
+    - once empty, damage_noair whenever time > lastAirDamage + delay × 1000. lastAirDamage starts at 0, so the first hit is at once.
+  - With air: on leaving, snd_recompress, channel 4 stopped and HUD "Air"; airTics +2 a tic up to pm_air.
+  - HUD `player_air` = airTics × 100 / pm_air.
+  - damage_noair: damage 10, delay 3.0, noArmor 1, knockback 0, no_air 1. A no_air def on a living player plays snd_airGasp instead of the pain sound (0x10075185).
+  - d3xp: powerup bit 7 (enviro time) means not airless.
+  - Air is set full in idPlayer::Init (0x1007fce7, via 0x10085adc) every spawn. GetPersistantData has no air key, so a level change doesn't carry it.
+  - Maps with info_vacuum: alphalabs2, comm1, commoutside, mc_underground, recycling1, erebus6, phobos2, phobos3. Separators are only in alphalabs2 (4). The airlocks are func_portals with start_on (8 in commoutside).
+  - Run (commoutside, Marine): the start is an airlock (air). At the info_vacuum's spot a canister was accepted at once; damage_noair came 1800 tics after air was full, then every 181 tics (3016 ms), 9 health each (the def's 10 after 4a's dynamic protection); a canister while empty bought 900 tics.
+
+#### What was built
+
+- `Code/Formats/PlayerItems.cs` (no engine references; offline harness `scratchpad\4b\harness`): Atoi, `Inhibited`/`InhibitedSkills`, StatOf, GiveHealth, GiveArmor, GiveAir, AirTic, AirPercent, Attributes.
+- **Skill filter:**
+  - MapBuilder keeps each entity's mask on its Doom3Entity or Doom3MapItem (`InhibitedSkills`, bit N for skill N).
+  - An entity with a mask is never batched (`IsStatic`), and one with no object of its own gets one.
+  - `Components/Doom3SkillFilter.cs` runs on the host as the world starts. It goes after `saveState.Restore()`, which sets the save's skill, and before `StartMap`, so scripts never see the entities.
+  - Each inhibited entity gets a removal record (unless it's a network object), is disabled at once (Destroy is deferred) and is destroyed.
+  - Clients and late joiners get the existing removal records; record 14 is unchanged, and the built map stays the same for every skill. Numbers stay as the map file has them.
+- **Items** (`Components/Doom3Item.cs`) on idItem and idMoveableItem entities whose `inv_*` include health, armor, air or ammo (not inv_weapon or inv_carry):
+  - The keys are the entity's over the def's, in a Dictionary; plus sound, InvName/InvIcon, the trigger box as above, triggerFirst/no_touch, and `CanPickUp`.
+  - The host checks every player's body box (PlayerController radius/height) each fixed update.
+  - Giving: health capped at MaxHealth; armor capped at **MaxArmour (100, Sandbox) instead of 125**; air through Doom3Air; ammo through `Doom3Ammo.GiveAmmo` with the refusal rule.
+  - When taken: `Doom3Ammo.PlayTaken` (now internal), ActivateTargets, the static `PickedUp` event (the hook for 4d/4e), a removal record, then disable and Destroy.
+  - IDoom3Saved "item" keeps canPickUp. No respawn and no spin.
+- **IdTech4Mount:** the ammo prefab path is only for items that give one ammo type and nothing else (`GivesOneAmmo`). The backpack is no longer an ammo prefab that gives 0 and is never taken; it's a Doom3Item with the map's amounts.
+- **Station:** `Doom3Gui.AddHealth` now reads gui_parm1 with atoi, with the dll facts in its comment. It otherwise already matched.
+- **Air** (`Components/Doom3Air.cs`):
+  - A GameObjectSystem plus the `Doom3Vacuum` component (info_vacuum) and `Doom3PortalBlocker` (func_portal, info_vacuumSeparator; IDoom3Activatable; IDoom3Saved "portalBlocker" keeps on and stamp).
+  - The flood goes from the vacuum's area over portals that aren't blocked, the last writer winning. Doors come from `Doom3Areas.DoorStates()` (shut, stamped when they change, spawn order by entity number); blockers carry their own stamps.
+  - New `Doom3Areas` APIs: MapWorld, FindPortal, DoorStates, Flood.
+  - Air per player on the host, counted in script frames (paused while the map is held), with the damage through `Doom3Vitals.Amount(fromWorld)` + OnDamage, tag `doom3_noair`.
+  - Sounds by broadcast RPC: decompress, recompress and gasp for everyone; the breathing loop only for the player it belongs to, as their own.
+  - The owner gets the percent by a filtered RPC when it changes: `Doom3Air.LocalAirPercent` for 4d. `AirOf`/`IsAirless` on the host.
+  - `MapStarted` (called from the world's OnStart before Restore) fills everyone's air for a new map.
+  - Idle: the listener returns at once without an info_vacuum.
+  - Teardown:
+    - A player object that goes while airless (a death Sandbox destroys first, a disconnect) has its breathing stopped for its owner.
+    - On a new map, and when the last info_vacuum goes (leaving Doom 3 content), the host sends HUD air 100 and stops all breathing, but only if anyone had air state, so the idle rule holds.
+    - Vacuums and blockers are matched to the current map's parent, so a level change's old map doesn't count.
+    - Blockers that come later find their portal at the next update, not in OnEnabled, which would build the area table mid-load.
+- **Saves:** the players part writes `air` when it's below full and the player isn't leaving for another map; RestorePlayer sets it.
+- **Hurt triggers hurt non-players** (`Components/Doom3Trigger.cs`, Doom3HurtTrigger; scope addition):
+  - On the host, any `Component.IDamageable` entering its box that isn't a player is kept, by the object that came in. Each time the trigger goes off it gets the def's damage (`Doom3Vitals.Amount`'s non-player branch: no skill, armour or protection), tag `doom3_trigger_hurt`, then ActivateTargets with it as activator, CallScript and SIG_TOUCH, as for players.
+  - `playerOnly` skips them all, and there's no knockback for them.
+  - Doom 3 map entities are only hurt when they carry the new marker interface `IDoom3TouchesTriggers` (the hook for Phase 5's monsters and func_activator; nothing has it yet). So 4c's moveables won't be hurt, as in the game.
+  - Anything else that can be hurt and isn't a Doom 3 entity is hurt (Sandbox's NPCs, props with health, vehicles, dynamite). That goes beyond the game, where only actors touch triggers: see decisions.
+  - The interval is the trigger's, shared: everyone in it is hurt on the frame it goes off (4a's existing choice for several players, now also for non-players).
+  - Clients don't collect anything: hurting runs on the host's game frames only.
+
+#### Checked (all run)
+
+- Offline build 0/87. Harness: every give/refuse number of the item runs, the air timing (first hit, 181-tic gap, 15 s refill, canister) and the filter over all 56 maps' 84,742 entities at 4 skills against an independent count. All pass.
+- Editor (checkout's sbox-dev, mounttestingmap):
+  - admin at Nightmare: no entity with the skill's bit left; 13 with a mask kept (the map file predicts 13); no medkits.
+    - Vest +50 and capped at 100 by MaxArmour; shard refused at 100.
+    - The triggerFirst vest isn't taken by touch, is taken after Activate.
+    - The backpack is taken (admin's gives armor 50 and ammo).
+  - commoutside at Marine: 39 masked entities kept, and items 71 shards / 21 small / 17 canisters / 14 medkits / 8 vests, all as predicted from the file.
+    - Medkit refused at 100, then 53 → 78 while standing on it; small 78 → 100; medkit 93 → 100.
+    - Station: 50 → 60 (gui_parm1 50 → 40), again 60 (→ 30), 95 → 100, refused at 100.
+    - Air: the airlock has air; the vacuum spot is airless (1800 → 1710 in 1.5 s). From air 60, damage at +1017 ms then every 3016/3017 ms, 9 each. A canister by touch while empty gave 881 (900 less 19 tics); back in the airlock +118 in 59 tics.
+  - Save/load (commoutside): a taken medkit stayed gone; air 1000 came back (863 after 2.3 s more of vacuum); a func_portal flipped before saving came back flipped.
+  - Level change commoutside → comm1 with air 488 in vacuum: same player, air 1800.
+  - Re-run on the final build (after the save-key, blocker and teardown fixes):
+    - Save/load on commoutside: medkit gone, air 1000 → 874 after the load's drain, the flipped portal still flipped.
+    - The census matched before and after: touchable items 129/130, no triggerFirst item touchable, blockers on 5/8 of 8 start_on. Two airlock portals were already off before the test's flip, so the map's scripts do toggle them.
+    - Level change commoutside → comm1: air 487 → 1800, HUD air back to 100, comm1's 6 blockers and 1 vacuum in use, no warnings.
+  - Resurrection of Evil, erebus2:
+    - At Nightmare, 16 masked entities kept, which the map file predicts. No medkit of either kind left (15 are kept out at 3, including moveable ones, which are network objects; this exercises `not_nightmare` and the filter's networked branch).
+    - At Marine, 31 masked entities kept (predicted 31).
+    - Moveable pickups (network objects) are taken by touch: moveable_item_medkit_small 50 → 65, moveable_item_medkit 50 → 75, moveable_ammo_clip_small taken. One more run read 55, which was the arrival fall damage again.
+  - The editor filter runs cover admin at 3, commoutside at 1 and 2, and erebus2 at 1 and 3. All four skills on every map are covered by the harness, and admin 0-3 / erebus2 2-3 by dhewm3.
+  - Hurt trigger on comm1's trigger_hurt_7 (damage_triggerhurt_15, delay 1, Marine), with the player elsewhere:
+    - Sandbox's ScientistNpc (health set to 100) and a Prop with health 500 (Rigidbody and BoxCollider) both lost 15 at 750-784 ms and then every 1000 ms (100 → 25, 500 → 425 in 5 s).
+    - With its spawn health of 5, the scientist died at the first hit.
+    - A Prop with no physics body (static) isn't touched: triggers only see moving bodies.
+- Multiplayer (host editor + client + late joiner, checkout's sbox.exe at 640×360):
+  - On flatgrass with a client in: no Doom 3 entities and no Doom 3 log lines on the client or the host.
+  - commoutside at Veteran (host skill 2, clients' own 1): host and client built the same set (2263 map entities, same checksum).
+    - The client's player, left at its flatgrass spot (outdoors there), ran out of air and was killed by damage_noair applied by the host; it respawned in the airlock with HUD air 100.
+    - The client took a medkit: host gave 50 → 75 to the client's player; the medkit was gone on both (2260 entities each).
+    - The client's HUD air went down (95) while the host counted its air (1694) in vacuum.
+  - The late joiner had the same 2260 entities and checksum, without the taken medkit.
+  - No mount warnings, exceptions, RPC or GPU errors on any of the three.
+  - A second run, host + 1 client on comm1, for the hurt trigger: the client saw the host's damage on its proxies (ScientistNpc 40 and Prop 440 mid-run, as on the host), and both were gone after the host destroyed them. No warnings. This run was on the final build; the 3-machine run above was on the build before the advisor's fixes.
+
+#### Not checked, assumptions
+
+- func_portal's portal is found from its origin ±32, taking its bounds to be a point (no model, no size). Not compared with the game per portal; the commoutside airlock had air as expected.
+- The airlocks cycling through their scripts (func_portal toggled while doors open and close) wasn't played through with a sample inside the airlock. Only a direct Activate was run (in the save test), though the census shows the scripts flipping two portals.
+- Not re-run on the final build in multiplayer: the item take, air drain and late joiner (they ran on the build before the fixes to blocker refind, teardown and save keys, which don't touch those paths).
+- The pick-up check reads `CanPickUp`, which follows `StartsTouchable` until armed or loaded, so it's right however the component's properties are set (run-time AddComponent runs OnAwake first).
+- After a load, doors' stamps go back to spawn order, so a door opened after a func_portal on the same portal was flipped loses to it until it moves again. None of the shipped airlocks are known to need this.
+- Separators (alphalabs2) weren't run.
+- The player's area is the area at origin + 1 up. The game uses its one PVS area, or PointInArea of the origin.
+- The trigger box doesn't turn with the entity (only the cube and the def boxes are used, and both are symmetric in x/y).
+- The envirotime check wasn't run (no airless RoE map was tried, and there's no envirotank pickup).
+- Behaviour change: RoE's `moveable_ammo_*` and `moveable_item_*` are now pickups (they were physics props only).
+- The noAir loop and the other air sounds weren't listened to. The loop is played 2D for its own player only.
+- Health given is an integer of the current health, so 0.5 + 25 = 25; Sandbox health is a float.
+- A dead player in vacuum: the mount stops their breathing loop. The game just stops updating air.
+
+#### Open defects
+
+- damage_noair is `noArmor` in the game, but Sandbox's armour takes it first (no way past it): see decisions.
+- item_envirotank (d3xp) isn't a pickup: enviro time comes from Doom3Powers, which needs an artifact to give it.
+- Multiplayer-only behaviour isn't done: respawning items, spin, and the `not_multiplayer` filter.
+- Weapons and the single-ammo prefabs still ignore `triggerFirst`, `no_touch` and `triggersize` (pre-existing; 71 health/armor items had triggerFirst, plus ammo and weapons). Only Doom3Item honours them.
+- A player teleported in keeps their speed: one test lost 10 health on arrival, most likely Sandbox fall damage (not air). Not mount code.
+
+#### Decisions for the user
+
+1. **Armor cap:** pickups stop at Sandbox's MaxArmour 100 (the game allows 125, so a second vest at 90 gives 10, not 35). Keep it, or raise the player's MaxArmour to 125 for Doom 3 maps?
+2. **damage_noair and armour:** the game ignores armor for it; Sandbox's armour soaks it. Keep, or have the mount take it from health directly (bypassing Sandbox's OnDamage, so death handling would need care)?
+3. **Multiplayer filter:** the mount plays the campaign in multiplayer as single player, so it uses the skill keys, not `not_multiplayer`, and keeps the BFG and soul cube. Keep?
+4. **Spawn-menu backpack:** item_backpack is no longer an ammo prefab, so it's gone from the spawn menu's ammo prefabs (it gave nothing there anyway). Fine?
+5. **What hurt triggers hurt beyond the game:** as asked, every Sandbox thing that can be hurt (NPCs, props with health, vehicles, dynamite, grenades) is hurt in a trigger_hurt. In the game only actors touch triggers (players, monsters, func_activator), so the faithful choice would be only Sandbox's `BaseNpc` (its counterpart of idAI). Keep all, or NPCs only?
+
+#### For later packages
+
+- 4d HUD: `Doom3Air.LocalAirPercent` (client), `AirOf`/`IsAirless` (host); `Doom3Item.PickedUp` with InvName/InvIcon for the pickup notice. The game sends the HUD events "noAir"/"Air" on the transitions; the mount has no such event yet, only the sound RPCs there and the percent.
+- 4c: idMoveableItem damage and physics are as before; only the pickup was added.
+- Phase 5 (AI): no monster cares about air. Monster entities (and func_activator if it's done) should carry `IDoom3TouchesTriggers` with an `IDamageable` so hurt triggers hurt them. They get the def's damage with no skill (read above).
 
 ## Phase 5: AI
 

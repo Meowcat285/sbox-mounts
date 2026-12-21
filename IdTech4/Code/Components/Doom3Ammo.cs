@@ -80,7 +80,7 @@ public sealed class Doom3Ammo : Component
 	/// The scene's players, looked up once per fixed update for every ammo item (each item asking the scene itself makes a
 	/// query object per item per tick: ~0.2 MiB per 2 s idle on Alpha Labs 1).
 	/// </summary>
-	static List<PlayerController> PlayersNow( Scene scene )
+	internal static List<PlayerController> PlayersNow( Scene scene )
 	{
 		if ( playersScene != scene || playersAt != Time.Now )
 		{
@@ -98,7 +98,7 @@ public sealed class Doom3Ammo : Component
 
 	/// <summary>The sound of a pickup, for everyone. By value, as a bound item is a different object on each machine.</summary>
 	[Rpc.Broadcast( NetFlags.HostOnly )]
-	static void PlayTaken( string mount, string sound, Vector3 position, Guid taker )
+	internal static void PlayTaken( string mount, string sound, Vector3 position, Guid taker )
 	{
 		if ( Application.IsDedicatedServer || sound.Length == 0 || Sandbox.Mounting.Directory.Get( mount ) is not IdTech4Mount game )
 			return;

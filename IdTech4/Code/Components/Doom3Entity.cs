@@ -81,6 +81,13 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// </summary>
 	[Property] public bool StartHidden { get; set; }
 
+	/// <summary>
+	/// The skills at which the game doesn't spawn it (bit N for skill N; see <see cref="Formats.PlayerItems.Inhibited"/>).
+	/// Every machine builds it whatever the skill, as the map's built form is shared; the host takes it away at the map's
+	/// start by the host's skill (<see cref="Doom3SkillFilter"/>), which reaches clients as a removal.
+	/// </summary>
+	[Property] public int InhibitedSkills { get; set; }
+
 	/// <summary>The light it is, once <see cref="Doom3Light.Of"/> has found it.</summary>
 	internal Doom3Light Light { get; set; }
 
@@ -234,7 +241,11 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				SpawnTime = scripts.EventTime;
 				Doom3EntitySync.Get( Scene )?.SpawnTimeSet( this );
 			}
+			// Players' air is full in a new map (before a load puts the save's back).
+			Doom3Air.Get( Scene )?.MapStarted( this );
 			saveState?.Restore();
+			// After a load has set the save's skill, before scripts see the map.
+			Doom3SkillFilter.Apply( this );
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 			Doom3LevelChange.Get( Scene )?.MapStarted( this );
 		}

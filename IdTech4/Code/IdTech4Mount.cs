@@ -675,7 +675,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		}
 
 		// Items that give nothing but ammo.
-		foreach ( var entity in Decls.Entities.Values.Where( x => Decls.ValueOf( x, "spawnclass" ) == "idItem" && Decls.ValueOf( x, "inv_weapon" ) is null ) )
+		foreach ( var entity in Decls.Entities.Values.Where( x => Decls.ValueOf( x, "spawnclass" ) == "idItem" && Decls.ValueOf( x, "inv_weapon" ) is null && GivesOneAmmo( x ) ) )
 		{
 			var ammo = entity.Values.Keys.Where( x => x.StartsWith( "inv_ammo_", StringComparison.OrdinalIgnoreCase ) ).Select( x => (Type: x["inv_".Length..], Key: x) )
 				.FirstOrDefault( x => ammoLimits.ContainsKey( x.Type ) );
@@ -703,8 +703,32 @@ public abstract class IdTech4Mount : BaseGameMount
 		return ammoLimits is not null && Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is { } entity
 			&& Decls.ValueOf( entity, "spawnclass" ) == "idItem" && Decls.ValueOf( entity, "inv_weapon" ) is null
 			&& entity.Values.Keys.Any( x => x.StartsWith( "inv_ammo_", StringComparison.OrdinalIgnoreCase ) && ammoLimits.ContainsKey( x["inv_".Length..] ) )
-			&& Decls.ValueOf( entity, "model" ) is { Length: > 0 }
+			&& GivesOneAmmo( entity ) && Decls.ValueOf( entity, "model" ) is { Length: > 0 }
 			? AmmoPrefabPath( className ) : null;
+	}
+
+	/// <summary>
+	/// Whether an item gives one ammo type and nothing else, so the mount's ammo prefab of it gives what it does. Others
+	/// (backpacks, whose amounts each map entity sets, and anything with health, armor or air) are map entities with
+	/// <see cref="Doom3Item"/>.
+	/// </summary>
+	bool GivesOneAmmo( EntityDecl entity )
+	{
+		int ammo = 0;
+		foreach ( var key in Decls.KeysOf( entity ) )
+		{
+			if ( !key.StartsWith( "inv_", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			switch ( PlayerItems.StatOf( key[4..] ) )
+			{
+				case PlayerItems.Stat.Ammo:
+					ammo++;
+					break;
+				case PlayerItems.Stat.Health or PlayerItems.Stat.Armor or PlayerItems.Stat.Air:
+					return false;
+			}
+		}
+		return ammo == 1;
 	}
 
 	Dictionary<string, string> strings;

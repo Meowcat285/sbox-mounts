@@ -378,6 +378,9 @@ public sealed partial class Doom3SaveState : Component
 			saved["powers"] = new JsonArray( powers.Select( x => (JsonNode)new JsonArray( x.Number, x.Seconds ) ).ToArray() );
 		if ( Doom3SoulCube.Get( Scene )?.PoolOf( player ) is { } pool )
 			saved["healthPool"] = new JsonObject { ["mount"] = pool.Mount, ["amount"] = pool.Amount, ["next"] = pool.Seconds };
+		// Air, when some is gone: not to another map, whose players spawn with full air (see Doom3Air).
+		if ( !leaving && Doom3Air.Get( Scene )?.AirOf( player ) is { } air && air < Doom3Air.MaxAir )
+			saved["air"] = air;
 		return saved;
 	}
 
@@ -424,6 +427,8 @@ public sealed partial class Doom3SaveState : Component
 				Doom3Powers.Get( player.Scene )?.Give( player, (int)power[0], (float)power[1], artifact );
 		if ( saved["healthPool"] is JsonObject pool )
 			Doom3SoulCube.Get( player.Scene )?.SetPool( player, (float)pool["amount"], (float)pool["next"], (string)pool["mount"] );
+		if ( saved["air"] is JsonNode air )
+			Doom3Air.Get( player.Scene )?.SetAir( player, (int)air );
 		return true;
 	}
 
