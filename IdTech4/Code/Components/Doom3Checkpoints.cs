@@ -71,11 +71,11 @@ public static class Doom3Checkpoints
 		return old;
 	}
 
-	/// <summary>Sandbox's save system of the scene, found by its type name: a mount can't name the type.</summary>
-	static GameObjectSystem SaveSystem( Scene scene )
+	/// <summary>One of Sandbox's systems of the scene, found by its type name: a mount can't name the type.</summary>
+	internal static GameObjectSystem SystemOf( Scene scene, string name )
 	{
 		GameObjectSystem system = null;
-		var type = TypeLibrary.GetType( "Sandbox.SaveSystem" );
+		var type = TypeLibrary.GetType( name );
 		if ( type is null )
 			return null;
 		scene.RunEvent<ISceneLoadingEvents>( listener =>
@@ -103,7 +103,7 @@ public static class Doom3Checkpoints
 		bool ok = false, logged = state.HasFailed;
 		try
 		{
-			if ( SaveSystem( scene ) is { } system )
+			if ( SystemOf( scene, "Sandbox.SaveSystem" ) is { } system )
 			{
 				var title = SetMetadata( system, "Title", TitleOf( world ) );
 				var time = SetMetadata( system, "Timestamp", DateTime.Now.ToString( "yyyy-MM-dd HH:mm:ss" ) );
@@ -163,7 +163,7 @@ public static class Doom3Checkpoints
 			Log.Warning( $"Doom 3: the checkpoint of {System.IO.Path.GetFileNameWithoutExtension( map )} can't be read: {ex.Message}" );
 			return;
 		}
-		if ( SaveSystem( scene ) is not { } system )
+		if ( SystemOf( scene, "Sandbox.SaveSystem" ) is not { } system )
 		{
 			Log.Warning( "Doom 3: there's no Sandbox save system here to load the checkpoint with" );
 			return;

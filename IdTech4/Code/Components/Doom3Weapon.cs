@@ -372,9 +372,13 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>The player whose inventory it is, as what's activated by taking a weapon is given it.</summary>
 	static GameObject TakerOf( BaseInventoryComponent inventory ) => Doom3Entity.PlayerOf( inventory.GameObject )?.GameObject ?? inventory.GameObject;
 
-	/// <summary>A map's may have to be activated first (<see cref="Doom3Item"/>). Only the host knows whether it was.</summary>
+	/// <summary>
+	/// A map's may have to be activated first (<see cref="Doom3Item"/>), and isn't for a player who hasn't arrived in the map
+	/// yet (<see cref="Doom3LevelChange.IsComing"/>). Only the host knows either.
+	/// </summary>
 	protected override bool OnCanPickup( BaseInventoryComponent inventory ) =>
-		!(Doom3EntitySync.IsAuthority && Components.Get<Doom3Item>() is { CanBeTaken: false }) && base.OnCanPickup( inventory );
+		!(Doom3EntitySync.IsAuthority && Components.Get<Doom3Item>() is { } item
+			&& (!item.CanBeTaken || Doom3LevelChange.IsComing( Doom3Entity.PlayerOf( inventory.GameObject ) ))) && base.OnCanPickup( inventory );
 
 	/// <summary>Picking up one that's carried already gives what ammo it comes with, as the game does.</summary>
 	protected override bool OnAdding( BaseInventoryComponent inventory )

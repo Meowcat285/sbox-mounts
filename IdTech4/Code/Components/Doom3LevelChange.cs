@@ -34,8 +34,13 @@ namespace IdTech4;
 /// class; on enpro, which has two, dhewm3 put the player at the first), facing its <c>angle</c>. Several players here
 /// start around it, each on its own spot (see <see cref="Spots"/>).
 /// </para>
+/// <para>
+/// The host's next map runs from the moment it's there, while clients may still be building theirs, with their players
+/// where they were in the old map. Until such a player has arrived, the new map has nothing to do with them (see
+/// <see cref="IsComing"/>).
+/// </para>
 /// </remarks>
-public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
+public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Component.IDamageable.IEvents
 {
 	/// <summary>Sandbox's standing player, for the start spots (GameManager.PlayerHull).</summary>
 	static readonly BBox PlayerHull = new( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 72 ) );
@@ -63,6 +68,49 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	/// <summary>This machine's own players, held where they were while the old map goes and the new one loads.</summary>
 	readonly Dictionary<PlayerController, Vector3> held = [];
 	RealTimeSince heldSince;
+
+	/// <summary>Whether <see cref="held"/> is on: a player this machine gets meanwhile, spawned by the host, is held too.</summary>
+	bool holding;
+
+	/// <summary>A client on its way into the host's map.</summary>
+	sealed class Arrival
+	{
+		/// <summary>Since the host first asked about it, or since it said it's there.</summary>
+		public RealTimeSince Since;
+
+		/// <summary>It has the map and has put its player at its place in it, which is <see cref="At"/>, null without a player.</summary>
+		public bool Said;
+		public Vector3? At;
+
+		/// <summary>The fixed update (<see cref="steps"/>) at which the host first saw its player there.</summary>
+		public long? SeenThere;
+
+		public bool Arrived;
+	}
+
+	/// <summary>On the host: the clients asked about or heard from since its map load <see cref="arrivalsLoad"/>, by connection.</summary>
+	readonly Dictionary<Guid, Arrival> arrivals = [];
+	int arrivalsLoad;
+
+	/// <summary>
+	/// How near its place the host has to see a player whose client says it has arrived, and how long it waits for that at
+	/// most, in seconds: a client busy with its new map can send where its player is more than a second after saying so
+	/// (enpro, 2026-12-21).
+	/// </summary>
+	const float ArrivedDistance = 64;
+	const float ArrivedTime = 10;
+
+	/// <summary>
+	/// How many fixed updates a player still counts as on the way once the host has it at its place: until the physics has
+	/// stepped, a trigger it stood in goes on having it (a 1000-damage one of enpro's killed a client's player that way).
+	/// </summary>
+	const int ArrivedSteps = 2;
+
+	/// <summary>Fixed updates so far, and on the host at which of them its own players were put at a map's start.</summary>
+	long steps, placed = -ArrivedSteps;
+
+	/// <summary>A map that started on this machine and that Sandbox's clean-up hasn't taken in yet (<see cref="Doom3Cleanup"/>).</summary>
+	Doom3Entity notTakenIn;
 
 	/// <summary>The next map's worldspawn once it's there, whose start the held players go to at the next update.</summary>
 	Doom3Entity arrived;
@@ -94,6 +142,68 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 
 	/// <summary>On the host: from when a level change starts until its players are at the next map's start.</summary>
 	internal bool IsChanging => changingInstance is not null || arrived is not null;
+
+	/// <summary>
+	/// On the host: whether a player hasn't arrived in its Doom 3 map yet, so that nothing in it may touch or hurt them, or be
+	/// set off or blocked by them, and nothing else hurts them either. That's everyone during a level change until they're put
+	/// at the next map's start, and a client's player until that client has said that it has built the host's map (someone
+	/// joining, or a map changed otherwise) and, after a level change, put its player at the start. One that never says so
+	/// counts as arrived after <see cref="HoldLimit"/>.
+	/// </summary>
+	internal static bool IsComing( PlayerController player ) =>
+		player.IsValid() && Doom3EntitySync.IsAuthority && Get( player.Scene ) is { } system && (system.IsChanging || system.steps - system.placed < ArrivedSteps || system.IsOnTheWay( player ));
+
+	bool IsOnTheWay( PlayerController player )
+	{
+		// Nobody waits for a player without an owner, and the host's own is there as soon as its map is.
+		if ( !Networking.IsActive || player.Network.Owner is not { IsHost: false } owner || Doom3EntitySync.Get( Scene )?.MapLoadNow is not { } load )
+			return false;
+		var arrival = ArrivalOf( owner.Id, load );
+		if ( arrival.Arrived )
+			return false;
+		if ( arrival.Said && arrival.At is { } at && player.WorldPosition.Distance( at ) < ArrivedDistance )
+			arrival.SeenThere ??= steps;
+		arrival.Arrived = !arrival.Said ? arrival.Since > HoldLimit
+			: arrival.At is null || steps - arrival.SeenThere >= ArrivedSteps || arrival.Since > ArrivedTime;
+		return !arrival.Arrived;
+	}
+
+	Arrival ArrivalOf( Guid connection, int load )
+	{
+		if ( arrivalsLoad != load )
+		{
+			arrivals.Clear();
+			arrivalsLoad = load;
+		}
+		if ( !arrivals.TryGetValue( connection, out var arrival ) )
+			arrivals[connection] = arrival = new Arrival { Since = 0 };
+		return arrival;
+	}
+
+	/// <summary>On the host: a client has built the map of a load, and its player is at its place in it.</summary>
+	internal void ClientArrived( Connection client, int load, Vector3? at )
+	{
+		if ( Doom3EntitySync.Get( Scene )?.MapLoadNow != load )
+			return;
+		var arrival = ArrivalOf( client.Id, load );
+		(arrival.Said, arrival.At, arrival.SeenThere, arrival.Since) = (true, at, null, 0);
+	}
+
+	/// <summary>On a client: tells the host that its map is here and its player in it.</summary>
+	void TellArrived()
+	{
+		if ( Doom3EntitySync.IsAuthority || Doom3EntitySync.Get( Scene )?.MapLoadHere is not { } load )
+			return;
+		var player = LocalPlayers().FirstOrDefault();
+		Doom3Entity.ClientArrived( load, player is not null, player?.WorldPosition ?? default );
+	}
+
+	/// <summary>A player who hasn't arrived isn't hurt, by the map or by anything else.</summary>
+	void Component.IDamageable.IEvents.OnDamaging( Component.IDamageable.DamageEvent e )
+	{
+		if ( !e.Cancelled && Doom3Vitals.PlayerOf( e.Victim ) is { } player && IsComing( player ) )
+			e.Cancelled = true;
+	}
 
 	/// <summary>
 	/// On the host, as a map starts: forgets a level change whose MapInstance is gone, as when a save was loaded in the
@@ -211,12 +321,12 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	{
 		if ( !Doom3EntitySync.IsAuthority || Scene.IsEditor )
 			return;
-		needsSpawnPoints = world;
+		needsSpawnPoints = notTakenIn = world;
 		gameEnded = false;
 		if ( changingInstance is not null && world.Components.Get<MapInstance>( FindMode.EverythingInAncestors ) == changingInstance )
 		{
 			changingInstance = null;
-			Arrived( world );
+			arrived = world;
 			// The game spawns its player again in the next map: health raised to the skill's floor, damage scale back to 1.
 			Doom3Vitals.Get( Scene )?.LevelStarted();
 		}
@@ -243,6 +353,8 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 			if ( world.IsValid() )
 			{
 				Place( world );
+				placed = steps;
+				TellArrived();
 				// After the frames of this update (see Doom3ScriptSystem.Update), with players where they start and what they carry.
 				if ( checkpoint is not null && world.Components.Get<MapInstance>( FindMode.EverythingInAncestors )?.MapName == checkpoint )
 					Doom3Checkpoints.Write( world );
@@ -257,7 +369,10 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 			if ( world.IsValid() )
 				AddSpawnPoints( world );
 		}
-		if ( (held.Count > 0 || changingInstance is not null) && heldSince > HoldLimit )
+		// After those, which are the map's.
+		if ( notTakenIn is not null && (!notTakenIn.IsValid() || Doom3Cleanup.TakeIn( notTakenIn )) )
+			notTakenIn = null;
+		if ( (holding || changingInstance is not null) && heldSince > HoldLimit )
 		{
 			Log.Warning( "Doom 3: the next map didn't come; letting players go" );
 			changingInstance = null;
@@ -296,6 +411,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	internal void Leaving()
 	{
 		held.Clear();
+		holding = true;
 		heldSince = 0;
 		foreach ( var player in LocalPlayers() )
 		{
@@ -311,10 +427,17 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	}
 
 	/// <summary>
-	/// On every machine, once its next map is there (on a client, built and matched with the host's load): its own players go
-	/// to the start at the next update, once the rest of the map has started too.
+	/// On a client, once the host's map is built here. After a level change its own players go to the start at the next
+	/// update, once the rest of the map has started too.
 	/// </summary>
-	internal void Arrived( Doom3Entity world ) => arrived = world;
+	internal void MapFollowed( Doom3Entity world, bool levelChange )
+	{
+		notTakenIn = world;
+		if ( levelChange )
+			arrived = world;
+		else
+			TellArrived();
+	}
 
 	/// <summary>This machine's own players go to the map's start, facing its angle, each on the spot of its slot.</summary>
 	void Place( Doom3Entity world )
@@ -345,13 +468,17 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>
 	void Release()
 	{
 		held.Clear();
+		holding = false;
 	}
 
 	/// <summary>Keeps the held players where they were, after each physics step.</summary>
 	void Hold()
 	{
-		if ( held.Count == 0 )
+		steps++;
+		if ( !holding )
 			return;
+		foreach ( var player in LocalPlayers() )
+			held.TryAdd( player, player.WorldPosition );
 		foreach ( var (player, position) in held )
 		{
 			if ( !player.IsValid() )

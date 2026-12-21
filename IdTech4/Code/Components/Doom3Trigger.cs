@@ -395,7 +395,10 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 		seen.Clear();
 		foreach ( var found in Scene.FindInPhysics( box ) )
 		{
-			GameObject other = found.Components.GetInAncestorsOrSelf<PlayerController>()?.GameObject;
+			var player = found.Components.GetInAncestorsOrSelf<PlayerController>();
+			if ( player is not null && Doom3LevelChange.IsComing( player ) )
+				continue;
+			GameObject other = player?.GameObject;
 			Doom3Entity otherEntity = null;
 			if ( other is null )
 			{
@@ -552,6 +555,8 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 					hurtOthers.Add( damageable );
 			}
 		}
+		if ( hurt.Count == 0 && hurtOthers.Count == 0 )
+			return;
 		var damage = On && time >= nextTime && Entity?.Game is { } game ? Formats.WeaponDecls.ReadDamage( game.Decls, DamageDef ) : null;
 		bool goesOff = On && time >= nextTime;
 		foreach ( var player in hurt )
@@ -768,7 +773,8 @@ sealed class Doom3TouchingPlayers
 	public void Exit( GameObject other ) => objects.Remove( other );
 
 	/// <summary>
-	/// The players in it, each once, after dropping objects and players that are gone. A list kept on it, valid until the
+	/// The players in it, each once, after dropping objects and players that are gone, and without those who haven't arrived
+	/// in the map yet (<see cref="Doom3LevelChange.IsComing"/>). A list kept on it, valid until the
 	/// next call, so that a touch can change the set while it's gone through.
 	/// </summary>
 	public List<PlayerController> Now()
@@ -782,7 +788,7 @@ sealed class Doom3TouchingPlayers
 				objects.Remove( go );
 				continue;
 			}
-			if ( !now.Contains( player ) )
+			if ( !now.Contains( player ) && !Doom3LevelChange.IsComing( player ) )
 				now.Add( player );
 		}
 		return now;

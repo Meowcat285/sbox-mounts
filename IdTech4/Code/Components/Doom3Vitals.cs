@@ -138,8 +138,8 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
 		{
 			var state = StateOf( player.GameObject );
-			// A player that came in at Nightmare, or a clock that went back (another map, a load): 5 s from now.
-			if ( state.NextHealthTake < 0 || state.NextHealthTake > now + HealthTakeMs )
+			// A player that came in at Nightmare or is still on the way, or a clock that went back (another map, a load): 5 s from now.
+			if ( state.NextHealthTake < 0 || state.NextHealthTake > now + HealthTakeMs || Doom3LevelChange.IsComing( player ) )
 				state.NextHealthTake = now + HealthTakeMs;
 			if ( now <= state.NextHealthTake || player.GameObject.Components.GetInDescendantsOrSelf<IDamageable>() is not { MaxHealth: > 0 } vitals
 				|| vitals.Health <= HealthTakeLimit )

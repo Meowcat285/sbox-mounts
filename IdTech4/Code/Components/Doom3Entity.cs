@@ -247,8 +247,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			// So are the objectives, which are the map's (a load with the map puts the save's back with it).
 			Doom3Progression.Get( Scene )?.MapStarted();
 			saveState?.Restore();
-			// After a load has set the save's skill, before scripts see the map.
-			Doom3SkillFilter.Apply( this );
+			// After a load has said which skill, before scripts see the map.
+			Doom3SkillFilter.Apply( this, saveState?.MapSkill ?? Doom3Vitals.Skill );
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 			Doom3LevelChange.Get( Scene )?.MapStarted( this );
 		}
@@ -575,6 +575,14 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	{
 		if ( Rpc.Caller is { } caller && Sandbox.Game.ActiveScene is { } scene )
 			Doom3EntitySync.Get( scene )?.SendState( caller );
+	}
+
+	/// <summary>A client has built the host's map of a load, and its player, if it has one, is in it (see <see cref="Doom3LevelChange.IsComing"/>).</summary>
+	[Rpc.Host]
+	internal static void ClientArrived( int load, bool hasPlayer, Vector3 at )
+	{
+		if ( Rpc.Caller is { } caller && Sandbox.Game.ActiveScene is { } scene )
+			Doom3LevelChange.Get( scene )?.ClientArrived( caller, load, hasPlayer ? at : null );
 	}
 
 	/// <summary>What changed on the host, or the whole state for one client (see <see cref="Doom3EntitySync"/> for the layout).</summary>

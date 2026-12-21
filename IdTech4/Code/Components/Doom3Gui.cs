@@ -606,7 +606,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 		}
 	}
 
-	/// <summary>Whether a connection's player's eye is near enough the GUI's rect to use it (see <see cref="ClientReachSlack"/>).</summary>
+	/// <summary>Whether a connection's player has arrived in the map, and its eye is near enough the GUI's rect to use it (see <see cref="ClientReachSlack"/>).</summary>
 	bool InReachOf( Guid connection )
 	{
 		PlayerController player = null;
@@ -618,7 +618,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 				break;
 			}
 		}
-		if ( player is null )
+		if ( player is null || Doom3LevelChange.IsComing( player ) )
 			return false;
 		var local = WorldTransform.PointToLocal( player.EyeTransform.Position );
 		float across = PanelSize.x * Sandbox.UI.WorldPanel.ScreenToWorldScale * 0.5f, down = PanelSize.y * Sandbox.UI.WorldPanel.ScreenToWorldScale * 0.5f;

@@ -296,6 +296,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	bool loadChanged;
 	int levelChangeLoad = -1;
 
+	/// <summary>On a client: whether the host's load is a level change, as its last record 14 said.</summary>
+	bool hostIsLevelChange;
+
+	/// <summary>On the host: the load of the Doom 3 map it's on, or null without one.</summary>
+	internal int? MapLoadNow => hostWorld.IsValid() ? mapLoad : null;
+
+	/// <summary>On a client: the host's load that this machine's map was built for, or null while it isn't the one the host is on.</summary>
+	internal int? MapLoadHere => builtLoad == hostLoad && world.IsValid() ? builtLoad : null;
+
 	readonly Dictionary<int, Tracked> tracked = [];
 	readonly List<Change> changes = [];
 	readonly List<Tracked> moving = [];
@@ -607,11 +616,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( hostHasMap && world.IsValid() && builtLoad == -1 && string.Equals( world.MapName, hostMapName, StringComparison.OrdinalIgnoreCase ) && IsOfMount( hostMapPath, world.Mount ) )
 		{
 			builtLoad = hostLoad;
-			if ( levelChangeLoad == hostLoad )
-			{
+			bool levelChange = levelChangeLoad == hostLoad;
+			if ( levelChange )
 				levelChangeLoad = -1;
-				Doom3LevelChange.Get( Scene )?.Arrived( world );
-			}
+			Doom3LevelChange.Get( Scene )?.MapFollowed( world, levelChange );
 			return;
 		}
 		// The host has no Doom 3 map and neither has this machine: nothing to follow (other maps are the engine's business),
@@ -637,6 +645,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( instance.MapName != hostMapPath )
 		{
 			Log.Info( hostHasMap ? $"Doom 3: the host changed its map to {hostMapName}; loading it here" : $"Doom 3: the host left its Doom 3 map; loading '{hostMapPath}' here" );
+			LeaveMap();
 			instance.MapName = hostMapPath;
 			switching = true;
 		}
@@ -644,10 +653,23 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			// The same map again: what's here was built for an earlier load.
 			Log.Info( $"Doom 3: the host loaded its map again; loading it here" );
+			LeaveMap();
 			instance.UnloadMap();
 			switching = true;
 		}
 		// Otherwise it holds or is loading that path already, and its worldspawn is matched when it's there.
+	}
+
+	/// <summary>
+	/// On a client: its map is about to go for the next one of a level change, so its own players are held until that's there
+	/// and then go to its start. Also on one that joined with the old map still in the scene it was sent.
+	/// </summary>
+	void LeaveMap()
+	{
+		if ( !hostIsLevelChange || levelChangeLoad == hostLoad )
+			return;
+		levelChangeLoad = hostLoad;
+		Doom3LevelChange.Get( Scene )?.Leaving();
 	}
 
 	/// <summary>
@@ -1421,13 +1443,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				if ( tag == MapTag )
 				{
 					// A level change that this machine saw happen: its own players wait for the next map and then go to its
-					// start. One that joins later is placed by Sandbox, as on any map.
-					bool levelChange = stream.Read<int>() != 0;
-					if ( levelChange && loadChanged && levelChangeLoad != load )
-					{
-						levelChangeLoad = load;
-						Doom3LevelChange.Get( Scene )?.Leaving();
-					}
+					// start. One that joins with that map in the scene it's sent is placed by Sandbox, as on any map.
+					hostIsLevelChange = stream.Read<int>() != 0;
+					if ( loadChanged )
+						LeaveMap();
 					loadChanged = false;
 					hostMapName = stream.Read<string>() ?? "";
 					hostMapPath = stream.Read<string>() ?? "";

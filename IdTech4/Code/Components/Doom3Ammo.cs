@@ -88,8 +88,9 @@ public sealed class Doom3Ammo : Component
 	static readonly Dictionary<Type, MethodDescription> gameGiveAmmo = [];
 
 	/// <summary>
-	/// The scene's players, looked up once per fixed update for every ammo item (each item asking the scene itself makes a
-	/// query object per item per tick: ~0.2 MiB per 2 s idle on Alpha Labs 1).
+	/// The scene's players who have arrived in the map (<see cref="Doom3LevelChange.IsComing"/>), looked up once per fixed
+	/// update for every ammo item (each item asking the scene itself makes a query object per item per tick: ~0.2 MiB per
+	/// 2 s idle on Alpha Labs 1).
 	/// </summary>
 	internal static List<PlayerController> PlayersNow( Scene scene )
 	{
@@ -98,7 +99,7 @@ public sealed class Doom3Ammo : Component
 			playersScene = scene;
 			playersAt = Time.Now;
 			players.Clear();
-			players.AddRange( scene.GetAllComponents<PlayerController>() );
+			players.AddRange( scene.GetAllComponents<PlayerController>().Where( x => !Doom3LevelChange.IsComing( x ) ) );
 		}
 		return players;
 	}

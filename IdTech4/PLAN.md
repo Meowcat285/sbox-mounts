@@ -6126,6 +6126,46 @@ Read from the Steam base gamex86.dll unless marked run; d3xp compared where name
 - `triggersize` isn't used for weapons and ammo: they're taken within Sandbox's pickup radius (48). RoE's grabber has 64.
 - A hidden item can't be taken by touch.
 
+### Review fixes R2: the clean-up after a level change, the skill a map started at, players on their way into a map (2026-12-21; committed)
+
+**In the original**
+- The skill a map started at decides what's in it until the next one, damage reads g_skill as it is. dhewm3, recycling1: started at skill 1 (1632 entities), g_skill 3, saved, g_skill 0, loaded: g_skill 3 and 1632 entities; a new start of the map has 1610. The other way round 1610, and 1632 after a new start. A zombie's melee took 11 at skill 0 and 52 right after g_skill 3.
+
+**What was wrong**
+- Sandbox's clean-up compares with what was there when the scene had loaded. After a level change it removed the new map (alphalabs4 -> enpro: 2100 objects) and made 608 pieces of the old one again. On a first map it removed what the map makes as it starts: 63 door triggers on alphalabs4.
+- A map started at skill 1 and saved at 3 was loaded without 22 of its entities (recycling1).
+- The host's next map ran for 5 to 9 s with a slow client's player still at its old place in it.
+
+**What was built**
+- `Doom3Cleanup`: once a map has started, on every machine, the clean-up notes the scene anew with its own public `CaptureBaseline`. Left out by flags that are set only during that call: what has an `Ownable`, and the engine's hidden helpers. The map's objects are noted but can't be made again (their children came back alone: lights, GUIs).
+- `Doom3SaveState.MapSkill`, saved as the map part's `skill`. MapVersion stays 5: a save without it uses the session's skill, as before.
+- `Doom3LevelChange.IsComing( player )`, on the host: everyone during a level change; a client's player until that client has said its map is built and its player placed (`Doom3Entity.ClientArrived`), the host sees it there, and two fixed updates have passed. Triggers, hurt triggers, items, weapons, air, the Nightmare drain, door blocking and GUIs ask it, and `OnDamaging` cancels any damage. A client that never says so counts as arrived after 180 s (`HoldLimit`).
+- A client that joined during a level change with the old map in its scene is held and placed like the others.
+
+**The old exit positions** (39 transitions, base and RoE; exit found for 38)
+- 37 of the 39 positions are outside the new map, 2 inside (delta4 -> hell1, mars_city1 -> mc_underground), none in a trigger, hurt trigger or item. Players elsewhere in the old map are the problem: in 24 of 38 map pairs new volumes have their centre inside the old map: 295 of 3544 items, 175 of 1941 trigger_once, 17 of 273 hurt triggers (7 transitions).
+
+**Checked** (packaged build, checkout's editor and `sbox.exe`, hidden desktop; client at 300 ms a frame)
+- Clean-up with a player's prop: first map, after level changes, after a save load, and with a client: the map stands on both machines (recycling2: 1538 entities, 38 door triggers on the host), the prop goes, nothing comes back. After a checkpoint load the map stands too.
+- Clean-up on any map also removes what the map made since it started: fx models, comm1's script-made func_movers. Taken pickups don't come back, moved props aren't moved back.
+- Skill: recycling1 1 -> 3 (1623 before and after), admin 3 -> 1 (1603), mars_city2 1 -> 3 (2463). The next map takes the convar. A save with `skill` cut out loads.
+- alphalabs4 -> enpro in a 1000-damage trigger: before, dead within 0.3 s; now 100 health until placed and after. recycling1 -> recycling2 in a toxin trigger: before 100 -> 79; now 100. admin -> alphalabs1 among pickups: before 4 weapons and ammo; now none.
+- The host is placed at its first update on the new map, as before, and is touchable about 0.1 s later (0.25 s once, on enpro).
+- Late joiner during a change, twice (told 2.5 s and 8 s after connecting): placed at the start, unhurt; the first client wasn't held up.
+- A client dead during the change and respawned in the new map; a client killed during it (gone from the host's list, the host plays on); respawn mid-map; damage works again after arrival (after Sandbox's 5 s spawn protection); Nightmare's drain starts 5 s after arrival; a save and a checkpoint loaded with a client; solo level changes.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
+
+**Not checked**
+- RoE in the game (offline only). An actual client that stays connected and never arrives: only the host's 180 s limit, with its clock set forward. More than two clients.
+- GUI presses, door blocking and the locked sound for a player on the way: read, not run. Nor were crushing movers tried.
+- A save made by an R1 build. The "throws and starts over" case of finding 4: seen only as entities missing.
+- That nothing runs without Doom 3 content: read only.
+
+**Differences left**
+- A player's object without an `Ownable` counts as the scene's own after a level change, so clean-up leaves it.
+- Scene objects destroyed before a level change or load can't be restored by clean-up afterwards.
+- A save from an R1 build whose skill was raised mid-map still loses entities.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

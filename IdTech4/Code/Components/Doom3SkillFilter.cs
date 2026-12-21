@@ -1,7 +1,7 @@
 namespace IdTech4;
 
 /// <summary>
-/// The map entities the game doesn't spawn at the host's skill (<see cref="Doom3Vitals.Skill"/>;
+/// The map entities the game doesn't spawn at the host's skill as the map starts (<see cref="Doom3Vitals.Skill"/>;
 /// <see cref="Formats.PlayerItems.Inhibited"/>), taken away as the map starts on the host.
 /// <para>
 /// Every machine builds the whole map, as its built form is shared whatever the skill (the scene cache, and clients that don't
@@ -13,18 +13,19 @@ namespace IdTech4;
 /// leaves its number unused).
 /// </para>
 /// <para>
-/// A load is filtered by the save's skill, which the save sets before this (the game's loadgame runs the same filter after
-/// setting g_skill from the save, base gamex86.dll 0x1003e9dd, 0x1003ea1f).
+/// A map put back from a save is filtered by the skill it started at (<see cref="Doom3SaveState.MapSkill"/>), so what the
+/// save says of its entities fits. The game's loadgame filters by g_skill as saved (base gamex86.dll 0x1003e9dd,
+/// 0x1003ea1f), but the entities it ends up with are those of the save.
 /// </para>
 /// </summary>
 static class Doom3SkillFilter
 {
 	/// <summary>On the host, as a map's world starts (before its scripts).</summary>
-	internal static void Apply( Doom3Entity world )
+	internal static void Apply( Doom3Entity world, int skill )
 	{
 		if ( !Doom3EntitySync.IsAuthority || world.Scene.IsEditor )
 			return;
-		int bit = 1 << Doom3Vitals.Skill;
+		int bit = 1 << skill;
 		var parent = Doom3EntitySync.MapParentOf( world.GameObject );
 		var sync = Doom3EntitySync.Get( world.Scene );
 		foreach ( var entity in world.Scene.GetAllComponents<Doom3Entity>().Where( x => (x.InhibitedSkills & bit) != 0 && !x.IsSpawned ).ToArray() )

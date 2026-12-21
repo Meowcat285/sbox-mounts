@@ -559,11 +559,11 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	bool IDoom3ScriptEvents.IsScriptBusy => state is State.Opening or State.Closing;
 
-	/// <summary>Whether a player is in the way of it closing. What's bound to it isn't checked.</summary>
+	/// <summary>Whether a player who has arrived in the map is in the way of it closing. What's bound to it isn't checked.</summary>
 	bool IsBlocked()
 	{
 		var box = Bounds.Translate( WorldPosition - placed ).Grow( 1 );
-		return Scene.FindInPhysics( box ).Any( x => x.Components.GetInAncestorsOrSelf<PlayerController>() is not null );
+		return Scene.FindInPhysics( box ).Any( x => x.Components.GetInAncestorsOrSelf<PlayerController>() is { } player && !Doom3LevelChange.IsComing( player ) );
 	}
 }
 
@@ -582,7 +582,7 @@ public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
 	{
 		// The locked sound only when a player comes in: in a dhewm3 trace (Mars City 1, tim_func_door_97) a player standing in
 		// the sound trigger for 12 s heard it once, not again after the 10 s limit.
-		if ( touching.Enter( other ) && ForSound && Door.IsValid() && Doom3EntitySync.IsAuthority )
+		if ( touching.Enter( other ) && ForSound && Door.IsValid() && Doom3EntitySync.IsAuthority && !Doom3LevelChange.IsComing( Doom3Entity.PlayerOf( other ) ) )
 			Door.SoundTouched();
 	}
 

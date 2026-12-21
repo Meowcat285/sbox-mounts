@@ -165,6 +165,7 @@ public sealed partial class Doom3SaveState : Component
 		// Only the host's: clients get what's in it as they get everything else of the game's.
 		state.Flags |= ComponentFlags.NotNetworked;
 		state.world = world;
+		state.MapSkill = Doom3Vitals.Skill;
 		if ( state.waiting is null )
 			return state;
 		var map = (string)state.waiting["map"];
@@ -208,6 +209,8 @@ public sealed partial class Doom3SaveState : Component
 		}
 		Part( "session", ReadSession );
 		Part( "players", ReadPlayers );
+		// A save without it is of a map that started at the skill it was saved with, unless that was changed on it.
+		MapSkill = map?["skill"] is JsonValue skill && skill.TryGetValue<int>( out int level ) ? Math.Clamp( level, 0, 3 ) : Doom3Vitals.Skill;
 		Log.Info( $"Doom 3: restored the save's state, {waitingPlayers.Count} player(s) to come" );
 	}
 

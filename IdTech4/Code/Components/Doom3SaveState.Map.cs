@@ -11,8 +11,8 @@ namespace IdTech4;
 /// <para>
 /// Entities are known by <see cref="Doom3Entity.Number"/>, and only what differs from the map as it's built is written:
 /// <c>frame</c> and <c>spawned</c>, the game clock and the time the map started; <c>next</c>, the number the next entity made
-/// gets; <c>gone</c>, the numbers no longer there; <c>made</c>, what was made at run time (number and keys); <c>entities</c>,
-/// a record for each that changed;
+/// gets; <c>skill</c>, the one the map started at (see <see cref="MapSkill"/>); <c>gone</c>, the numbers no longer there;
+/// <c>made</c>, what was made at run time (number and keys); <c>entities</c>, a record for each that changed;
 /// <c>globals</c>, the global shader parms; <c>scripts</c> (<see cref="Scripting.ScriptRuntime.Write"/>) and <c>events</c>
 /// (<see cref="Doom3PostedEvents.Write"/>); <c>objectives</c> (<see cref="Doom3Progression.WriteMap"/>). A record has <c>at</c>, <c>turn</c> and <c>master</c> (where it is in what it's
 /// bound to), <c>keepsTurn</c>, <c>off</c>, <c>hidden</c>, <c>model</c>, <c>keys</c>, <c>body</c> for what physics moves,
@@ -49,6 +49,14 @@ public sealed partial class Doom3SaveState
 
 	/// <summary>What a load brought of the map, until it's put back.</summary>
 	JsonObject map;
+
+	/// <summary>
+	/// The skill the map started at, which decides what's in it (<see cref="Doom3SkillFilter"/>). A changed
+	/// <c>doom3_skill</c> counts for damage at once but for the map only when one starts, as in the game: dhewm3 loaded a
+	/// save of recycling1, started at skill 1 and saved at 3, with g_skill 3 and all 1632 entities, and a new start of the
+	/// map had 1610 (2026-12-21, and the other way round).
+	/// </summary>
+	internal int MapSkill { get; private set; }
 
 	/// <summary>What was made again of what was made at run time, or null before that.</summary>
 	List<Doom3Entity> madeAgain;
@@ -128,6 +136,7 @@ public sealed partial class Doom3SaveState
 			["frame"] = scripts.Frame,
 			["spawned"] = spawned,
 			["next"] = Doom3Spawner.Get( Scene ).Next,
+			["skill"] = MapSkill,
 			// With those that the mount doesn't build at all, which aren't found after a load either.
 			["gone"] = new JsonArray( Enumerable.Range( 0, world.MapEntityCount ).Where( x => !entities.ContainsKey( x ) ).Select( x => (JsonNode)x ).ToArray() ),
 			["made"] = made,
