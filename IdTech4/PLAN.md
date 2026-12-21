@@ -5973,6 +5973,31 @@ The campaigns were made for one player. These rules say what the mount does with
     - Arrival spots that don't overlap.
     - That it pulls back players who are already further ahead. Placing it at a choke point avoids that.
   - Harder cases get a plain mark to look at after the playtest.
+- **Harder cases and the tools they need (discussed 2026-12-20, nothing decided beyond the storage below):**
+  - **One-way by an event, not by area:** a door that a script locks after a fight or objective. Needs catch-ups tied to an entity event or script function, picked in the editor, with hooks in the VM and the entity events.
+  - **Rides that go once** (one-way lifts, monorail's train): arrival points attached to the mover, or a hold until everyone is aboard or a countdown ends.
+  - **Places the group must share** (airlocks cycling with the inner door shut, rooms sealed for a fight, level ends): a gather gate that delays the map's door, trigger or script until every player is inside or the countdown ends.
+  - **Scripted moments that assume the player's position** (spawns behind the player, ambushes, scripts that teleport the player): script patches (below).
+  - **Safe arrival:** several spots per entry, checked when used (the player fits, there's air through `Doom3Areas.Flood`, no other player there). The editor previews where each player would land.
+  - **Respawn by progress:** entries that are also respawn points, in map order; players respawn at the furthest one the group has reached.
+  - **Shared tooling:**
+    - an editor list window and gizmos;
+    - a host overlay and log showing entries and when they fire;
+    - an offline pass over the map logic listing likely problem places before the playtest (doors scripts lock, one-time triggers that close doors, teleporters, elevators);
+    - the scripted test client walking a second player to check an entry.
+- **Storage: assets, not hand-written C# (the user's requirement).** Two kinds:
+  - **Map overrides, one per map:** marks, catch-up volumes, gather gates, event catch-ups, arrival and respawn points, small key changes on map entities. Entities are referred to by `.map` name or number.
+  - **Script patches, one per patched game script or topic:** what `$player1` means in a function (owner, host, every player, nearest living player), something to run before or after a function (such as a gather), or a replacement body in Doom 3 script, compiled by the mount's VM.
+  - **Trial (2026-12-20, throwaway type, removed):** a mount's own `GameResource` type works fully in the mount's own project: offered by the editor, edited in the inspector, saved, and loaded in play. In a game using the packaged mount it doesn't load or edit:
+    - Shipped mount `Assets` are only in the menu scope and the native search path (`engine/Sandbox.Engine/Game/Mount/Directory.cs:178-185`).
+    - The game's file system holds only core and the built-in addons (`engine/Sandbox.GameInstance/GameInstanceDll.cs:67-79`).
+    - Mount types aren't added to the editor's type library (`Directory.cs:786`).
+    - `build-mount` copies only `*_c` (`engine/Tools/SboxBuild/Steps/BuildMount.cs:13`) and didn't compile the mount's type.
+  - **Engine changes are off the table (the user, 2026-12-20).** So:
+    - The sources are real GameResource assets in `IdTech4/Assets`, edited in the IdTech4 project's editor. That's where the playtest is hosted, and they load there live.
+    - A generator turns each asset into a data-only `.g.cs` that carries its content (for example the JSON as a string), compiled into the mount, so games using the packaged mount get the same data. No C# logic is generated.
+    - At runtime the mount uses the asset when it can be loaded (its own project) and the compiled-in data otherwise.
+    - Generation never runs during play: writing a `.cs` recompiles and hotloads the mount mid-playtest. It runs after play or as a build step, with a check that each `.g.cs` matches its asset.
 - **Fallback with no per-map work (my idea, not decided):** 4b's area flood (`Doom3Areas.Flood`, through open portals) could notice a player shut out from the others for a while and offer to move them.
 - **Screen and story effects that go to every player** (fades, tips, emails and security PDAs, hell's weapon removal, `pm_stamina` 0) can hurt or confuse a player who is far away. Stamina 0 for a player still far behind is very painful. Some of these may need the catch-up teleport first.
 
