@@ -125,10 +125,10 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 
 	/// <summary>
 	/// Nightmare's drain, on the host while a Doom 3 map runs (base 0x10070978..0x100709f0): once the game time is past the
-	/// next take, a player with more than 25 health loses 5, held to 25, and the next take is 5 s after the last was
-	/// due, not after now as in the game (0x100709dc); at 25 or less nothing happens and the due time stands still, so once
-	/// healed the player loses 5 an update until it has caught up. dhewm3: 100 at 4.9 s, 95 at 5.2 s, 90 at 10.2 s. Its sound (<c>snd_healthtake</c> with the HUD's
-	/// pulse) isn't played, and it doesn't wait out cinematics (the game's does), which the mount hasn't got.
+	/// next take, a player with more than 25 health loses 5, held to 25, and the next take is 5 s from now (0x100709dc). At 25
+	/// or less nothing happens and the due time stands still (0x100709af), so a player healed after it takes one at once.
+	/// dhewm3: 95 at 5.000 s, 90 at 10.017 s, 85 at 15.034 s. Its sound (<c>snd_healthtake</c> with the HUD's pulse) isn't
+	/// played, and it doesn't wait out cinematics (the game's does), which the mount hasn't got.
 	/// </summary>
 	void Drain()
 	{
@@ -146,7 +146,7 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 				|| vitals.Health <= HealthTakeLimit )
 				continue;
 			vitals.Health = MathF.Max( vitals.Health - HealthTakeAmount, HealthTakeLimit );
-			state.NextHealthTake += HealthTakeMs;
+			state.NextHealthTake = now + HealthTakeMs;
 		}
 	}
 }

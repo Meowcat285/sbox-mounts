@@ -19,7 +19,8 @@ namespace IdTech4;
 /// Single player, as found:
 /// berserk: walk and run speed ×1.7 (idPlayer::PowerUpModifier 0x1007D790 case SPEED, read by 0x10080BC3 where the speed
 /// goes to the physics; the crouch speed isn't scaled), melee damage ×30, melee distance ×2 and melee push ×1.7
-/// (idWeapon melee 0x100B8BDC, 0x100B8D87, 0x100B8FD6; ×0.25 more against <c>monster_hunter_invul</c>), the fists'
+/// (idWeapon melee 0x100B8BDC, 0x100B8D87, 0x100B8FD6; ×0.25 more against <c>monster_hunter_invul</c>), the damage ×30 only for
+/// actors: a moveable or barrel takes ×1.7 (dhewm3 -game d3xp: 34 from the fists' 20), the fists'
 /// <c>snd_hit_berserk</c> on what bleeds (0x100B909B), projectile damage ×2 on direct hits on actors by a player (idProjectile
 /// 0x100A01F8, actors being idActor: typeinfo 0x1020F2F0) and on the BFG's beam ticks (0x100A474D) but not on splash.
 /// Invulnerability: a player's damage becomes 0 unless the damage def has <c>noGod</c> (idPlayer::CalcDamagePoints 0x10081FC4),
@@ -51,6 +52,10 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	/// </summary>
 	readonly HashSet<Doom3Weapon> artifacts = [];
 
+	/// <summary>This machine's own player while berserk is on.</summary>
+	PlayerController berserker;
+
+	/// <summary>Whose speeds are the faster ones now: only during a fixed update (<see cref="SpeedUp"/>).</summary>
 	PlayerController spedUp;
 	float baseWalk, baseRun, setWalk, setRun;
 	Doom3PowerScreen screen;
@@ -58,6 +63,8 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	public Doom3Powers( Scene scene ) : base( scene )
 	{
 		Listen( Stage.FinishUpdate, 20, UpdateLocal, "Doom3Powers" );
+		Listen( Stage.StartFixedUpdate, 0, SpeedUp, "Doom3Powers.SpeedUp" );
+		Listen( Stage.FinishFixedUpdate, 0, SlowDown, "Doom3Powers.SlowDown" );
 	}
 
 	internal void AddArtifact( Doom3Weapon weapon ) => artifacts.Add( weapon );
@@ -218,7 +225,7 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	/// <summary>On every machine, for its own player only: berserk's speed and the screen effect.</summary>
 	void UpdateLocal()
 	{
-		if ( artifacts.Count == 0 && spedUp is null && screen is null || Scene.IsEditor )
+		if ( artifacts.Count == 0 && berserker is null && screen is null || Scene.IsEditor )
 			return;
 		using var _ = ScopeLocal.Start();
 		int mask = 0;
@@ -235,7 +242,7 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 					any ??= weapon;
 				}
 		}
-		UpdateSpeed( (mask & (1 << Berserk)) != 0 ? local : null );
+		berserker = (mask & (1 << Berserk)) != 0 ? local : null;
 		int level = (mask & (1 << Invulnerability)) != 0 ? 2 : (mask & (1 << Berserk)) != 0 ? 1 : (mask & (1 << Helltime)) != 0 ? 0 : -1;
 		if ( level >= 0 && screen is null && any?.Game is { } game )
 			screen = new Doom3PowerScreen( game );
@@ -247,24 +254,31 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	}
 
 	/// <summary>
-	/// Berserk's walk and run speed on the owner's controller, put back as they were when it ends (unless something else
-	/// changed them meanwhile, which then stays).
+	/// Berserk's walk and run speed on the owner's controller, only while a fixed update moves the player: the controller's
+	/// speeds are its own properties, so left on they'd go into a save and be raised again after the load.
 	/// </summary>
-	void UpdateSpeed( PlayerController berserk )
+	void SpeedUp()
 	{
-		if ( spedUp == berserk )
+		SlowDown();
+		if ( !berserker.IsValid() )
+			return;
+		spedUp = berserker;
+		baseWalk = spedUp.WalkSpeed;
+		baseRun = spedUp.RunSpeed;
+		spedUp.WalkSpeed = setWalk = baseWalk * BerserkSpeed;
+		spedUp.RunSpeed = setRun = baseRun * BerserkSpeed;
+	}
+
+	/// <summary>The speeds as they were, unless something else changed them meanwhile, which then stays.</summary>
+	void SlowDown()
+	{
+		if ( spedUp is null )
 			return;
 		if ( spedUp.IsValid() )
 		{
 			if ( spedUp.WalkSpeed == setWalk ) spedUp.WalkSpeed = baseWalk;
 			if ( spedUp.RunSpeed == setRun ) spedUp.RunSpeed = baseRun;
 		}
-		spedUp = berserk;
-		if ( berserk is null )
-			return;
-		baseWalk = berserk.WalkSpeed;
-		baseRun = berserk.RunSpeed;
-		berserk.WalkSpeed = setWalk = baseWalk * BerserkSpeed;
-		berserk.RunSpeed = setRun = baseRun * BerserkSpeed;
+		spedUp = null;
 	}
 }

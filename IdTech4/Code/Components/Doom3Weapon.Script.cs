@@ -10,7 +10,7 @@ namespace IdTech4;
 /// <remarks>
 /// <para>Who runs it: the machine that controls the weapon (its owner), for responsiveness. Ammo spent and loaded goes to
 /// the host (the clip and reserve are the host's), projectiles and damage are the host's through RPCs, and sounds, the
-/// muzzle flash and the flashlight are broadcast. Other machines don't run the script.</para>
+/// muzzle flash are broadcast, the flashlight synced. Other machines don't run the script.</para>
 /// <para>Switching: Sandbox's inventory asks the active weapon first (<see cref="OnHolstering"/>). A voluntary switch is
 /// refused while the script lowers the weapon (<c>WEAPON_LOWERWEAPON</c>), and done once it reports it's holstered, as
 /// the game takes out the next weapon the frame after (idPlayer::UpdateWeapon, base gamex86.dll 0x10079f80). Forced
@@ -73,7 +73,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	internal (bool Attack, bool Reload)? DebugInput { get; set; }
 
 	/// <summary>For tests (see <see cref="Doom3WeaponTrace.Describe"/>): what its script is doing and its ammo, on this machine.</summary>
-	internal string DebugState => $"{Definition} active={IsActive} script={(script?.IsLinked == true ? $"{script.State}/{script.Status}" : "none")} clip={Clip1} reserve={Ammo1Pool} pending={switchPending} light={flashlightIntensity}";
+	internal string DebugState => $"{Definition} active={IsActive} script={(script?.IsLinked == true ? $"{script.State}/{script.Status}" : "none")} clip={Clip1} reserve={Ammo1Pool} pending={switchPending} light={FlashlightIntensity}";
 
 	[ConCmd( "doom3_weapon_trace", Help = "Play a doom3-weapon-capture trace file on the local player's Doom 3 weapons and write timeline.jsonl, both in the data folder: doom3_weapon_trace <trace file> <output folder>" )]
 	static void StartTraceCommand( string traceFile, string outputFolder ) => Doom3WeaponTrace.Start( traceFile, outputFolder );
@@ -169,7 +169,8 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	protected override void OnHolstered()
 	{
 		PutAway();
-		flashlightOn = false;
+		if ( !IsProxy )
+			FlashlightOn = false;
 		ClearWeaponFx();
 		base.OnHolstered();
 	}
@@ -536,13 +537,13 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 
 	bool IWeaponWorld.Melee() => Melee();
 	void IWeaponWorld.SetSkin( string skin ) => SetSkin( skin );
-	void IWeaponWorld.Flashlight( bool on ) => SetFlashlight( on );
+	void IWeaponWorld.Flashlight( bool on ) => FlashlightOn = on;
 
 	void IWeaponWorld.SetLightParm( int parm, float value )
 	{
 		// Parm 3 is the flashlight's brightness (weapon_flashlight's updateLightIntensity); the muzzle flash's parms aren't drawn.
-		if ( parm == 3 && Weapon is { FlashIsPointLight: false } && value != flashlightIntensity )
-			BroadcastFlashlight( flashlightOn, value );
+		if ( parm == 3 && Weapon is { FlashIsPointLight: false } )
+			FlashlightIntensity = value;
 	}
 
 	/// <summary>The view model's shader parms (the BFG's charge glow, the flashlight's skin), as the game sets only the view model's.</summary>
@@ -666,7 +667,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 			Status = WeaponTimeline.StatusName( script?.Status ?? WeaponStatus.Holstered ),
 			// The flashlight's "flash" is its light (the dhewm3 traces: on from its raise).
 			// A point-light weapon's flashlight is its muzzle light held on (the artifact's: dhewm3 has flash on from its raise).
-			Flash = Weapon is { FlashIsPointLight: false } ? flashlightOn : timeMs < flashUntilMs || flashlightOn,
+			Flash = Weapon is { FlashIsPointLight: false } ? FlashlightOn : timeMs < flashUntilMs || FlashlightOn,
 			Clip = AmmoInClip,
 			ClipSize = Weapon?.ClipSize ?? 0,
 			// The game's inventory count: with the clip in it for base Doom 3, apart from it for Resurrection of Evil.

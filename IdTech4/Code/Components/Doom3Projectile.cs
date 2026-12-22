@@ -1,5 +1,6 @@
 using IdTech4.Formats;
 using Sandbox.Diagnostics;
+using Sandbox.Npcs;
 using Sandbox.Physics;
 
 namespace IdTech4;
@@ -796,7 +797,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( detonates || description.Bounce <= 0 )
 		{
 			// idProjectile::Explode moves it to the collision's endpos plus twice its normal (gamex86.dll 0x1008faea..0x1008fb53)
-			Explode( touch + tr.Normal * 2, tr.Normal, tr, isActor ? tr.GameObject : null );
+			var damaged = tr.GameObject?.GetComponentInParent<IDamageable>() is not null ? tr.GameObject : null;
+			Explode( touch + tr.Normal * 2, tr.Normal, tr, damaged );
 			return;
 		}
 
@@ -819,19 +821,21 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		?? projectile.Sounds.GetValueOrDefault( "snd_impact" );
 
 	/// <summary>
-	/// Whether it's an actor (the game's idActor): anything that takes damage, as the mount's characters do, but not a map
-	/// entity that takes damage as the game's moveables and barrels do (<see cref="Doom3Damageable"/>), which aren't.
+	/// Whether it's part of an actor (the game's idActor): Sandbox's NPCs and players, as for the BFG's beams
+	/// (<see cref="ActorsTouching"/>). Props aren't, whatever damage they take: a grenade bounces off a moveable or a barrel
+	/// (dhewm3) and off Sandbox's.
 	/// </summary>
-	static bool HitsActor( GameObject go ) => go?.GetComponentInParent<IDamageable>() is not null and not Doom3Damageable;
+	internal static bool HitsActor( GameObject go ) =>
+		go?.GetComponentInParent<BaseNpc>() is not null || go?.GetComponentInParent<PlayerController>() is not null;
 
 	/// <summary>
 	/// Berserk's ×2 on a direct hit (idProjectile 0x100A01F8) and on the BFG's beam damage (0x100A474D): when a player fired it
-	/// and what it hits is an actor (idActor there; here anything that takes damage, as <c>isActor</c> is elsewhere). Not on splash.
+	/// and what it hits is an actor (<see cref="HitsActor"/>; dhewm3 -game d3xp: 2 on a zombie, 1 on a barrel). Not on splash.
 	/// </summary>
 	float BerserkScale( GameObject target )
 	{
 		if ( Attacker is not { } attacker || attacker.Components.Get<PlayerController>() is null
-			|| target?.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndAncestors ) is null )
+			|| !HitsActor( target ) )
 			return 1;
 		return Doom3Powers.Has( attacker, Doom3Powers.Berserk ) ? Doom3Powers.BerserkProjectileDamage : 1;
 	}
@@ -875,8 +879,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// Explode (gamex86.dll 0x10090AA9..0x10090AB1) sets the "no splash" flag (+0x280 bit 0x10) when it has nothing to
 		// leave out, and idProjectile::Explode then skips RadiusDamage, its push included (0x1008FF64). dhewm3: a ball into
 		// alphalabs1's floor 31 units from its owner, and one gone off by its 4.5 s fuse 85 units from the player (test
-		// corridor), hurt and push nobody; one that hits a player splashes the player beside it. What the game passes as the
-		// thing to leave out when the ball hits a damageable non-actor isn't read: taken as the mount's `direct` (actors).
+		// corridor), hurt and push nobody; one that hits a player splashes the player beside it, and one that hits a barrel
+		// splashes too. What's left out is whatever took the direct damage, a barrel included (dhewm3: a rocket's 170 and no
+		// splash damage).
 		if ( description.Splash is { } splash && (direct is not null || !IsBfg( description )) )
 			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct );
 

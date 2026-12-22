@@ -85,6 +85,16 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			rate = skip / (weapon.Defines?.Get( "GAME_FPS", 60 ) ?? 60);
 		PrimaryDelay = rate;
 		PrimaryAutomatic = true;
+		// And how long their reload takes: the view model's, for the shotgun its loop for each two shells.
+		float Seconds( string anim ) => FindAnim( anim ) is { } found ? Weapons.WeaponScript.AnimLength( found ) / 1000f : 0;
+		if ( Seconds( "reload" ) is > 0 and var reload )
+			ReloadTime = reload;
+		else if ( Seconds( "reload_loop" ) is > 0 and var loop )
+		{
+			IncrementalReloading = true;
+			ReloadStartTime = Seconds( "reload_start" );
+			ReloadTime = loop / Math.Max( Define( "RELOADRATE", 1 ), 1 );
+		}
 		var projectile = weapon.Projectile;
 		Ballistics = Ballistics with
 		{
@@ -93,7 +103,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Pellets = (int)Math.Max( 1, Define( "NUMPROJECTILES", 1 ) ),
 			Radius = 0,
 		};
-		Npc = Npc with { MaxRange = weapon.Melee is not null ? weapon.MeleeDistance : Npc.MaxRange };
+		Npc = Npc with { MaxRange = weapon.Melee is not null ? NpcMeleeApproach : Npc.MaxRange };
 		UsableByNpcs = weapon.ScriptObject is not ("weapon_flashlight" or "weapon_handgrenade" or "weapon_bfg" or "item_pda" or "weapon_soulcube"
 			or "weapon_grabber") && weapon.ScriptObject?.StartsWith( "weapon_bloodstone_", StringComparison.OrdinalIgnoreCase ) != true;
 	}
@@ -513,9 +523,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	static MethodDescription crosshairQuery;
 	static object crosshairElement;
 
-	// The script reloads, not the base.
-	public override bool CanReload() => false;
-	public override void Reload() { }
+	/// <summary>The base reloads for an NPC, which has no script; a player's weapon is reloaded by its script.</summary>
+	public override bool CanReload() => Holder is not PlayerController && base.CanReload();
 
 	#endregion
 
@@ -984,6 +993,28 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	#region Attacks
 
+	/// <summary>An NPC's shots and strikes start at its eyes: the world model has no muzzle, so the base's would start at its feet.</summary>
+	public override Transform GetMuzzleTransform() => Holder is Sandbox.Npcs.BaseNpc npc
+		? new Transform( npc.EyePosition, npc.WorldRotation ) : base.GetMuzzleTransform();
+
+	/// <summary>The range an NPC comes near for with a melee weapon, and the one it strikes in (<see cref="UpdateNpcRange"/>).</summary>
+	const float NpcMeleeApproach = 48, NpcMeleeReach = 125;
+
+	/// <summary>
+	/// An NPC stops at 0.8 of its weapon's range from its target's bounds, which reach some 40 units ahead of a player with
+	/// a gun and 85 with the flashlight, but strikes only within that range of the target's origin: with the game's own
+	/// distances (the fists' 48, the chainsaw's 64) it stands before an armed player and never strikes. So it comes near
+	/// for a short range and has a longer one once it's there.
+	/// </summary>
+	void UpdateNpcRange()
+	{
+		if ( !Networking.IsHost || Weapon?.Melee is null || Holder is not Sandbox.Npcs.BaseNpc npc )
+			return;
+		bool near = npc.ActiveSchedule is Sandbox.Npcs.Schedules.CombatEngageSchedule engage && engage.Target.IsValid()
+			&& npc.WorldPosition.Distance( engage.Target.WorldPosition ) <= NpcMeleeReach;
+		Npc = Npc with { MaxRange = near ? NpcMeleeReach : NpcMeleeApproach };
+	}
+
 	/// <summary>Where shots come from: the eye of whoever holds it.</summary>
 	Ray Eye => Holder is PlayerController player ? player.EyeTransform.ForwardRay : AimRay;
 
@@ -1230,13 +1261,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( PutAwayAsClient || !position.IsFinite || !normal.IsFinite )
 			return;
-		if ( Weapon?.Melee is not { } damage || Holder is not PlayerController striker
+		if ( Weapon?.Melee is not { } damage || Holder?.GameObject is not { } striker
 			|| target?.Components.Get<PlayerController>() is not { } player || player.WorldPosition.Distance( striker.WorldPosition ) > 256 )
 			return;
-		Doom3Projectile.Knockback( player, striker.EyeAngles.WithPitch( 0 ).Forward, damage, player == striker );
+		var facing = Holder is PlayerController controller ? controller.EyeAngles : EyeTransform.Rotation.Angles();
+		Doom3Projectile.Knockback( player, facing.WithPitch( 0 ).Forward, damage, player.GameObject == striker );
 		// Berserk as the striker's machine saw it, held to what the host knows of the striker's powers.
-		berserk &= Doom3Powers.Has( striker.GameObject, Doom3Powers.Berserk );
-		float amount = Doom3Vitals.Amount( player.GameObject, damage, berserk ? Doom3Powers.BerserkMeleeDamage : 1, false, player == striker );
+		berserk &= Doom3Powers.Has( striker, Doom3Powers.Berserk );
+		float amount = Doom3Vitals.Amount( player.GameObject, damage, berserk ? Doom3Powers.BerserkMeleeDamage : 1, false, player.GameObject == striker );
 		if ( amount <= 0 || player.GameObject.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is not { } damageable )
 			return;
 		var info = new DamageInfo( amount, Attacker, GameObject ) { Position = position, Normal = normal };
@@ -1249,7 +1281,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// sound, from that damage, is chosen as the game does (gamex86.dll): <c>snd_miss</c> if nothing's hit or the
 	/// weapon isn't <c>impact_damage_effect</c>; else <c>snd_hit</c> for what bleeds, which characters are taken to
 	/// do (<c>snd_hit_berserk</c> instead with berserk on, 0x100B909B); else <c>snd_&lt;type&gt;</c> for what the surface is made
-	/// of, then <c>snd_metal</c>. Berserk (see <see cref="Doom3Powers"/>) makes the distance ×2, the damage ×30 and the push ×1.7.
+	/// of, then <c>snd_metal</c>. Berserk (see <see cref="Doom3Powers"/>) makes the distance ×2, the damage ×30 (×1.7 on what isn't an actor) and the push ×1.7.
 	/// Whether something was hit.
 	/// </summary>
 	bool Melee()
@@ -1257,7 +1289,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( Weapon is not { Melee: { } damage } weapon )
 			return false;
 		bool berserk = Holder?.GameObject is { } holder && Doom3Powers.Has( holder, Doom3Powers.Berserk );
-		float distance = weapon.MeleeDistance * (berserk ? Doom3Powers.BerserkMeleeDistance : 1);
+		float distance = Holder is PlayerController ? weapon.MeleeDistance * (berserk ? Doom3Powers.BerserkMeleeDistance : 1) : NpcMeleeReach;
 		var tr = BulletTrace( Eye, distance, 0 ).Run();
 		PostWeaponEvent( WeaponEvents.Attack );
 		// On the weapon's body2 channel (the dhewm3 traces: the fists' fist_whoosh on player1_weapon, channel body2).
@@ -1276,11 +1308,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			MeleeStrike( struck.GameObject, tr.HitPosition, tr.Normal, berserk );
 		else
 		{
-			// On the host the hit is dealt in this call; a client's is claimed, and the host finds the def by this weapon
-			// (Doom3Damage.Of).
-			using var _ = Doom3Damage.Using( damage );
+			// What takes damage as the game's entities do finds the def by this weapon (Doom3Damage.Of).
 			if ( berserk )
-				ShootBullet( tr, damage.Damage * Doom3Powers.BerserkMeleeDamage, push * Doom3Powers.BerserkSpeed, ["melee"], false );
+				ShootBullet( tr, damage.Damage * (Doom3Projectile.HitsActor( tr.GameObject ) ? Doom3Powers.BerserkMeleeDamage : Doom3Powers.BerserkSpeed), push * Doom3Powers.BerserkSpeed, ["melee"], false );
 			else
 				ShootBullet( tr, damage.Damage, push, ["melee"], false );
 		}
@@ -1492,10 +1522,12 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	}
 
 	SpotLight flashlight;
-	bool flashlightOn;
+
+	/// <summary><c>flashlight</c>: whether the owner's script has the light of the flashlight on.</summary>
+	[Sync] public bool FlashlightOn { get; set; }
 
 	/// <summary>The flashlight's light parm 3 (<c>setLightParm( 3, ... )</c>): how bright it is, which a map can dim.</summary>
-	float flashlightIntensity = 1;
+	[Sync] public float FlashlightIntensity { get; set; } = 1;
 
 	/// <summary>How far in front of the eye the flashlight's light is, to be clear of the holder's head.</summary>
 	const float FlashlightAhead = 16;
@@ -1511,16 +1543,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlashlight = new( "Doom3Weapon.Flashlight" );
 
-	/// <summary><c>flashlight</c>: turn the light of the flashlight on or off, for everyone.</summary>
-	void SetFlashlight( bool on ) => BroadcastFlashlight( on, flashlightIntensity );
-
-	[Rpc.Broadcast( NetFlags.OwnerOnly )]
-	void BroadcastFlashlight( bool on, float intensity )
-	{
-		flashlightOn = on;
-		flashlightIntensity = intensity;
-	}
-
 	/// <summary>
 	/// The flashlight's light: the weapon's muzzle light held on, a projected light (dhewm3's light dumps of weapon_flashlight,
 	/// test room, game 1516/2016/2033: <c>muzzle_flash</c>, projected, target 0 0 1280, right -640 0 0, up 0 640 0, material
@@ -1533,7 +1555,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	void UpdateLights()
 	{
 		// A point-light weapon's flashlight is its muzzle light held on (see LightFlash).
-		bool steady = flashlightOn && IsActive && IsHeld && Weapon is { FlashIsPointLight: true };
+		bool steady = FlashlightOn && IsActive && IsHeld && Weapon is { FlashIsPointLight: true };
 		if ( steady && !(flashOn && flashSteady) )
 			LightFlash( true );
 		else if ( !steady && flashSteady )
@@ -1547,7 +1569,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			DrawFlash( system );
 		}
 
-		bool shown = flashlightOn && IsActive && IsHeld && Weapon is { FlashIsPointLight: false } && !Application.IsDedicatedServer;
+		bool shown = FlashlightOn && IsActive && IsHeld && Weapon is { FlashIsPointLight: false } && !Application.IsDedicatedServer;
 		if ( !shown )
 		{
 			if ( flashlight.IsValid() )
@@ -1597,7 +1619,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( flashlightOnMs < 0 )
 			flashlightOnMs = FlashNowMs;
 		var c = weapon.FlashColor;
-		(flashlightParms[0], flashlightParms[1], flashlightParms[2], flashlightParms[3], flashlightParms[4]) = (c.r, c.g, c.b, flashlightIntensity, -flashlightOnMs * 0.001f);
+		(flashlightParms[0], flashlightParms[1], flashlightParms[2], flashlightParms[3], flashlightParms[4]) = (c.r, c.g, c.b, FlashlightIntensity, -flashlightOnMs * 0.001f);
 		var color = Doom3Light.StageColor( flashlightStage, FlashNowMs * 0.001f, flashlightParms, Doom3ScriptSystem.Get( Scene )?.GlobalParms );
 		flashlight.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		flashlight.Enabled = color.x > 0 || color.y > 0 || color.z > 0;
@@ -1675,6 +1697,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		UpdateHeldContents();
 		UpdateStrike();
 		UpdateBrass();
+		UpdateNpcRange();
 	}
 
 	protected override bool OnDrop()

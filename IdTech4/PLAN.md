@@ -6280,6 +6280,42 @@ Scope decided by the user during the package: do what the other mounts do, don't
 - The crane doesn't swing in the mount, so neither does the barrel, and a released barrel has no sideways speed (17.7 units a second in the trace).
 - Host migration while something is held.
 
+### Visible defects V2: Nightmare drain, berserk speed, flashlight for joiners, NPCs with Doom 3 weapons, grenades on props (review findings 12 to 16) (2026-12-21; committed)
+
+**Changed**
+- Nightmare's drain (`Doom3Vitals.Drain`): the next take is 5 s from now. At 25 or less nothing happens and the due time stands still, as in base's gamex86.dll (0x100709af, 0x100709d3), so a heal is followed by one take at once.
+- Berserk's speed (`Doom3Powers`): the walk and run speeds are raised only during a fixed update and put back at its end. A save, level change or death can't keep them.
+- Flashlight: `FlashlightOn` and `FlashlightIntensity` are synced from the owner. `BroadcastFlashlight` is gone.
+- NPCs:
+  - They reload with the engine's reload, for as long as the view model's `reload` animation (the shotgun two shells at a time). Players still reload by script.
+  - Their shots and strikes start at their eyes (`GetMuzzleTransform`, as Counter-Strike's knife and Quake's grunt do). Before, they started at the feet, and on flat ground most hit nothing.
+  - Fists and chainsaw hurt players. The NPC comes near for a range of 48 and strikes within 125 (`UpdateNpcRange`): the engine stops it by its target's bounds, which include a held gun, but checks the range between origins.
+- Actors: one rule (`Doom3Projectile.HitsActor`: a Sandbox NPC or player) for what a grenade goes off on, berserk's x2 on projectiles and x30 on melee. Props, moveables and barrels aren't actors.
+- Berserk melee on what isn't an actor is x1.7. What took a projectile's direct hit is left out of its splash, barrels included.
+
+**The original** (dhewm3 traces)
+- Grenade: bounces off a carton and an exploding barrel without hurting them; goes off on a zombie (150).
+- RoE, berserk fists (20): 34 on a carton and on a barrel, 1020 on a zombie. Berserk pistol: 47 on a zombie (x2), 23 on a barrel (x1).
+- A rocket on a barrel: 170 direct, no splash damage to that barrel. A BFG ball on a barrel: 200, and it splashes.
+- Nightmare: 40, 35 (5.0 s), 30 (10.0), 25 (15.0); healed to 100 at 22.0 s: 95 at once, 90 at 27.0.
+
+**Verified** (packaged build, sbox-public checkout, one host and up to 2 clients; before and after)
+- Drain from 32, healed to 60 at 22 s. Before: 55 and 50 at once. After: 55 at once, then 50, 45, 40, 35 every 5 s.
+- Berserk, save, load. Before: 467.5/807.5 stayed after the power was gone. After: properties always 275/475; moving at 468/807 while it's on, also after the load, and 275/475 once it's over. The same after a level change (alphalabs1 to alphalabs2), death and respawn, and losing the weapon.
+- Flashlight: before, a joiner had both off. After, joiners have the host's and a client's on, the client's at intensity 0.5, and see each go off.
+- NPC machinegun on a client: 189 shots, 3 reloads (before: 60 shots, none). Shotgun: 23 shots, 2 reloads. RoE's double-barrel: 12 shots, 6 reloads. Fists and chainsaw hurt the host's and a client's player, who held a machinegun or (chainsaw, client) the flashlight.
+- A client's own shotgun and machinegun reload by script as before; fists 20 on an NPC and a barrel.
+- Grenades by host and client: bounce off a crate or chair, a barrel and (host) a carton; go off on an NPC (150).
+- Berserk fists by host and client: 600 on an NPC, 34 on a crate and a barrel. A client's berserk machinegun: 18 on an NPC.
+- Rocket on a barrel with 500 health: 330 and it doesn't go off. BFG on one with 900: 700.
+
+**Not verified**
+- NPC reloads show no reload animation or sound.
+- Host migration with berserk on; two boosts at once (both only read: nothing persistent is left to boost twice).
+- The flashlight was run on the package's first build; later edits touched only NPC and melee code.
+- An NPC with other weapons (pistol, chaingun, plasma gun, rocket launcher).
+- Berserk that a base weapon was made to give isn't kept by a save: only a held RoE artifact brings powers back. Unchanged.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.
