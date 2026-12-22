@@ -66,6 +66,32 @@ public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 		wantedTime = Time.NowDouble;
 	}
 
+	/// <summary>
+	/// The game's own <c>Hud.IsVisible( HudElement.Crosshair )</c> where it has one (Sandbox: game/addons/sandbox/Code/Utility/HUD.cs),
+	/// found through the type library as the mount can't name the game's types (as <see cref="Doom3Ammo.GiveAmmo"/>); a game
+	/// without it shows the crosshair. Kept here, with the scene: the mount outlives a game, whose methods can't be called once
+	/// it has been left.
+	/// </summary>
+	internal bool GameShowsCrosshair()
+	{
+		if ( !crosshairQueryFound )
+		{
+			crosshairQueryFound = true;
+			var element = TypeLibrary.GetType( "HudElement" );
+			if ( element?.TargetType is { IsEnum: true } enumType && Enum.TryParse( enumType, "Crosshair", out var value ) )
+			{
+				crosshairElement = value;
+				crosshairQuery = TypeLibrary.GetType( "Hud" )?.Methods.FirstOrDefault( x => x.Name == "IsVisible" && x.IsStatic
+					&& x.ReturnType == typeof( bool ) && x.Parameters.Length == 1 && x.Parameters[0].ParameterType == enumType );
+			}
+		}
+		return crosshairQuery is null || crosshairQuery.InvokeWithReturn<bool>( null, [crosshairElement] );
+	}
+
+	bool crosshairQueryFound;
+	MethodDescription crosshairQuery;
+	object crosshairElement;
+
 	/// <summary>Whether it's shown now (tests).</summary>
 	internal bool IsShown => screen.IsValid() && screen.Enabled;
 

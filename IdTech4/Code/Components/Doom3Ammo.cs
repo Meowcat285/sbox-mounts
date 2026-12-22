@@ -67,28 +67,21 @@ public sealed class Doom3Ammo : Component
 	/// Gives ammo through the game's own inventory type when it declares a <c>GiveAmmo( BaseAmmoResource, int )</c> of its
 	/// own: Sandbox's PlayerInventory hides the base one with <c>new</c> to show its pickup notice (sbox-public
 	/// game/addons/sandbox/Code/Player/PlayerInventory.Pickups.cs), and a call through BaseInventoryComponent would skip it.
-	/// The mount can't name the game's type, so it's found through the type library, once per type.
+	/// The mount can't name the game's type, so it's found through the type library, each time: the
+	/// mount outlives a game, whose methods can't be called once it has been left.
 	/// </summary>
 	internal static int GiveAmmo( BaseInventoryComponent inventory, BaseAmmoResource type, int amount )
 	{
-		var kind = inventory.GetType();
-		if ( !gameGiveAmmo.TryGetValue( kind, out var method ) )
+		for ( var t = inventory.GetType(); t is not null && t != typeof( BaseInventoryComponent ); t = t.BaseType )
 		{
-			method = null;
-			for ( var t = kind; t is not null && t != typeof( BaseInventoryComponent ); t = t.BaseType )
-			{
-				method = TypeLibrary.GetType( t )?.Methods.FirstOrDefault( x => x.Name == "GiveAmmo" && !x.IsStatic
-					&& x.DeclaringType?.TargetType == t && x.ReturnType == typeof( int ) && x.Parameters.Length == 2
-					&& x.Parameters[0].ParameterType == typeof( BaseAmmoResource ) && x.Parameters[1].ParameterType == typeof( int ) );
-				if ( method is not null )
-					break;
-			}
-			gameGiveAmmo[kind] = method;
+			var method = TypeLibrary.GetType( t )?.Methods.FirstOrDefault( x => x.Name == "GiveAmmo" && !x.IsStatic
+				&& x.DeclaringType?.TargetType == t && x.ReturnType == typeof( int ) && x.Parameters.Length == 2
+				&& x.Parameters[0].ParameterType == typeof( BaseAmmoResource ) && x.Parameters[1].ParameterType == typeof( int ) );
+			if ( method is not null )
+				return method.InvokeWithReturn<int>( inventory, [type, amount] );
 		}
-		return method is not null ? method.InvokeWithReturn<int>( inventory, [type, amount] ) : inventory.GiveAmmo( type, amount );
+		return inventory.GiveAmmo( type, amount );
 	}
-
-	static readonly Dictionary<Type, MethodDescription> gameGiveAmmo = [];
 
 	/// <summary>
 	/// The scene's players who have arrived in the map (<see cref="Doom3LevelChange.IsComing"/>), looked up once per fixed
