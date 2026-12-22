@@ -6216,6 +6216,35 @@ Scope decided by the user during the package: do what the other mounts do, don't
 - Ask for the map's state (`RequestSync`) or send GUI clicks and cursor moves as often as it likes; the name and value of a click are passed on as sent.
 - Play any sound on, and flash, its own weapon. Flood the log through the refusals that `HostSpawn` and `HostLaunchDetached` already logged.
 
+### Review fixes R4: failures contained, caches cleared at unmount, warnings, dead code, comments (2026-12-21; committed)
+
+**Changed**
+- An fx that throws is logged and destroyed; the others go on. A weapon script runtime that throws is logged once and the other mount's runtime goes on (as the map runtimes already did). `Doom3Cleanup.TakeIn` is tried once if it throws, and the level change's update goes on.
+- `HostLaunch` refuses a weapon that has no projectile (a null name used to match it).
+- `IdTech4Mount.Shutdown` also drops the static caches of its content: shared materials, particle bounds, BFG beam materials, holds, pending animations, hand turns, idle view joints. The mount object survives a remount, so all of them were stale. Dropped, not disposed, like the rest there.
+- The HUD's air goes back to 100/not airless on every machine when the last vacuum goes, not only on the host.
+- The projectile's fuse is synced from the host. Player-clip bodies are found through `PhysicsWorld.Bodies` instead of the obsolete `Collider.KeyframeBody`.
+- Warnings 87 to 79, all CS1573 (missing param docs), left: upstream's Doom mount leaves parameters undocumented too, and its project file doesn't suppress them.
+- Removed: `Decls.materialText`, `HostInterval`, `HasSystemNative`/`HasEntityNative`, `FxTicks`/`FxFrames`, `g_flBlendsAlpha`.
+- Wrong comments corrected; labels of our own work (packages, phases, reviews, decisions) taken out of comments.
+
+**Verified** (packaged build, sbox-public checkout)
+- Faults provoked in a temporary build: one of 11 fx failed, 10 stayed and ran; Doom 3's weapon runtime failing, Resurrection of Evil's shotgun still fired; TakeIn failing, the level change finished. One log line each.
+- Host's grenade 2.370 s before and after; a client's 2.34 to 2.38 s (3 throws), gone at the same moment on both machines. Casings come to rest as before.
+- A surface.shader view without moving objects is pixel-identical before and after.
+- Host and two clients through level changes; a joiner still loading during a change ended on the new map. recycling1 had the same entities on all three.
+- Engine remount (`RefreshInternal`) with a map open: caches empty afterwards, weapons and the next map work, nothing in the log.
+- Client leaving by `Game.Close`: air back to 100.
+
+**Not verified**
+- `Fuse` across a host migration. The projectile's body, velocity and damage power still aren't synced, so migration isn't covered as a whole.
+- Clearing of the BFG, hand turn and idle joint caches: empty in the test.
+
+**Left**
+- A record that throws still drops the rest of its reliable message (`Doom3EntitySync`): records aren't length-prefixed, so reading can't go on without a format change.
+- `Doom3Vitals.Drain` catches up in a burst after healing, unlike the game (next drain = now + 5 s); only its comment was corrected.
+- While a mount is unmounted under an open map (not during a normal remount), weapons and map scripts log null references.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

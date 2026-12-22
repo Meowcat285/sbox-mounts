@@ -9,8 +9,8 @@ namespace IdTech4.Mirror;
 /// <c>capture</c> saves the mount's picture of that frame, dhewm3's own picture (sent over the socket, protocol 2) and
 /// a record of both (<see cref="MirrorPairs"/>), then opens the note form (<see cref="Doom3MirrorForm"/>).
 /// <para>
-/// Off unless <c>doom3_mirror 1</c>. It only follows: it sends nothing. Everything of it is in this folder and nothing
-/// else uses it, so the folder can be removed.
+/// Off unless <c>doom3_mirror 1</c>. It only follows: it sends nothing. Everything of it is in this folder, but
+/// <see cref="Doom3Position"/> and <see cref="Doom3CameraTrack"/> use its helpers, so the folder can't go without them.
 /// </para>
 /// </summary>
 public sealed class Doom3Mirror : GameObjectSystem<Doom3Mirror>

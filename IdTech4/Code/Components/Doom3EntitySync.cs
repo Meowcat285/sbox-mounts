@@ -105,9 +105,6 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	const double DelaySlew = 0.05, DelaySnap = 0.25;
 
-	/// <summary>Seconds between the host's fixed updates, which it sends at: the game's (and so the host's) project settings.</summary>
-	static double HostInterval => 1.0 / Math.Max( ProjectSettings.Physics.FixedUpdateFrequency, 1 );
-
 	/// <summary>
 	/// The longest wait for a message that a client's playback allows for, in its own seconds, whatever the gaps between the
 	/// host's messages (see <see cref="PlaybackLead"/>).
@@ -714,8 +711,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	/// <summary>
 	/// Its master's number and where it is in its master, or -1 and where it is in the world. Not in its parent's space
-	/// when it's bound to nothing, so that it doesn't matter what an unbound entity is under (the map's parent on the host
-	/// since 2026-12-04, the map on clients).
+	/// when it's bound to nothing, so that it doesn't matter what an unbound entity is under (the map's parent on the host,
+	/// the map on clients).
 	/// </summary>
 	static (int Master, Vector3 Position, Rotation Rotation) Placement( Doom3Entity entity )
 	{
@@ -1164,8 +1161,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	/// <summary>
 	/// On the host: the scene time a fixed update's message is stamped with, which clients follow the host's clock by
-	/// (<see cref="HostNow"/>) and take its game rate against (positions are played back by the message's game time since
-	/// package 5e, see <see cref="playback"/>).
+	/// (<see cref="HostNow"/>) and take its game rate against (positions are played back by the message's game time,
+	/// see <see cref="playback"/>).
 	/// </summary>
 	/// <remarks>
 	/// Movers are sent where they are at the step's game time, and game time leaves out scene time the physics never ran
@@ -1200,7 +1197,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 
 	/// <summary>
 	/// On the host: clients that asked for the state while a save's map was still being put back. It takes the host half a
-	/// second, and a client that's quick to load gets its map in that time (mc_underground, 2026-12-20).
+	/// second, and a client that's quick to load gets its map in that time (mc_underground).
 	/// </summary>
 	readonly List<Guid> askedWhileHeld = [];
 

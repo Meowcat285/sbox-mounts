@@ -9,7 +9,7 @@ namespace IdTech4.Weapons;
 /// off hand's IK target, where the marine's other hand is relative to the gun (see <see cref="Frame"/>).
 /// </summary>
 /// <remarks>
-/// The table and the correction are the package 2e feasibility study's (PLAN.md "Package 2e"). The marine's rest pose is
+/// The marine's rest pose is
 /// <c>spplayer.md5mesh</c>; <c>mpplayer.md5mesh</c> is the same skeleton turned 90° about Z.
 /// </remarks>
 public sealed class HoldRetarget

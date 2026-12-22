@@ -75,7 +75,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	Doom3ModelParms modelParms;
 	float[] spinParms;
 
-	TimeUntil fuse;
+	/// <summary>When it goes off or goes. Synced for a new host, which goes on with it; no other client reads it.</summary>
+	[Sync( SyncFlags.FromHost )] TimeUntil Fuse { get; set; }
 	bool exploded;
 
 	/// <summary>
@@ -143,7 +144,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		projectile.LaunchOrigin = origin;
 		projectile.LaunchVelocity = projectile.Velocity;
 		projectile.DamagePower = damagePower;
-		projectile.fuse = MathF.Max( description.Fuse - fuseOffset, 0 );
+		projectile.Fuse = MathF.Max( description.Fuse - fuseOffset, 0 );
 		if ( IsSoulCube( description ) )
 			projectile.LaunchSoulCube( description, origin, rotation.Forward );
 		if ( seen )
@@ -573,7 +574,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// (the game's pass entity) and the maps' player clip (filter joints, removed with it); traces don't see it.
 	/// </summary>
 	/// <remarks>
-	/// Contact friction 0 and elasticity 1 instead of the def's 0.1 and 0.9: s&box blends a contact's values with the
+	/// Contact friction 0 and elasticity 1 instead of the def's 0.1 and 0.9: s&amp;box blends a contact's values with the
 	/// surface's (Alpha Labs 1's floor is metal, friction 0.7, elasticity 0.1), where the game uses the body's own. With the
 	/// def's values the grenade stopped dead at y 868 by 1.6 s; with these it goes as dhewm3's does, off the door, back to the
 	/// wall behind (~1.8 s, dhewm3 1.5 s) and out again (y 684-699 at the fuse, dhewm3 730). An assumption fitted to that one
@@ -619,11 +620,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( Attacker.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is { Body.PhysicsBody: { } player } )
 				yield return player;
 		}
-		foreach ( var clip in Scene.FindAllWithTag( MapBuilder.PlayerClipTag ) )
-		{
-			foreach ( var collider in clip.Components.GetAll<Collider>() )
-				if ( collider.KeyframeBody is { } clipBody ) yield return clipBody;
-		}
+		foreach ( var other in Scene.PhysicsWorld.Bodies )
+			if ( other.Component is Collider clip && clip.GameObject.Tags.Has( MapBuilder.PlayerClipTag ) ) yield return other;
 	}
 
 	void RemoveBodyFilters()
@@ -679,7 +677,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	/// <summary>
 	/// Where its models are drawn and its trail let go this frame. A proxy's position trails the host's by the network's
-	/// interpolation (round 3 measured about 0.1 s at the launch point, which is 200 units for a chaingun bullet), and the
+	/// interpolation (measured: about 0.1 s at the launch point, which is 200 units for a chaingun bullet), and the
 	/// host's moves in fixed steps: one that flies straight is placed along its launch path from when it arrived here, so the
 	/// models stay at the head of the trail, stopped short of what's in the way until its detonation (<c>Blocked</c>: the
 	/// path reached it). One trace a frame, only for one with a model or a trail; none for the rest (most bullets).
@@ -737,7 +735,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// idProjectile::Launch (gamex86.dll 0x1008F4FA..0x1008F56B, on the server): a fuse above 0 posts the detonation (with
 		// detonate_on_fuse) or the fizzle that many seconds on; a fuse of 0 or less posts "<immediateremove>" at 0 ms
 		// (0x1008F512, the event built at 0x101A5A04), so it goes at once, before it moves, without going off.
-		if ( fuse )
+		if ( Fuse )
 		{
 			if ( description.DetonateOnFuse && description.Fuse > 0 )
 				Explode( WorldPosition, Vector3.Up, null, null );
@@ -1055,7 +1053,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			var player = component.GameObject.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
 			// A player takes the game's whole amount at the skill (Doom3Vitals; the inflictor is the projectile or barrel,
 			// never the world), with selfDamageScale for their own (idPlayer's damage points; dhewm3 weapon capture, a grenade
-			// held until it goes off: 570 to the body, 532 to the head, with 20). dhewm3 (doom3-player-state, 2026-12-20):
+			// held until it goes off: 570 to the body, 532 to the head, with 20). dhewm3 (doom3-player-state):
 			// a barrel's 300 at scale 0.0732, Veteran → 510 → 37; Nightmare → 1050 → 76 (before armor).
 			float amount = player.IsValid() ? Doom3Vitals.Amount( component.GameObject, splash, scale, false, isAttacker ) : splash.Damage * scale;
 			// The game damages a player whatever the amount, and its Damage knocks the player back: direction from the

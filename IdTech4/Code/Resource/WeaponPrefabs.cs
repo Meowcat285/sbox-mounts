@@ -89,7 +89,7 @@ sealed class WeaponPrefabLoader( WeaponDescription weapon ) : ItemPrefabLoader
 
 	/// <summary>
 	/// The fists have no item and no model in the world in the game (def/weapon_fists.def: model_view only), so their icon
-	/// is drawn from their first-person model, the mount's choice (play-test fixes round 1: the tile was empty).
+	/// is drawn from their first-person model, the mount's choice (the tile would be empty).
 	/// </summary>
 	protected override string IconModel() =>
 		Host.Decls.Models.GetValueOrDefault( weapon.ViewModel ?? "" ) is { } decl ? Host.Decls.Resolve( decl ).Mesh : null;

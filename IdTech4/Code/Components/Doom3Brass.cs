@@ -36,7 +36,7 @@ public sealed class Doom3Brass : Component, Component.ICollisionListener
 	/// How many casings this machine keeps at once; the oldest goes first when a new one would pass it. The game has no
 	/// limit, but every machine makes every player's casings here. 64 is two players' sustained automatic fire (machinegun
 	/// 10 a second, chaingun one every 7 tics, each lives 3 s: ~30 per gun); 40 in the air cost ~0.16 ms of frame and
-	/// ~0.17 ms of physics step (package P3), resting ones less. 0: none are made. Declared on a component so the mount
+	/// ~0.17 ms of physics step, resting ones less. 0: none are made. Declared on a component so the mount
 	/// registers it.
 	/// </summary>
 	[ConVar( "doom3_brass_max", ConVarFlags.Saved, Min = 0, Max = 1000, Help = "How many Doom 3 shell casings this machine keeps at once (the oldest goes first); 0 makes none" )]
@@ -183,7 +183,7 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 	/// Throw out a piece of an exploding barrel (idExplodingBarrel's Killed, base gamex86.dll 0x10058d20: the debris def
 	/// made at the barrel's origin, turned to <paramref name="axis"/>, then launched). idDebris::Launch (0x1008ee40) gives
 	/// it its def's <c>velocity</c> in those axes, each part times a random 0.5 to 1.5 with <c>random_velocity</c>
-	/// (0x1008f033..0x1008f0b7), and its <c>angular_velocity</c>. dhewm3 (scratch 4c\ref\barrels): debris_barreltop2 rose at
+	/// (0x1008f033..0x1008f0b7), and its <c>angular_velocity</c>. dhewm3: debris_barreltop2 rose at
 	/// 473 u/s in its first tic, the pieces only fell, and all four went 5 s later with the barrel.
 	/// </summary>
 	internal void Launch( IdTech4Mount game, string mount, DebrisDescription debris, Vector3 origin, Rotation axis )
@@ -269,13 +269,10 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 				if ( player.Body?.PhysicsBody is { } playerBody )
 					passed.Add( playerBody );
 			}
-			foreach ( var clip in Scene.FindAllWithTag( MapBuilder.PlayerClipTag ) )
+			foreach ( var other in Scene.PhysicsWorld.Bodies )
 			{
-				foreach ( var collider in clip.Components.GetAll<Collider>() )
-				{
-					if ( collider.KeyframeBody is { } clipBody )
-						passed.Add( clipBody );
-				}
+				if ( other.Component is Collider clip && clip.GameObject.Tags.Has( MapBuilder.PlayerClipTag ) )
+					passed.Add( other );
 			}
 		}
 		foreach ( var other in passed )

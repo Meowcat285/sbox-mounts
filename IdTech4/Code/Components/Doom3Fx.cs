@@ -20,7 +20,7 @@ namespace IdTech4;
 /// mount shows a joiner the current state of longer ones too.
 /// </para>
 /// <para>
-/// Not done (nothing is drawn or done for them, see the package notes): decals (assumed not to show on the mount's surface
+/// Not done (nothing is drawn or done for them): decals (assumed not to show on the mount's surface
 /// shader with the engine's decals; not tried), the shake's push on physics objects (RadiusPush), shockwave (not in base
 /// gamex86.dll's switch), idTeleporter's teleport, binding to joints of a map's characters (the whole entity is taken, as
 /// elsewhere in the mount), and surfaces of a spectrum other than 0 (a light of another spectrum, such as the teleporter's
@@ -287,7 +287,7 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoo
 
 	/// <summary>
 	/// Its run and posted events, and the lights and models it has there, which are made again as they were. dhewm3 went on
-	/// with a running fx after a load: a light's fade, and a sound and a model that were still to come (2026-12-20). What its
+	/// with a running fx after a load: a light's fade, and a sound and a model that were still to come. What its
 	/// sounds play is the emitter's, as with any entity.
 	/// </summary>
 	void IDoom3Saved.KeepState( Doom3StateFields state )

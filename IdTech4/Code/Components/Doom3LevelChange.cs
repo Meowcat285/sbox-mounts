@@ -20,7 +20,7 @@ namespace IdTech4;
 /// command is <c>endGame</c> (Doom3.exe 0x532e90: <c>g_nightmare 1</c>, then <c>disconnect</c>). See <see cref="EndGame"/>.
 /// </para>
 /// <para>
-/// What the game carries to the next map, from dhewm3's <c>persistent_info</c> (doom3-player-state, 2026-12-18:
+/// What the game carries to the next map, from dhewm3's <c>persistent_info</c> (doom3-player-state:
 /// mars_city1 to mc_underground, alphalabs4 to enpro, delta4 to hell1 to delta5, comm1 to recycling1 to recycling2 to
 /// monorail, and Resurrection of Evil's erebus1 to erebus2): health, armor, every ammo type, weapons, the weapon in hand,
 /// items such as keycards, PDAs, videos, emails and the level triggers. Powerups end (a berserk that was on was gone on
@@ -95,7 +95,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 	/// <summary>
 	/// How near its place the host has to see a player whose client says it has arrived, and how long it waits for that at
 	/// most, in seconds: a client busy with its new map can send where its player is more than a second after saying so
-	/// (enpro, 2026-12-21).
+	/// (enpro).
 	/// </summary>
 	const float ArrivedDistance = 64;
 	const float ArrivedTime = 10;
@@ -376,8 +376,17 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 				AddSpawnPoints( world );
 		}
 		// After those, which are the map's.
-		if ( notTakenIn is not null && (!notTakenIn.IsValid() || Doom3Cleanup.TakeIn( notTakenIn )) )
+		try
+		{
+			if ( notTakenIn is not null && (!notTakenIn.IsValid() || Doom3Cleanup.TakeIn( notTakenIn )) )
+				notTakenIn = null;
+		}
+		catch ( Exception ex )
+		{
+			// Not tried again: it's Sandbox's own code by reflection, which would fail the same way every update.
 			notTakenIn = null;
+			Log.Warning( $"Doom 3: Sandbox's clean-up couldn't take in the map: {ex}" );
+		}
 		if ( (holding || changingInstance is not null) && heldSince > HoldLimit )
 		{
 			Log.Warning( "Doom 3: the next map didn't come; letting players go" );

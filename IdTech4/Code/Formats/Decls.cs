@@ -323,12 +323,11 @@ public static class DeclName
 }
 
 /// <summary>
-/// Everything that a game declares, which is parsed once it's needed.
+/// Everything that a game declares, all of it read when this is made.
 /// </summary>
 public sealed class Decls
 {
 	readonly GameFiles files;
-	readonly Dictionary<string, (string Path, int Start, int Length)> materialText = [];
 	readonly Dictionary<string, MaterialDecl> materials = [];
 	readonly Dictionary<string, Table> tables = [];
 	readonly Dictionary<string, SkinDecl> skins = [];

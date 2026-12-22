@@ -4,7 +4,7 @@ namespace IdTech4;
 
 /// <summary>
 /// The <c>map</c> part of a save: where a map is, so that it goes on from there rather than from its beginning, as dhewm3's
-/// does (2026-12-19: scripts, movers, doors, delayed triggers and light fades went on to the millisecond). Only with
+/// does (scripts, movers, doors, delayed triggers and light fades went on to the millisecond). Only with
 /// <see cref="SavesMap"/>.
 /// </summary>
 /// <remarks>
@@ -54,7 +54,7 @@ public sealed partial class Doom3SaveState
 	/// The skill the map started at, which decides what's in it (<see cref="Doom3SkillFilter"/>). A changed
 	/// <c>doom3_skill</c> counts for damage at once but for the map only when one starts, as in the game: dhewm3 loaded a
 	/// save of recycling1, started at skill 1 and saved at 3, with g_skill 3 and all 1632 entities, and a new start of the
-	/// map had 1610 (2026-12-21, and the other way round).
+	/// map had 1610 (and the other way round).
 	/// </summary>
 	internal int MapSkill { get; private set; }
 
@@ -144,7 +144,7 @@ public sealed partial class Doom3SaveState
 			["globals"] = new JsonArray( scripts.GlobalParms.Select( x => (JsonNode)x ).ToArray() ),
 			["scripts"] = threads,
 			["events"] = scripts.PostedEvents.Write( world ),
-			// The map's objectives and the PDA's mission objective (package 4d), when they aren't what a map starts with.
+			// The map's objectives and the PDA's mission objective, when they aren't what a map starts with.
 			["objectives"] = Doom3Progression.Get( Scene )?.WriteMap(),
 		};
 	}
@@ -328,8 +328,8 @@ public sealed partial class Doom3SaveState
 	/// <summary>
 	/// Unloads the map, which its MapInstance then loads again at once. A map's objects have the same ids every time, and a
 	/// client that hears in one frame that an object went and that it's there again ignores the second ("an object with
-	/// that id already exists"), so it would be left without some or all of the map's props (8 to 140 on erebus1,
-	/// 2026-12-20). So with clients the props go first, once everyone has been in for a second, and the map a second later.
+	/// that id already exists"), so it would be left without some or all of the map's props (8 to 140 on
+	/// erebus1). So with clients the props go first, once everyone has been in for a second, and the map a second later.
 	/// </summary>
 	void LoadAgain()
 	{

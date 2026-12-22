@@ -338,7 +338,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 		{
 			case "time":
 				// 0x1005af70: the time replaces the speed.
-				// A script error in the game (dhewm3, `review1\probe1`: script_error, the map stops), so the thread ends here
+				// A script error in the game (dhewm3: script_error, the map stops), so the thread ends here
 				// as other script errors end it. A time of 0 would make a move that never ends.
 				if ( call.Float( 0 ) <= 0 )
 				{
@@ -455,7 +455,7 @@ public sealed class Doom3Mover : Component, IDoom3ScriptEvents, IDoom3Activatabl
 
 	/// <summary>
 	/// Being activated (0x10061430) shows it (vfunc 0x4C) and starts it along its own curve, if it has one (0x100612C0).
-	/// dhewm3 (`review2\probes\moveract`): a hidden func_mover triggered by sys.trigger was shown, a hidden func_bobbing
+	/// dhewm3: a hidden func_mover triggered by sys.trigger was shown, a hidden func_bobbing
 	/// stayed hidden. An idElevator's activation is its own (see <see cref="Doom3Elevator"/>).
 	/// </summary>
 	public void Activate( GameObject activator )

@@ -154,7 +154,7 @@ sealed class MapBatches( IdTech4Mount mount, string prefix, List<Resource> kept 
 	/// (<paramref name="twoSided"/>, by owner in <see cref="Shadows"/>) is one plain model per material instead: a shadow view
 	/// that draws any aggregate two-sided leaves the engine's resident path for all of that view's aggregates and rebuilds
 	/// its record memo every frame (~60 MiB/s of <c>Slot[]</c> on Mars City 1's track, ~20 collections in 12 s, however few
-	/// aggregates it is), while two-sided models are drawn apart from them (S2).
+	/// aggregates it is), while two-sided models are drawn apart from them.
 	/// </summary>
 	public void Build( GameObject parent, IReadOnlyDictionary<int, int> twoSided )
 	{

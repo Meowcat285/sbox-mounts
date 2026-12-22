@@ -190,7 +190,7 @@ public sealed partial class Doom3Weapon
 	/// <summary>
 	/// The world model is posed by <see cref="Doom3WeaponWorldPose"/>: a player's from the mesh's bind pose until the script
 	/// plays something its world model has (the game plays nothing on it when it's set up, 0x100a0b90; dhewm3 in third person
-	/// draws the chaingun upright behind the hand while it's raised, `2d4\d3\raise_zoom.png`), anything else's from its idle,
+	/// draws the chaingun upright behind the hand while it's raised), anything else's from its idle,
 	/// as it has no script. A body without the marine's holds keeps the idle too: how it's turned in the hand comes from that
 	/// pose (HandTurn).
 	/// </summary>
@@ -212,7 +212,7 @@ public sealed partial class Doom3Weapon
 		pose.Spin = default;
 		// A new world model takes what's synced, without its sounds. A late joiner's weapon is disabled and holstered on its
 		// way in (which marks what's synced as seen), so a check for "never seen" would leave a late joiner's copy in its bind
-		// pose with the owner in idle (2d4 multiplayer run). On a weapon taken out again, what's synced is its lower, which no
+		// pose with the owner in idle (seen in multiplayer). On a weapon taken out again, what's synced is its lower, which no
 		// world model has but the plasma gun's (its idle file): nothing changes until the new raise arrives.
 		// The script's own machine starts it from its raise, as the game does.
 		if ( !RunsScript && !string.IsNullOrEmpty( WorldAnim ) && raisePredictedAt < 0 )
@@ -225,7 +225,7 @@ public sealed partial class Doom3Weapon
 	/// </summary>
 	/// <remarks>
 	/// On other machines, a weapon just taken out still has what was synced last time it was out (its <c>putaway</c>), or
-	/// nothing, until the owner's raise arrives, which took 130 to 280 ms on one machine (2026-12-13, host watching a client):
+	/// nothing, until the owner's raise arrives, which took 130 to 280 ms on one machine (host watching a client):
 	/// the pistol, plasma gun, BFG and soul cube were drawn in their bind pose meanwhile. The game plays <c>raise</c> on the
 	/// world model from the Raise state's first frame (dhewm3 doom3-mp-run, the server's records of a client: world_anim
 	/// "raise" frame 1 with the weapon's Raise). The Raise of every base weapon script, the double-barrel's and the grabber's

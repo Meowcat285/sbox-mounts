@@ -790,7 +790,7 @@ public abstract class IdTech4Mount : BaseGameMount
 			var title = decl is null ? null : Decls.ValueOf( decl, "devname" ) ?? Decls.ValueOf( decl, "name" );
 			title = Localize( title );
 			// Those that aren't played: tests, and what holds the model of the PDA. Also those of the game this one is a mod of
-			// (Resurrection of Evil's mount has base's maps), which that game's mount lists (user, 2026-12-06); they still
+			// (Resurrection of Evil's mount has base's maps), which that game's mount lists; they still
 			// load by path.
 			var flags = decl is null || Files.ArchiveOf( path ) < ownArchives ? ResourceFlags.DeveloperOnly : default;
 			context.Add( ResourceType.Scene, $"maps/{name}", new MapLoader( name, title ) { Flags = flags } );
@@ -1055,7 +1055,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		// By the shader's path: by its name alone it's the error shader until something else has loaded it.
 		var material = Material.Create( $"mount://{Ident}/{decl.Name}.vmat", "shaders/sky.shader" );
 		// The faces' bytes are the game's gamma colours. The shader's default format (HDR) reads its texture as linear,
-		// which draws the sky pale (each texel shown as itself to the power 1/2.2, package F8); its 8-bit RGB format reads
+		// which draws the sky pale (each texel shown as itself to the power 1/2.2); its 8-bit RGB format reads
 		// it through the texture's sRGB view, so a texel is shown as the game shows it.
 		material.SetFeature( "F_TEXTURE_FORMAT2", 1 );
 		material.Set( "g_tSkyTexture", texture );
@@ -1134,5 +1134,10 @@ public abstract class IdTech4Mount : BaseGameMount
 		Props = null;
 		noFalloff = null;
 		black = null;
+		LiveMaterial.Forget( this );
+		Doom3ParticleDraw.Forget();
+		Doom3BeamDraw.Forget( this );
+		Doom3Holds.Forget( this );
+		Doom3Weapon.ForgetFiles();
 	}
 }

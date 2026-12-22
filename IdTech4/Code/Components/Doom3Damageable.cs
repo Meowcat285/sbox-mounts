@@ -11,7 +11,7 @@ namespace IdTech4;
 /// </summary>
 /// <remarks>
 /// <para>
-/// From base gamex86.dll (read), with a dhewm3 run of each rule (scratch 4c\ref: barrels and moveables traces):
+/// From base gamex86.dll (read), with a dhewm3 run of each rule (barrels and moveables traces):
 /// </para>
 /// <list type="bullet">
 /// <item>Damage (idEntity::Damage 0x1001ec40, idMoveable's and idBarrel's): only with takedamage, which every moveable
@@ -35,7 +35,8 @@ namespace IdTech4;
 /// <item>idMoveable::Collide (0x10057a60), every class's: with <c>def_damage</c> and its damage on (<c>damageWhenActive</c>
 /// turns it off at spawn, script <c>enableDamage</c> sets it), what it hits faster than <c>minDamageVelocity</c> along the
 /// contact normal (100, RoE 300) takes that def at a scale of sqrt((v - min) / (max - min)), 1 past
-/// <c>maxDamageVelocity</c> (200, RoE 700), at most once a second.</item>
+/// <c>maxDamageVelocity</c> (200, RoE 700), at most once a second. Here
+/// the speed is the contact's, how fast the two meet, not the moveable's own.</item>
 /// </list>
 /// </remarks>
 public sealed class Doom3Damageable : Component, Component.IDamageable, Component.ICollisionListener, IDoom3Saved

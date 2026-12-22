@@ -37,7 +37,7 @@ public static class IdTech4Resources
 public abstract class WeakLoader<T> : ResourceLoader<IdTech4Mount> where T : Resource
 {
 	// What was last found, which has to last until the engine has found it as well.
-	static T found;
+	[SkipHotload] static T found;
 
 	WeakReference<T> loaded;
 

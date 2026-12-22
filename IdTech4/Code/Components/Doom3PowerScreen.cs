@@ -21,7 +21,7 @@ namespace IdTech4;
 /// and tonemap, on the HDR frame clamped to 1, the trail comes out in another space than the game's, and the auto exposure
 /// answers the darkened edges by brightening the frame: berserk's edge came out (168, 40, 28) over a grey of 117 that way,
 /// where the game's is a muted red ((113, 40, 40) at 1.5 s, (106, 69, 69) at 2.5 s, doom3-screen-fx-capture); after the
-/// tonemap it's (128, 65, 63) and (129, 71, 69) (2026-12-13).
+/// tonemap it's (128, 65, 63) and (129, 71, 69).
 /// </para>
 /// </remarks>
 sealed class Doom3PowerScreen : IDisposable
@@ -117,7 +117,7 @@ sealed class Doom3PowerScreen : IDisposable
 
 		// The accumulation moves on once per game frame, which the game draws at most 60 times a second: each pass rotates,
 		// scales and tints the trail by a fixed step, so stepping every frame at a higher frame rate smears several times faster
-		// than the game (seen against doom3-screen-fx-capture, 2026-12-13). Between steps the last accumulation is drawn again.
+		// than the game (seen against doom3-screen-fx-capture). Between steps the last accumulation is drawn again.
 		double now = RealTime.NowDouble;
 		if ( clearAccum || now - lastStep >= StepSeconds || now < lastStep )
 		{

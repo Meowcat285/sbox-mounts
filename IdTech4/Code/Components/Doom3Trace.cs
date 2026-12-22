@@ -22,7 +22,7 @@ namespace IdTech4;
 /// with <c>SOLID</c> in the scripts' masks. The world's player clip brushes are in its one collision model, so a solid mask
 /// hits them too, which the game's <c>MASK_SOLID</c> wouldn't. The pass entity's own colliders are skipped, not those of
 /// what's bound to it. A hit's entity is the map entity that the collider belongs to (the worldspawn for the world); a
-/// player, which isn't one of the mount's entities, gives null (the game gives the player). Joints and bodies are never
+/// player gives that player's script entity (<c>$player1</c> and on), as the game gives the player. Joints and bodies are never
 /// reported: the mount's animated entities have no colliders. A null pass entity is taken as none (the game ends the thread:
 /// "Entity not found for event 'tracePoint'").
 /// </para>

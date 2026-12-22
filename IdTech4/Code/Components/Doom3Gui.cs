@@ -439,7 +439,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 		root.Style.PointerEvents = PointerEvents.None;
 		// Known difference: the UI blends in linear space and Doom 3 in gamma space, so dark overlays let more through
 		// here (edges and dark bands of screens are lighter than in dhewm3). "isolation: isolate" blends in gamma
-		// space, but its layer came out a gamma step too dark (2026-12 engine), so it isn't used.
+		// space, but its layer came out a gamma step too dark, so it isn't used.
 		parent.AddChild( root );
 		desktop = GuiPanel.Create( Gui.Desktop, resources );
 		root.AddChild( desktop );

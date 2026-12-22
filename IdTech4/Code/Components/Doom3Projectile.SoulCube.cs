@@ -24,7 +24,7 @@ namespace IdTech4;
 /// <para>KillTarget: speed × 0.65, on its way back from then; with an actor as its enemy, the smoke of the kill
 /// (<c>smoke_kill</c>) for 1.5 s at its centre, the enemy's health given to the owner's health pool (unless the enemy is a
 /// <c>boss</c>; see <see cref="Doom3SoulCube"/>), <c>def_damage</c> to the enemy and <c>snd_explode</c>.</para>
-/// <para>What an actor and an enemy are: Doom 3's monsters wait for Phase 5; until then Sandbox's NPCs stand in for them
+/// <para>What an actor and an enemy are: Doom 3's monsters aren't in the mount yet; until then Sandbox's NPCs stand in for them
 /// (<see cref="IsActor"/>, <see cref="SeekPoint"/>, <see cref="EnemyWithMostHealth"/>), an assumption, not the game.</para>
 /// </remarks>
 public sealed partial class Doom3Projectile
@@ -110,7 +110,7 @@ public sealed partial class Doom3Projectile
 		return EnemyWithMostHealth( Scene, Attacker );
 	}
 
-	/// <summary>Whether something is an actor (idActor). Stand-in until Phase 5: a Sandbox NPC that's alive.</summary>
+	/// <summary>Whether something is an actor (idActor). Stand-in until there are monsters: a Sandbox NPC that's alive.</summary>
 	static bool IsActor( GameObject go ) => go.IsValid() && go.Components.Get<BaseNpc>() is { Health: > 0 };
 
 	/// <summary>Whether an actor is on another side than the owner (the game's team). Stand-in: an NPC hostile to it.</summary>

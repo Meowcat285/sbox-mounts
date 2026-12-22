@@ -4,8 +4,8 @@ namespace IdTech4;
 
 /// <summary>
 /// What Resurrection of Evil's artifact powers do besides their time, from d3xp's gamex86.dll: berserk (0) and invulnerability (4)
-/// as the artifact's active2/active3 and charged passive give them, and helltime (5) without its slowed world (user,
-/// 2026-12-13: no slow-mo in single or multiplayer). Which powers are on comes from the artifacts' synced
+/// as the artifact's active2/active3 and charged passive give them, and helltime (5) without its slowed world
+/// (no slow-mo in single or multiplayer). Which powers are on comes from the artifacts' synced
 /// <see cref="Doom3Weapon.PowerupsOn"/>, so the host, the owner and late joiners agree without clocks.
 /// </summary>
 /// <remarks>

@@ -3,9 +3,9 @@ using System.Text.Json.Nodes;
 namespace IdTech4;
 
 /// <summary>
-/// What the players of a session have found, shared by all of them (user, 2026-12-11: progression belongs to the session,
+/// What the players of a session have found, shared by all of them (progression belongs to the session,
 /// not to whoever picked it up): the PDAs (<c>pda</c> decl names, in the order they were found), the video disks
-/// (<c>video</c> decls) and, for Phase 4, emails given apart from a PDA and the objectives. The host owns it and sends the
+/// (<c>video</c> decls) and, for <c>idTarget_GiveEmail</c>, emails given apart from a PDA and the objectives. The host owns it and sends the
 /// whole of it to everyone whenever it changes, and to a client with the state it asks for (<see cref="Doom3EntitySync"/>),
 /// which it does on a Doom 3 map and, on any other, once the host has a Doom 3 weapon such as the PDA. What each player's
 /// PDA screen shows of it (page, selection, what's been read, playback) is that player's own (<see cref="Doom3Pda"/>).
@@ -30,11 +30,11 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 	/// <summary>The video disks found, by <c>video</c> decl name.</summary>
 	public IReadOnlyList<string> Videos => videos;
 
-	/// <summary>For Phase 4 (<c>idTarget_GiveEmail</c>): emails given apart from a PDA, by <c>email</c> decl name. Nothing writes it yet.</summary>
+	/// <summary>For <c>idTarget_GiveEmail</c>: emails given apart from a PDA, by <c>email</c> decl name. Nothing writes it yet.</summary>
 	public IReadOnlyList<string> Emails => emails;
 
 	/// <summary>
-	/// The map's current objectives (the objective items, package 4d): title, text and the screenshot's image, in the order
+	/// The map's current objectives (the objective items): title, text and the screenshot's image, in the order
 	/// given. They're the map's, not the session's: the game's list is the player's (+0x1400), which no persistent key
 	/// carries to the next map, so a new map starts with none (<see cref="MapStarted"/>), and saves keep them with the map.
 	/// </summary>
@@ -195,7 +195,7 @@ public sealed class Doom3Progression : GameObjectSystem<Doom3Progression>
 		Set( pdas, "pdas" );
 		Set( videos, "videos" );
 		Set( emails, "emails" );
-		// A session part's "objectives" (saves before package 4d, where nothing wrote any) is left: they come with the map.
+		// A session part's "objectives" (older saves, where nothing wrote any) is left: they come with the map.
 		Changed();
 	}
 

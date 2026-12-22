@@ -124,7 +124,7 @@ public sealed partial class Doom3Weapon : ITorsoWorld
 	/// world weapon): unless <c>g_showPlayerShadow</c> (default 0) or <c>pm_thirdPerson</c> is set, they suppress their
 	/// shadow in the owner's view. The holds raise the body's arms to the marine's aim, in front of the eye, and the engine's
 	/// first person shadow copies of them (PlayerController.CastShadowsInFirstPerson) put the view model in their shadow:
-	/// lit only by the ambient, it was much darker than before the holds (222cd94a, the user's 2026-12-13 report). The engine
+	/// lit only by the ambient, it was much darker than without the holds. The engine
 	/// setting does only the viewer's own view; other players' bodies keep their shadows, as in the game.
 	/// </summary>
 	void ClaimOwnShadow()

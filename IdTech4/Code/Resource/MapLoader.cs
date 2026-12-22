@@ -1408,7 +1408,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// </summary>
 	/// <remarks>
 	/// Without it such a model draws with the default parms until something changes them at run time, e.g. a door's lock
-	/// light (<c>doorlocklightg</c>, green when parm 7 is 1) red where the game draws it green (package D1). Not material
+	/// light (<c>doorlocklightg</c>, green when parm 7 is 1) red where the game draws it green. Not material
 	/// overrides by the parms' names: the scene is saved and loaded again, and finds overrides by name, which the mount only
 	/// knows for the declared materials.
 	/// </remarks>
@@ -1453,7 +1453,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			// can't be known when the map is built (ShadowFaces only looks at the map's lights, for what stays put). From one
 			// face, a light inside it lights both sides: fx/teleporter's lights/squareblast at func_door_161's origin (Alpha
 			// Labs 1; that door is a model, see AddModelEntity) lit the whole room in front of the shut door, which dhewm3
-			// leaves dark there (package P2 close-out).
+			// leaves dark there.
 			if ( !isStatic && surfaces.Any( x => CastsShadows( x.Material ) ) )
 				renderer.RenderType = ShadowsOf( true, true );
 		}
@@ -1606,7 +1606,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// Mars City 1's lounge (dhewm3, light_4833 alone, its point 1500 units out behind the window wall, where the map has no
 	/// faces that face it) has its walls and the window pillars' room faces dark and its floor lit only through the windows.
 	/// The engine's shadow maps draw only the faces that face the light unless told to draw both, which lets that light
-	/// through those walls (F6). Both faces cost the engine (S2), so only what <see cref="ShadowFaces"/> finds needs them gets them.
+	/// through those walls. Both faces cost the engine (see <see cref="ShadowFaces"/>), so only what <see cref="ShadowFaces"/> finds needs them gets them.
 	/// </summary>
 	internal static ModelRenderer.ShadowRenderType ShadowsOf( bool casts, bool twoSided ) =>
 		!casts ? ModelRenderer.ShadowRenderType.Off
@@ -1896,8 +1896,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		light.LightColor = new Color( Linear( color.x ), Linear( color.y ), Linear( color.z ) );
 		// Ambient lights cast none in the game, as fog and blend lights don't.
 		light.Shadows = kind == LightKind.Normal && !entity.Bool( "noshadows" );
-		// Soft shadows, the engine's default (user, 2026-12-09). The game's stencil shadows are sharp-edged, and F3 made map
-		// lights hard to match (re-shot pairs moved toward the game on 11 of 13), but the user prefers the engine's softness.
+		// Soft shadows, the engine's default, by choice: the game's stencil shadows are sharp-edged, and hard ones came closer to
+		// its pictures (11 of 13 compared).
 		var (image, falloff) = RecordImages( material, isProjected );
 		var (matrixS, matrixT) = Doom3LightRecord.MatrixOf( lightStage, 0, spawnParms );
 		int repeat = Doom3LightRecord.RepeatOf( lightStage, material );

@@ -80,6 +80,14 @@ public static class Doom3Holds
 	static readonly Dictionary<IdTech4Mount, HoldRetarget> retargets = [];
 	static Skeleton skeleton;
 
+	/// <summary>A mount's holds go, as it's shut down.</summary>
+	internal static void Forget( IdTech4Mount mount )
+	{
+		foreach ( var key in sets.Keys.Where( x => x.Item1 == mount ).ToArray() )
+			sets.Remove( key );
+		retargets.Remove( mount );
+	}
+
 	/// <summary>The marine model whose animations are used: <c>player_doommarine</c>'s.</summary>
 	static ModelDecl MarineModel( IdTech4Mount game ) =>
 		game.Decls.Entities.GetValueOrDefault( "player_doommarine" ) is { } player && game.Decls.ValueOf( player, "model" ) is { } name

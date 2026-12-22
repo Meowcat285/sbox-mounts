@@ -62,7 +62,7 @@ public sealed partial class ScriptRuntime
 		{
 			// Runs nest when a thread starts another (the thread statement runs it at once) or an event runs a script (a signal,
 			// a trigger's call, a weapon's OwnerDied): `void f() { thread f(); }` nests without end. The game has no guard
-			// there: dhewm3 (`review2\probes\m4thread`) died with no error after 33,900 nested threads. A stack overflow kills
+			// there: dhewm3 died with no error after 33,900 nested threads. A stack overflow kills
 			// s&box and can't be caught, so the run that goes too deep fails as a script error and the ones it nests in carry
 			// on, with a fixed limit so every machine fails at the same place, and the engine's stack check behind it.
 			if ( executeNesting > NestingLimit )

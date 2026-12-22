@@ -87,7 +87,7 @@ public static class PlayerItems
 	/// <summary>The player's health and stamina caps that Give checks: the inventory's maxHealth (player.def "maxhealth" 100) and 100.</summary>
 	public const int MaxStamina = 100;
 
-	/// <summary>The game's armor cap: player.def <c>maxarmor</c>. The mount caps at Sandbox's MaxArmour instead (the user's decision).</summary>
+	/// <summary>The game's armor cap: player.def <c>maxarmor</c>. The mount caps at Sandbox's MaxArmour instead.</summary>
 	public const int GameMaxArmor = 125;
 
 	/// <summary>

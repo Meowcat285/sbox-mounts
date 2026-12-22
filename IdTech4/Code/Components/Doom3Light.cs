@@ -266,7 +266,7 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 
 	/// <summary>
 	/// Lists the scene's map lights by where their colour comes from (see <see cref="ColorSource"/>), with how many differ
-	/// from <c>_color</c> as it was used before package 2 (Linear of it), leaving out those that are off.
+	/// from plain <c>_color</c> (Linear of it), leaving out those that are off.
 	/// </summary>
 	[ConCmd( "doom3_lights", Help = "Count the Doom 3 map lights by where their colour comes from" )]
 	static void PrintLights()
@@ -963,7 +963,7 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 	/// A light's colour from its stage (its material's first stage with an image): the stage's red, green and blue
 	/// expressions worked out with the light's parms, or black when its condition is 0, or parms 0 to 2 for a material
 	/// without one. That the game lights with the stage's colour rather than <c>_color</c> was checked by picture (a dhewm3
-	/// reference shot of a light whose material has a constant colour, see the package 2 notes); where Doom3.exe reads the
+	/// reference shot of a light whose material has a constant colour); where Doom3.exe reads the
 	/// light stage's colour registers wasn't found (EvaluateRegisters is 0x485ae0).
 	/// </summary>
 	internal static Vector3 StageColor( MaterialStage stage, float seconds, IReadOnlyList<float> p, IReadOnlyList<float> globals = null, float sound = 1 )
@@ -1152,7 +1152,7 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 
 	/// <summary>
 	/// Once something has changed it, all of it. A fade goes on by the game clock. dhewm3 kept the level, parms and fades
-	/// over a save, and a light that had broken didn't break again (2026-12-20).
+	/// over a save, and a light that had broken didn't break again.
 	/// </summary>
 	void IDoom3Saved.KeepState( Doom3StateFields state )
 	{

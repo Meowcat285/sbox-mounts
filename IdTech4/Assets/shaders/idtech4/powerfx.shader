@@ -90,7 +90,7 @@ float2 Uv( float2 st ) { return float2( st.x, 1.0 - st.y ); }
 // wasn't checked; it only enters cr_capture's alpha, times 0.05)
 float4 Frame( float2 st ) { return float4( saturate( ToGamma( g_tFrame.SampleLevel( g_sBilinearClamp, Uv( st ), 0 ).rgb ) ), 1.0 ); }
 // _accum read with alpha 1: the game's copy of the framebuffer into it keeps no alpha. Taken from the game's own frames
-// (doom3-screen-fx-capture, RoE invulnerability, 2026-12-13): the trail fills every edge of the screen around the clear oval,
+// (doom3-screen-fx-capture, RoE invulnerability): the trail fills every edge of the screen around the clear oval,
 // which only happens if ac_capture's and ac_draw's first stage ("blend blend" with _accum, alpha 1) cover what's under
 // them everywhere. Read with the alpha the accumulation was written with (0 at the edges, where the mask is 0), the
 // edges show the plain frame, and the unscaled accumulation left in the bottom-left corner shows through as a ghost.

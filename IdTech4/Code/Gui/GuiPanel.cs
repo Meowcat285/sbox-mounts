@@ -128,7 +128,7 @@ public class GuiPanel : Panel
 				// The shear matrix (0x544b6e..0x544be5) has shear's x at row 0, column 1 and its y at row 1, column 0, and
 				// points are row vectors: x' = x + shear.y * y, y' = y + shear.x * x. So shear.y slants the window across (as
 				// hud.gui's "shear 0, -0.33" italics), the UI's skew x, and shear.x slants it down, the UI's skew y. Seen in
-				// dhewm3: the HUD's air and radio text lean like italics and stay level (package 4d).
+				// dhewm3: the HUD's air and radio text lean like italics and stay level.
 				if ( now.Item2 != 0 || now.Item3 != 0 )
 					built.AddSkew( MathF.Atan( now.Item3 ).RadianToDegree(), MathF.Atan( now.Item2 ).RadianToDegree(), 0 );
 				if ( now.Item1 != 0 )

@@ -14,7 +14,7 @@ namespace IdTech4;
 /// after the view leaves it (0x10071f33).</item>
 /// <item>Weapon_GUI (0x1007a2d0): in the game, while one is focused, attack doesn't fire the weapon but presses and
 /// releases the GUI's first mouse button. Here Sandbox's use key presses it instead, as Sandbox's own world panels are
-/// used, and attack stays the weapon's (user, 2026-12-09).</item>
+/// used, and attack stays the weapon's.</item>
 /// </list>
 /// </remarks>
 public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.INetworkListener

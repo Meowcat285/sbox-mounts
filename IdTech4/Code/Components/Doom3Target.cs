@@ -20,7 +20,7 @@ namespace IdTech4;
 /// <item><c>idTarget_CallObjectFunction</c> (0x10099d90): every target with a script object runs that object's
 /// function named by the <c>call</c> key on itself, at once (idThread::Start). Targets without an object are skipped.</item>
 /// <item><c>idTarget_EndLevel</c> and <c>idTarget_LevelTrigger</c>: see <see cref="Doom3LevelChange"/>.</item>
-/// <item>The HUD's and the PDA's (package 4d): <c>idObjective</c>, <c>idObjectiveComplete</c>,
+/// <item>The HUD's and the PDA's: <c>idObjective</c>, <c>idObjectiveComplete</c>,
 /// <c>idTarget_SetPrimaryObjective</c> and <c>idTarget_Tip</c>, see each one's method or case and <see cref="Doom3Hud"/>.</item>
 /// <item>The player's (<c>idTarget_EnableLevelWeapons</c>, <c>_RemoveWeapons</c>, <c>_GiveEmail</c>, <c>_GiveSecurity</c>,
 /// <c>_EnableStamina</c>): nothing, as the host game's player has none of that.</item>
@@ -160,7 +160,7 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 	/// <summary>
 	/// idObjectiveComplete (0x1004b0f0): nothing until an objective has enabled it (its spawn sets <c>objEnabled</c> 0). With
 	/// <c>inv_objective</c>, the first of the map's objectives with its title goes and every player's HUD shows it done. The
-	/// item that its <c>remove</c> key names isn't taken from anyone (inventory items are package 4e's). It goes as an
+	/// item that its <c>remove</c> key names isn't taken from anyone (the mount has no inventory items yet). It goes as an
 	/// objective does.
 	/// </summary>
 	void CompleteObjective( Doom3Entity entity, Doom3ScriptSystem scripts )

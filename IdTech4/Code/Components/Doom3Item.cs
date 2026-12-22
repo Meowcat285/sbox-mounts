@@ -10,7 +10,7 @@ namespace IdTech4;
 /// <c>inv_*</c> key of the item goes to the player and the item is taken when any of them gave something (idPlayer::GiveItem
 /// base gamex86.dll 0x10080cb0, idPlayer::Give 0x10080ad0, idInventory::Give 0x1007efe0; see <see cref="PlayerItems"/>).
 /// Health is capped by the player's MaxHealth, as the game caps it by maxhealth (100); armor by Sandbox's MaxArmour (100)
-/// where the game's is 125 (the user's choice: Sandbox's armour); air goes to <see cref="Doom3Air"/>.
+/// where the game's is 125; air goes to <see cref="Doom3Air"/>.
 /// <para>
 /// When it's touched: idItem's trigger is the entity's own box (<c>size</c> or <c>mins</c>/<c>maxs</c>), or a cube of
 /// ±<c>triggersize</c> about its origin when that's set (idItem::Spawn 0x1004a3f6); idMoveableItem's is that cube with
@@ -54,7 +54,7 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 	/// <summary><c>triggerFirst</c>: being activated lets it be touched.</summary>
 	[Property] public bool TriggerFirst { get; set; }
 
-	/// <summary>Its <c>inv_name</c> and <c>inv_icon</c>, for the HUD's pickup notice (package 4d).</summary>
+	/// <summary>Its <c>inv_name</c> and <c>inv_icon</c>, for the HUD's pickup notice.</summary>
 	[Property] public string InvName { get; set; }
 	[Property] public string InvIcon { get; set; }
 

@@ -145,8 +145,6 @@ float4 g_vHaze < Default4( 0.0, 0.0, 0.0, 0.0 ); UiGroup( "Doom 3,10/70" ); >;
 	// The mount's copy of what the camera drew before the haze (Doom3FogLights.cs, Doom3ParticleDraw.cs)
 	Texture2D g_tFrameCopy < Attribute( "Doom3FrameCopy" ); SrgbRead( false ); >;
 #endif
-// Kept by the mount for materials made before this shader; the stages are blended in full here
-float g_flBlendsAlpha < Default( 0.0 ); UiGroup( "Doom 3,10/71" ); >;
 
 // The game's framebuffer was gamma, and its numbers are too: the bytes it wrote are what was shown. The engine encodes what
 // it draws as sRGB on the way out (piecewise: linear below 0.0031308), so colours are turned linear by the exact inverse,

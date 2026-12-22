@@ -318,7 +318,7 @@ public sealed class GuiWindow : IGuiScope
 	/// <c>onTime</c>, and no expressions to work out. Two flags it also checks (0x180) aren't set by anything in a file.
 	/// Not checked: whether <c>onNamedEvent</c> counts (here a window with one isn't simple), and which values count as
 	/// expressions (here anything but a constant or one variable). Only a <c>windowDef</c> can be one: the other kinds are
-	/// their own classes, and a <c>listDef</c> with no scripts still takes clicks in dhewm3 (test GUI scroll.gui's L2).
+	/// their own classes, and a <c>listDef</c> with no scripts still takes clicks in dhewm3 (a test GUI).
 	/// </summary>
 	internal bool IsSimple => isSimple ??= Decl.Kind == "windowdef" && Children.Count == 0 && Decl.Events.Count == 0 && Decl.NamedEvents.Count == 0
 		&& Decl.Timeline.Count == 0 && !Decl.Properties.Any( x => x.Value.Parts.Any( p => p is not (GuiExpression.Constant or GuiExpression.Variable) ) );
@@ -666,8 +666,8 @@ public sealed class GuiWindow : IGuiScope
 	/// From UpdateList (0x537c20), which runs when it's activated and when the game changes the state: the scroll bar can
 	/// go as far as shows the last row at the bottom plus one more (0 with them all shown), and keeps its place, but for
 	/// going past the last row. When the state gives it another selection, a selection further down than the rows shown
-	/// puts the top row half the rows shown above it, and any other the top row at the top. That's what dhewm3 does (test
-	/// GUI scroll.gui with 6 and 4 rows shown and selections 3 to 14; it isn't redone after the scroll bar moves), but it
+	/// puts the top row half the rows shown above it, and any other the top row at the top. That's what dhewm3 does (a test
+	/// GUI with 6 and 4 rows shown and selections 3 to 14; it isn't redone after the scroll bar moves), but it
 	/// wasn't found in Doom3.exe's list code.
 	/// </summary>
 	internal void UpdateList()

@@ -108,7 +108,7 @@ public sealed partial class Doom3Weapon
 
 	/// <summary>
 	/// Picking the PDA up gives the session the personal PDA (the game's <c>give pda</c>, GivePDA with no name), so that its
-	/// screen has its own entry; a map's <c>idPDAItem</c> will give its own (Phase 4). On the host, which owns the store.
+	/// screen has its own entry; a map's <c>idPDAItem</c> will give its own. On the host, which owns the store.
 	/// </summary>
 	void GivePersonalPda()
 	{

@@ -16,7 +16,7 @@ namespace IdTech4;
 /// </para>
 /// <para>
 /// On other maps the engine's surfaces are mapped by <see cref="Types"/>, chosen for the mount since Doom 3 has nothing for
-/// some of them; none ricochets (the user's choice, 2026-12-10). A surface that isn't listed (another package's) is
+/// some of them; none ricochets. A surface that isn't listed (another package's) is
 /// matched by words in its name, then by its base surface's, and if nothing matches it's taken to say nothing: none,
 /// which the game treats as metal for effects and sounds.
 /// </para>

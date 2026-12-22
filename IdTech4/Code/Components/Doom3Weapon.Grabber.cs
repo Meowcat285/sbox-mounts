@@ -31,12 +31,12 @@ namespace IdTech4;
 /// <item>StartDrag (0x1004CB60..) turns its gravity off (vfuncs 0x9C/0x98, restored at the end), its contents to none and
 /// its clip mask to 0x101.</item>
 /// </list>
-/// Measured in dhewm3 -game d3xp against moveable_cartonbox1 150 units ahead (doom3-physics-trace, scratch
-/// p2close5\grab): gravity 0 while held; the force records match the law above (d 88: mass × 45035); pulled in within
+/// Measured in dhewm3 -game d3xp against moveable_cartonbox1 150 units ahead (doom3-physics-trace):
+/// gravity 0 while held; the force records match the law above (d 88: mass × 45035); pulled in within
 /// about 14 tics (peak 1269 units/s); with random motion it wanders 1-6 units round the hold point and turns slowly
 /// (1-3 rad/s); the shake's impulses ±360..450 from 2.4 s; dropped with its velocity zeroed and its spin kept; thrown by
 /// an impulse of 1000 × mass along the view at its origin (the carton's bottom), which adds to its velocity and sets it
-/// spinning (10-19 rad/s). Monsters and projectiles (caught and turned back) wait for Phase 5: they aren't grabbed.
+/// spinning (10-19 rad/s). Monsters and projectiles (which the game catches and turns back) aren't grabbed yet.
 /// <para>
 /// Here the same on s&amp;box physics, at its fixed step (50 Hz) rather than the game's 60: the halving and the shake's
 /// impulses are per step, the halving scaled to the step's length.
@@ -67,8 +67,8 @@ public sealed partial class Doom3Weapon
 	/// After it lets go, a second when it answers 3 and takes nothing: StopDrag (0x1004BF70) keeps the time at +0x3B4
 	/// (0x1004C3D6), and Update's first test (0x1004D1D9) returns 3 while the time is under that + 1000 (the float at
 	/// 0x101CD49C, read from the dll). Update's own let-go when its first argument is set (0x1004DD04; the grabber turned
-	/// off, inferred) sets it to the time − 1000 when its second is too, so no wait follows that. dhewm3 -game d3xp
-	/// (playtest2 dh\spinrel_out): the crosshair from the tic the button was let go, with the thrown box still under it.
+	/// off, inferred) sets it to the time − 1000 when its second is too, so no wait follows that. dhewm3 -game d3xp:
+	/// the crosshair from the tic the button was let go, with the thrown box still under it.
 	/// </summary>
 	const int GrabCooldownMs = 1000;
 
@@ -214,7 +214,7 @@ public sealed partial class Doom3Weapon
 	static bool Grabbable( Rigidbody body )
 	{
 		var root = body.GameObject;
-		// Monsters, players and projectiles wait for Phase 5; carried items aren't loose.
+		// Monsters, players and projectiles aren't grabbed yet; carried items aren't loose.
 		if ( root.Components.GetInAncestorsOrSelf<PlayerController>() is not null || root.Components.GetInAncestorsOrSelf<Sandbox.Npcs.BaseNpc>() is not null
 			|| root.Components.Get<Doom3Projectile>() is not null || root.Components.Get<BaseInventoryItem>() is { Inventory: not null } )
 			return false;

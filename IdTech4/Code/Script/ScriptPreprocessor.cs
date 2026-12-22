@@ -292,7 +292,7 @@ public sealed class ScriptPreprocessor
 	}
 
 	/// <summary>
-	/// <c>*</c> and <c>/</c> before <c>+</c> and <c>-</c>: dhewm3 (`review2\probes\preif`) took <c>#if 2 + 3 * 4 == 14</c>
+	/// <c>*</c> and <c>/</c> before <c>+</c> and <c>-</c>: dhewm3 took <c>#if 2 + 3 * 4 == 14</c>
 	/// and <c>#if 8 - 4 / 2 == 6</c> as true. Left to right they'd be 20 and 2.
 	/// </summary>
 	static float Product( List<ScriptToken> t, ref int p )

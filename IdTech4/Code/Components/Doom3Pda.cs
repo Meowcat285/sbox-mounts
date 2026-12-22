@@ -11,8 +11,7 @@ namespace IdTech4;
 /// <list type="bullet">
 /// <item>Drawn full screen, not on the view model: while it's open, idPlayerView::SingleView (0x10088170) draws only the
 /// PDA's GUI (0x10088281) and skips the world, the view weapon and the HUD. Here it's a screen panel over everything, the
-/// 640 by 480 GUI kept at 4:3 in the middle with black either side, as dhewm3 draws it on wide screens (the user's
-/// choice, 2026-12-11).</item>
+/// 640 by 480 GUI kept at 4:3 in the middle with black either side, as dhewm3 draws it on wide screens.</item>
 /// <item>Its input is the game's Weapon_GUI (0x1007a2d0) and Think (0x10083b58, 0x100838a9): mouse movement moves its
 /// cursor, the attack button clicks (mouse1 down and up), the player doesn't move and the view doesn't turn
 /// (UpdateViewAngles 0x10072c20). Sandbox's use clicks too (as world GUIs are clicked since G1). ESC closes it before
@@ -85,7 +84,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	bool buttonDown, button2Down;
 
 	/// <summary>
-	/// The keyboard's keys that the PDA's windows take, by their s&box key names: a list's up and down arrows and page up
+	/// The keyboard's keys that the PDA's windows take, by their s&amp;box key names: a list's up and down arrows and page up
 	/// and down, an edit field's Ctrl with the up and down arrows. The others (left, right, Home, End) only move an edit
 	/// field's text cursor, which a read-only one doesn't keep.
 	/// </summary>
@@ -535,7 +534,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	}
 
 	/// <summary>
-	/// The objectives (0x10070a50): the map's, as the objective items give them (package 4d), and the mission objective,
+	/// The objectives (0x10070a50): the map's, as the objective items give them, and the mission objective,
 	/// which idTarget_SetPrimaryObjective sets on the player's PDA GUI (0x10099b10).
 	/// </summary>
 	void UpdateObjectives()

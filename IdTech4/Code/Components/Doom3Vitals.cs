@@ -7,7 +7,7 @@ namespace IdTech4;
 /// Players' health as the game handles it, on the host: the skill level, how much a damageDef takes from a player
 /// (<see cref="PlayerDamage"/>, with the game's dynamic protection), Nightmare's health drain and the skill's health floor at
 /// a level's start. Health and armour themselves are Sandbox's player's (<see cref="IDamageable"/>); armour absorbs by
-/// Sandbox's rule (the user's decision, 2026-12-20), not the game's (<see cref="PlayerDamage.ArmorSave"/>, for the record).
+/// Sandbox's rule, not the game's (<see cref="PlayerDamage.ArmorSave"/>, for the record).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -17,7 +17,7 @@ namespace IdTech4;
 /// <para>
 /// <b>Dynamic protection</b> (<c>g_useDynamicProtection</c>, default 1, which the mount always has; see
 /// <see cref="PlayerDamage.DynamicProtection"/>): the game has one <c>g_damageScale</c> for its one player; here each player
-/// has their own. The game applies it after armor; here before Sandbox's armour. dhewm3 (doom3-player-state, 2026-12-20):
+/// has their own. The game applies it after armor; here before Sandbox's armour. dhewm3 (doom3-player-state):
 /// standing in comm1's trigger_hurt_7 at Marine, 14 of damage_triggerhurt_15's 15 every second, eight times.
 /// </para>
 /// <para>
@@ -83,8 +83,8 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 
 	/// <summary>
 	/// On the host, as a hit is dealt: the health a damageDef takes from a player (whole, after skill, the caller's scale,
-	/// <c>selfDamageScale</c>, and the player's dynamic protection, which this moves on), or for anything else what it took
-	/// before (the def's damage × <paramref name="scale"/>; Phase 2's amounts). 0 means the player loses no health, as in the
+	/// <c>selfDamageScale</c>, and the player's dynamic protection, which this moves on), or for anything else
+	/// the def's damage × <paramref name="scale"/>. 0 means the player loses no health, as in the
 	/// game, and the caller then deals none.
 	/// </summary>
 	/// <param name="target">What's hit.</param>
@@ -125,8 +125,9 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 
 	/// <summary>
 	/// Nightmare's drain, on the host while a Doom 3 map runs (base 0x10070978..0x100709f0): once the game time is past the
-	/// next take, a player with more than 25 health loses 5, held to 25, and the next take is 5 s after the last one; at 25 or
-	/// less nothing happens. dhewm3: 100 at 4.9 s, 95 at 5.2 s, 90 at 10.2 s. Its sound (<c>snd_healthtake</c> with the HUD's
+	/// next take, a player with more than 25 health loses 5, held to 25, and the next take is 5 s after the last was
+	/// due, not after now as in the game (0x100709dc); at 25 or less nothing happens and the due time stands still, so once
+	/// healed the player loses 5 an update until it has caught up. dhewm3: 100 at 4.9 s, 95 at 5.2 s, 90 at 10.2 s. Its sound (<c>snd_healthtake</c> with the HUD's
 	/// pulse) isn't played, and it doesn't wait out cinematics (the game's does), which the mount hasn't got.
 	/// </summary>
 	void Drain()

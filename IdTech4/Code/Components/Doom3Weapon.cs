@@ -28,12 +28,12 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary>
 	/// For one whose pickup gives none of its ammo (its def has no <c>inv_&lt;ammoType&gt;</c>), what another of it from
 	/// the spawn menu gives while one is carried: one use, its <c>ammoRequired</c>, except the soul cube's 1 soul, what a
-	/// kill gives (the user's choice, 2026-12-14). Those are the soul cube (5 of ammo_souls, max_ammo_souls 5: base
+	/// kill gives. Those are the soul cube (5 of ammo_souls, max_ammo_souls 5: base
 	/// def/weapon_soulcube.def, def/player.def) and the artifact's four weapons (1000 of ammo_bloodstone, max 3000: d3xp
 	/// def/weapon_bloodstone_*.def, def/d3xp-player.def), where the game's own artifact charge item, ammo_bloodstone_normal
 	/// (d3xp def/d3xp-ammo.def), gives 1000 too. The game has no soul cube charge item: a kill charges it by 1
-	/// (Doom3SoulCube). The mount's choice (play-test fixes round 1): Sandbox's repeat give adds a weapon's ammo, and the
-	/// user asked for the same here. Zeroed once it's been carried, as <c>StartingAmmo</c> is.
+	/// (Doom3SoulCube). The mount's choice: Sandbox's repeat give adds a weapon's ammo, so it does
+	/// here too. Zeroed once it's been carried, as <c>StartingAmmo</c> is.
 	/// </summary>
 	[Property, Hide] public int RepeatAmmo { get; set; }
 
@@ -482,7 +482,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	public override void DrawHud( Painter painter, Vector2 crosshair )
 	{
 		// Hidden whenever Sandbox hides its own (BaseSandboxWeapon.DrawHud): the crosshair setting off, photo mode, driving or
-		// a camera view. Sandbox keeps it in third person, so the mount does too (the user's choice, 2026-12-18; the game has
+		// a camera view. Sandbox keeps it in third person, so the mount does too (the game has
 		// none there).
 		if ( IsActive && IsHeld && GameShowsCrosshair() )
 			Doom3Crosshair.Get( Scene )?.Want( this, crosshair );
@@ -600,7 +600,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// From then on it plays what the script plays (Doom3Weapon.WorldAnim.cs); a player's in the marine's holds starts in
 		// its bind pose, as the game's does. Set as the world model first: the setup starts what's synced through it, so set
 		// after, it would leave a late joiner's copy of a weapon already out in its bind pose until its next animation (the
-		// plasma gun held by a client, 2026-12-13).
+		// plasma gun held by a client).
 		WorldModel = go;
 		SetUpWorldPose( renderer, idle, held && Holder is PlayerController );
 		if ( HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
@@ -712,6 +712,14 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>Parsed view model animations, by mount and file, for <see cref="TryPendingViewJoint"/>.</summary>
 	static readonly Dictionary<(string Mount, string Path), Md5Anim> pendingAnims = [];
+
+	/// <summary>What was read from a mount's animations goes, as it's shut down; the other mount's is read again.</summary>
+	internal static void ForgetFiles()
+	{
+		pendingAnims.Clear();
+		handTurns.Clear();
+		idleViewJoints.Clear();
+	}
 
 	/// <summary>
 	/// The sequence of the view model, how far into it it is, which time it's been played and how long it blends in
@@ -895,7 +903,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( destroying )
 			return;
 		// One the others' copies of the world model play from its own animation (the plasma gun's fire, reload and dry fire,
-		// which the game starts on both models, `2d4\d3\plasma_snd`) is kept here, so nobody hears it twice.
+		// which the game starts on both models) is kept here, so nobody hears it twice.
 		if ( WorldModelPlays( shader ) )
 			StartSoundHere( shader, channel );
 		else
@@ -1026,7 +1034,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary>
 	/// The barrel as of the last weapon frame, for a launch from <c>OwnerDied</c> (the cooked grenade let go where the hand
-	/// is: dhewm3 launched it from the view weapon's barrel joint, 20 units to the side of the eye, `2d4\d3\grenade_die`).
+	/// is: dhewm3 launched it from the view weapon's barrel joint, 20 units to the side of the eye).
 	/// Kept only for weapons whose projectile starts at the barrel.
 	/// </summary>
 	Vector3? barrelSeen;
@@ -1050,7 +1058,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// the shot), and a unit back from where it stops, so the projectile's first sweep starts clear of the wall and hits
 	/// it rather than starting inside. A sweep from the eye would start inside a wall 8 units behind a player who fired away
 	/// from it (the BFG's clip model is 20 units wide), so the projectile would start at the eye inside that wall and blow up
-	/// on its first step; dhewm3 can't get its eye that close (the game's player box is 32 wide, s&box's 16).
+	/// on its first step; dhewm3 can't get its eye that close (the game's player box is 32 wide, s&amp;box's 16).
 	/// </summary>
 	Vector3 LaunchOrigin( Vector3 muzzle, Transform eye, ProjectileDescription projectile )
 	{
@@ -1165,7 +1173,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		foreach ( var number in numbers )
 			if ( !float.IsFinite( number ) )
 				return false;
-		return origin.IsFinite && aim.IsFinite && velocity.IsFinite && string.Equals( weapon?.Projectile?.Name, projectile, StringComparison.OrdinalIgnoreCase );
+		return origin.IsFinite && aim.IsFinite && velocity.IsFinite && weapon?.Projectile is { } launched && string.Equals( launched.Name, projectile, StringComparison.OrdinalIgnoreCase );
 	}
 
 	/// <summary>The most a weapon's script multiplies speed or damage by: its MAXPOWER define (the grenade's 6, the BFG's 4), else 1.</summary>
@@ -1263,7 +1271,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		var struck = tr.GameObject?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndAncestors );
 		float push = struck.IsValid() ? 0 : damage.Push > 0 ? damage.Push / 10 : BulletForce;
 		// A player struck takes the game's whole amount at the skill, which the host works out (see MeleeStrike); anything
-		// else what Phase 2 gave it.
+		// else the def's damage, as below.
 		if ( struck.IsValid() )
 			MeleeStrike( struck.GameObject, tr.HitPosition, tr.Normal, berserk );
 		else
@@ -1448,9 +1456,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// Whether a flash material is of another spectrum than the surfaces (all 0 here), so its light lights nothing, as an
 	/// fx light's (Doom3Fx.MakeLight). Resurrection of Evil's artifact: its mtr_flashShader lights/d3xp/lights/bloodstonelight
 	/// is <c>spectrum 666</c> (d3xp materials/bloodstone.mtr), for its hidden spectrum-666 decals; dhewm3 -game d3xp with the
-	/// artifact raised in the test room (playtest1 art_out, lights=1) dumped the map's two lights and no light of the weapon
-	/// lighting anything. Without this the mount would draw it as a bright point light lighting everything (play-test fixes
-	/// round 1).
+	/// artifact raised in a test room dumped the map's two lights and no light of the weapon
+	/// lighting anything. Without this the mount would draw it as a bright point light lighting everything.
 	/// </summary>
 	bool FlashLightsNothing( string shader )
 	{

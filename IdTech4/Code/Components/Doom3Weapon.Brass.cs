@@ -11,7 +11,7 @@ namespace IdTech4;
 /// (0x100a3140), which the script call <c>ejectBrass</c> runs too (no base-game script makes it). EjectBrass makes nothing
 /// unless <c>g_showBrass</c> is on (default 1), the owner's <c>ui_showGun</c> is (idPlayer +0x17b1), the view model has an
 /// <c>eject</c> joint (+0xb14, found at 0x100a40b9) and the def names a debris; and nothing on a client (byte 0x1043f422,
-/// taken to be "is a client" as in PLAN's 2a notes). It's thrown from the view model's joint (GetGlobalJointTransform with
+/// taken to be "is a client"). It's thrown from the view model's joint (GetGlobalJointTransform with
 /// the view flag set, 0x100a31a6), turned as the joint is. The world model's <c>eject</c> joint is looked up (+0xb28,
 /// 0x100a0d3b) but never used. So in the game's own multiplayer only the server makes brass, for everyone's weapon, at
 /// each one's view model; debris isn't synced, so clients see none.
@@ -21,7 +21,7 @@ namespace IdTech4;
 /// (<see cref="BroadcastShotParms"/>) reaches it: for its own player from the view model's <c>eject</c> joint where the
 /// game has it (at the eye, not where the squashed view model is drawn: see <see cref="GameBarrel"/>), for others' from
 /// the world model's <c>eject</c> joint, else the eye. That other players' brass is seen at all, and from the world model,
-/// is the mount's choice (a decision for the user). The delay is on the scene's clock, which runs on every machine.
+/// is the mount's choice. The delay is on the scene's clock, which runs on every machine.
 /// </para>
 /// </remarks>
 public sealed partial class Doom3Weapon

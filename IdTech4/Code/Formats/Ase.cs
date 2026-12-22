@@ -121,7 +121,7 @@ public static class Ase
 				var corners = new SurfaceBuilder.Corner[3];
 				// A file without normals (cone.ASE, toilet.ase: 22 of the game's 168) leaves them to be worked out from the
 				// triangles, smoothed in each place (Surface3D.BuildFrames): the game draws those models smooth, where each
-				// triangle's own normal draws them faceted (package F2, pairs 0006, 0018, 0019).
+				// triangle's own normal draws them faceted.
 				var normals = part.Normals.GetValueOrDefault( index );
 				for ( int i = 0; i < 3; i++ )
 				{
@@ -143,7 +143,7 @@ public static class Ase
 	/// folders right after that.
 	/// </summary>
 	/// <remarks>
-	/// dhewm3 -game d3xp light dumps (play-test fixes round 1, playtest1 dh\grab_out, dh\ase_out) named these materials:
+	/// dhewm3 -game d3xp light dumps named these materials:
 	/// <c>\\cortex\nerveworx\D3XP\d3xp\models\weapons\grabber\grabber_world.tga</c> as models/weapons/grabber/grabber_world
 	/// (the first match alone gives d3xp/models/..., a material that isn't there, and the grabber's world model comes out
 	/// empty), <c>Z:\D3XP\base\textures\caves\sbricks1.tga</c> as textures/caves/sbricks1, and

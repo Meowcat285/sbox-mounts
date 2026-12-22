@@ -18,7 +18,7 @@ namespace IdTech4;
 /// focus that UpdateFocus sets and clears once its focus time is up, 0x10071613..0x10071bec), and only if the weapon's
 /// ShowCrosshair (0x100a1620) agrees. That compares the weapon's script state name (written by SetState, 0x100a1a17)
 /// with "4", "5" and "3" (numbers made into strings), which no state is called, so it always agrees (inferred). dhewm3
-/// -game d3xp (playtest1 dh\xh_d3xp_out) agrees: the crosshair with the fists, during the shotgun's raise and after it,
+/// -game d3xp agrees: the crosshair with the fists, during the shotgun's raise and after it,
 /// with the grabber, and with the artifact.</item>
 /// <item>Resurrection of Evil's DrawHUD (d3xp ~0x10086227): with the weapon's grabber state 1 or 2 (something grabbable
 /// in its beam, or held), grabbercursor "1" and combatcursor "0", else the other way round (dhewm3: the spinner over

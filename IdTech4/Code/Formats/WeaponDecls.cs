@@ -383,7 +383,7 @@ public static class WeaponDecls
 		"weapon_chaingun", "weapon_handgrenade", "weapon_plasmagun", "weapon_rocketlauncher", "weapon_bfg", "item_pda",
 		"weapon_soulcube",
 		// Resurrection of Evil's (d3xp's weapon_scriptobjects): the double-barrel, the artifact with its three powers, and the
-		// grabber (props and movables; monsters and projectiles wait for Phase 5).
+		// grabber (props and movables; monsters and projectiles aren't grabbed yet).
 		"weapon_shotgun_double", "weapon_bloodstone_passive", "weapon_bloodstone_active1", "weapon_bloodstone_active2",
 		"weapon_bloodstone_active3", "weapon_grabber",
 	};

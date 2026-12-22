@@ -47,7 +47,7 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		// Doors are looked at again once every machine has put them where they're drawn this frame. A client's doors are at
 		// their physics place (Doom3EntitySync.PlaceForPhysics, fixed updates run first) until Interpolate (StartUpdate 20)
 		// puts them at the drawn place, and Doom3Scripts' update (10) can ask before that through a moving-image light in
-		// view (Doom3Light.MayBeSeen). Seen without this (MP1, sampled at frame end): for a frame or two per opening and
+		// view (Doom3Light.MayBeSeen). Seen without this (sampled at frame end): for a frame or two per opening and
 		// shutting, a client's portal disagreed with its drawn door both ways (shut door, GUI behind it drawn; open door,
 		// portal shut). The host places its movers for drawing before then.
 		Listen( Stage.StartUpdate, 21, LookAtDoors, "Doom3Areas.Doors" );

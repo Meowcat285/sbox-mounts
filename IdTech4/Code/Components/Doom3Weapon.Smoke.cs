@@ -176,7 +176,7 @@ public sealed partial class Doom3Weapon
 	/// In first person the view model's joint where it's drawn, so the smoke starts at the barrel on screen; in the holder's
 	/// own third person where the game has the view model (at the eye plus the model's offset, unsquashed, as
 	/// <see cref="GameBarrel"/>): dhewm3 lets the chainsaw's smoke go at the same place in third person as in first,
-	/// (10.1, -7.0, 54.5) from the feet (doom3-particle-trace <c>smoke_emit</c>, round 7), not at the world model, whose model
+	/// (10.1, -7.0, 54.5) from the feet (doom3-particle-trace <c>smoke_emit</c>), not at the world model, whose model
 	/// has no <c>barrel</c> or <c>flash</c> joint (so at the world model it would come from the eye, over the head).
 	/// Other players' too: dhewm3's listen server (doom3-mp-run, <c>record smoke</c>) lets a client's chainsaw smoke go at
 	/// (10.2, -6.7, 54.4) from that player's feet, as its own, and a client's plasma gun smoke exactly at that player's view

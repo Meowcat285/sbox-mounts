@@ -241,7 +241,7 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 
 	/// <summary>
 	/// Whether it has a box to test against the view: its decl and box read now if they weren't, so that a system is drawn
-	/// on the frame it's made. With its decl read only then, a detonation draws nothing on its first frame (round 9, editor:
+	/// on the frame it's made. With its decl read only then, a detonation draws nothing on its first frame (editor:
 	/// the rocket's first particles one update late, where dhewm3's particle trace draws stage 0's first boomboom at age 0).
 	/// </summary>
 	internal bool HasBounds => Build();

@@ -145,7 +145,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	/// <summary>
 	/// Its script's end when it's put away or disabled, once per time out, in the game's order: OwnerDied first if its
 	/// holder died (Doom3Weapon.Death.cs), then what its channels play stops, a grabbed object is let go, and its script's
-	/// <c>destroy</c> runs. dhewm3 (`review1\d3\saw`, chainsaw switched to the pistol): at the switch the putaway
+	/// <c>destroy</c> runs. dhewm3 (chainsaw switched to the pistol): at the switch the putaway
 	/// animation's sound (channel 6) is stopped, then destroy's <c>snd_putaway</c> starts on channel 7 and is freed in the
 	/// same tic (<c>snd_freed</c>, immediate), so it's never heard; here what destroy starts is traced and not played
 	/// (see <see cref="destroying"/>).

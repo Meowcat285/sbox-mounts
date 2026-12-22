@@ -15,7 +15,7 @@ public sealed partial class ScriptRuntime
 		SetSystemNative( "waitFrame", static ( ref ScriptCall c ) => c.Thread.WaitFrame() );
 		SetSystemNative( "waitFor", static ( ref ScriptCall c ) =>
 		{
-			// None, or a removed one: "Entity not found for event 'waitFor'. Terminating thread." in dhewm3 (`3c4\dh\bound\probe4`).
+			// None, or a removed one: "Entity not found for event 'waitFor'. Terminating thread." in dhewm3.
 			if ( c.Entity( 0 ) is not { } entity )
 			{
 				c.Runtime.Fail( c.Thread, "Entity not found for event 'waitFor'. Terminating thread." );
@@ -49,7 +49,7 @@ public sealed partial class ScriptRuntime
 		SetEntityNative( "hasFunction", static ( ref ScriptCall c ) => c.Return( c.Target.ObjectType?.FindMethod( c.String( 0 ) ) is not null ) );
 		// callFunction (0x1001cea0): the method of its script object, run in the calling thread; one it hasn't got is a fatal
 		// error in the game ("Unknown function '%s' in '%s'"), which here ends the thread. Only methods: the game looks the
-		// name up in the object alone. dhewm3 (`review1\probe1`): a method with parameters is a fatal error too ("Function
+		// name up in the object alone. dhewm3: a method with parameters is a fatal error too ("Function
 		// 'witharg' has the wrong number of parameters for 'callFunction'"), so it's entered with none; what it returns is
 		// dropped (no change to the caller's variables after 2000 calls of one that returns a float); one that waits makes the
 		// caller wait and carry on after it, in the same thread ("waiter after 0.116", then "CF after waiter 0.116").
@@ -196,7 +196,7 @@ public sealed partial class ScriptRuntime
 	}
 
 	/// <summary>
-	/// <c>sys.strToFloat</c> reads the number a string starts with, as C's atof: dhewm3 (`review2\probes\strtof`) gave
+	/// <c>sys.strToFloat</c> reads the number a string starts with, as C's atof: dhewm3 gave
 	/// "12abc" 12, " 12" 12, "-3.5x" -3.5, "1e" 1, "3.25.5" 3.25, "1,5" 1, "5-" 5, "0x10" 16, "inf" inf, "abc" 0,
 	/// "  -  4" 0 and "" 0. Leading white space, a sign, then a decimal number with an exponent if one follows in full, a
 	/// hexadecimal one after 0x, or inf/infinity/nan; nothing of that gives 0. Also atof of a key's value (SpawnFloat,

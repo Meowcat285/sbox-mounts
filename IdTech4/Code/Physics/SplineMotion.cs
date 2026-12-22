@@ -58,7 +58,7 @@ public sealed class SplineMotion
 
 	public static SplineMotion FromPoints( IEnumerable<Vector3> points ) => new( points.ToArray() );
 
-	/// <summary>Whether it has reached its end by a game time (ms): it stays there, as dhewm3 shows (`review1\probe1`, "SP f12" on).</summary>
+	/// <summary>Whether it has reached its end by a game time (ms): it stays there, as dhewm3 shows.</summary>
 	public bool IsDoneAt( double time ) => time >= EndTime;
 
 	/// <summary>The curve that an entity's keys describe, or null if it has none the mount knows.</summary>

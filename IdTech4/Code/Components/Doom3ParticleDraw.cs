@@ -39,6 +39,13 @@ public sealed class Doom3ParticleDraw : IDisposable
 
 	static readonly Dictionary<ParticleStage, BBox> bounds = [];
 
+	/// <summary>The stages' boxes go, as a mount whose decls they're of is shut down; the other mount's are worked out again.</summary>
+	internal static void Forget()
+	{
+		lock ( bounds )
+			bounds.Clear();
+	}
+
 	/// <summary>Profiler scope for handing a stage's particles to its draw, per stage per frame.</summary>
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeSet = new( "Doom3ParticleDraw.Set" );
 
@@ -56,8 +63,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 	/// (the sprites' texture and colours, the quads' shader through its <c>Doom3AddExponent</c>). The game adds in its 8-bit
 	/// framebuffer (gamma space): what's there plus the particle, clamped. Linear blending can't do that for every case:
 	/// the power that gives the game's result depends on what's underneath (other particles included), 2.2 for a particle
-	/// alone on black, less the more there is below it. See the package's notes for what each setting gives against
-	/// dhewm3. Settable for tests (by reflection); draws made before a change keep theirs.
+	/// alone on black, less the more there is below it. Settable for tests (by reflection); draws made before a change keep theirs.
 	/// </summary>
 	internal static float AddExponent { get; set; } = 1.5f;
 
@@ -89,7 +95,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 	/// </summary>
 	/// <remarks>
 	/// The game draws a <c>.prt</c> model's quads with its render entity's parms and the view's time: dhewm3's particle trace
-	/// of the BFG overcharge (play-test fixes round 1) gives <c>bigexplosion</c>'s stages parms 1 1 1 1 -4.016 at view time
+	/// of the BFG overcharge gives <c>bigexplosion</c>'s stages parms 1 1 1 1 -4.016 at view time
 	/// 4016, so its fireball material <c>models/weapons/rocketlauncher/boomboom</c>, shown while
 	/// <c>( time + parm4 ) * 1 &lt; 1.0</c>, draws for the first second. Drawn with the shared material (parm 4 at 0, the
 	/// scene's time) the fireball never shows. Seven stage materials of the two games' particles read parms (14 uses:
@@ -394,8 +400,7 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 	/// shader does that from what the vertices carry where the normal and tangent are. Drawn with the camera's normal and
 	/// tangent (w 1), the shader reads every vertex as the first corner: the quad moves by one offset and all four of its
 	/// corners take the first corner's texture coordinate, so it draws one texel of the picture, which is next to nothing
-	/// (grabber_upper, 2026-12-18: 6 pixels changed with it on or off; dhewm3 draws it,
-	/// <c>playtest2\dh\grabp_out\g35_particles.png</c>).
+	/// (grabber_upper: 6 pixels changed with it on or off; dhewm3 draws it).
 	/// </remarks>
 	readonly bool sprites;
 

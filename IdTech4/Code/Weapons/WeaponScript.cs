@@ -1251,7 +1251,7 @@ public sealed class WeaponScript : IScriptEventHandler
 			c.Return( made );
 		} );
 		// The game applies it at once on the machine that runs the script, so the in-hand grenade's ("this should kill us")
-		// has killed the holder, and OwnerDied has run, before the script's next instruction (dhewm3 `review2\g1dh`: the
+		// has killed the holder, and OwnerDied has run, before the script's next instruction (dhewm3: the
 		// server's player and a client's player that cooked a grenade 3 s both die on the explosion's tic with no other
 		// grenade). A client's weapon asks the host, so its thread waits for the answer: without the wait, the grenade's Fire
 		// goes back to Idle and, the button still held, makes a new grenade, which the death arriving 2 tics later drops live.

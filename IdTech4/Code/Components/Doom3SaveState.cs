@@ -25,7 +25,7 @@ namespace IdTech4;
 /// Parts: <c>session</c> (<see cref="Doom3Progression"/>'s store and <see cref="Doom3LevelChange"/>'s level triggers) and
 /// <c>players</c>, by SteamID. Sandbox gives players their weapons itself, new ones, so clips, ammo, the weapon in hand,
 /// the soul cube's health and powers come from here. dhewm3 has all of these as they were after <c>loadgame</c>, powerups
-/// with the time they had left (2026-12-19: mc_underground and Resurrection of Evil's erebus1). The map itself starts from
+/// with the time they had left (mc_underground and Resurrection of Evil's erebus1). The map itself starts from
 /// its beginning, unless there's a <c>map</c> too (see <see cref="SavesMap"/>).
 /// </para>
 /// </remarks>

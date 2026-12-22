@@ -16,7 +16,7 @@ namespace IdTech4;
 /// helltime 5, envirosuit 6, envirotime 7. Here: their timing and helltime's sounds (dhewm3: the player's
 /// <c>snd_helltime_start</c> and <c>snd_helltime_loop</c> at the launch; <c>snd_helltime_stop</c> when it ends, from the game's
 /// slow-motion state machine once helltime is off, 0x1003DF6C calling 0x10081CD0). What berserk, invulnerability and helltime do
-/// is <see cref="Doom3Powers"/>; helltime's slowed world isn't done (user, 2026-12-13: no slow-mo).
+/// is <see cref="Doom3Powers"/>; helltime's slowed world isn't done (no slow-mo).
 /// </para>
 /// </remarks>
 public sealed partial class Doom3Weapon

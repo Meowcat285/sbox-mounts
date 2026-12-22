@@ -40,7 +40,7 @@ public sealed class Doom3WeaponView : Component
 	Transform[] lastPose;
 
 	// Kept from frame to frame, so that posing the bones allocates nothing (made new, they'd be a few arrays of the bone
-	// count every frame, package P2 close-out): the pose, the blended pose, the spun copy, and the pose a blend comes from.
+	// count every frame): the pose, the blended pose, the spun copy, and the pose a blend comes from.
 	Transform[] poseBuffer, blendBuffer, spinBuffer, blendFromBuffer;
 	bool[] doneBuffer;
 

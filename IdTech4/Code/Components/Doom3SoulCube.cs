@@ -13,7 +13,7 @@ namespace IdTech4;
 /// killer is a player and what killed was something (an inflictor) other than a soul cube projectile: if the player has
 /// the soul cube, one more <c>ammo_souls</c> up to <c>max_ammo_souls</c> (5); reaching it, the HUD's "soulCubeReady" and the
 /// player's <c>snd_soulcube_ready</c>. Players' kills of players don't count, nor the cube's own kills.</para>
-/// <para>Stand-in until Phase 5's monsters: a Sandbox NPC's death (<see cref="IDamageable.IEvents.OnDied"/>, raised on the
+/// <para>Stand-in until there are monsters: a Sandbox NPC's death (<see cref="IDamageable.IEvents.OnDied"/>, raised on the
 /// host), with the damage's <c>Weapon</c> as the inflictor and <see cref="DamageTag"/> marking the cube's own damage.</para>
 /// <para>Health pool, GiveHealthPool (0x100705E0) and its use in idPlayer's think (0x1007089D..0x1007095A): while alive,
 /// what's given is added to the pool, which is capped at what's missing from full health; from the next frame, every 333 ms

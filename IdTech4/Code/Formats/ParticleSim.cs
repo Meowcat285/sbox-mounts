@@ -380,8 +380,8 @@ public static class ParticleSim
 			// Across the piece (0x43cc3b..0x43cdf1): along = previous − point; n = along less its part along the view's forward
 			// axis V (the renderView's viewaxis[0], +0x28, turned into the entity's space), made unit; right = n × V, size long.
 			// V is the view's axis, not the direction to the camera: with the direction to the camera the cross product points
-			// the other way, every piece faces away and is culled with the quads' winding, and no aimed stage is drawn (seen
-			// 2026-12-07: sparks.prt worked out 64 particles and 256 vertices, nothing on screen).
+			// the other way, every piece faces away and is culled with the quads' winding, and no aimed stage is drawn (seen:
+			// sparks.prt worked out 64 particles and 256 vertices, nothing on screen).
 			var along = previous - point;
 			var view = context.ViewForward;
 			var n = along - view * Vector3.Dot( view, along );

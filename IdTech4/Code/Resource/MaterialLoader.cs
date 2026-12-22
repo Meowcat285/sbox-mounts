@@ -71,7 +71,7 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 	/// <summary>Sets a value that <see cref="Plan"/> gave on a material: floats are in the vector's x.</summary>
 	public static void SetValue( Material material, string name, Vector4 value )
 	{
-		if ( name is "g_flBlendsAlpha" or "g_flDeform" )
+		if ( name == "g_flDeform" )
 			material.Set( name, value.x );
 		else
 			material.Set( name, value );
@@ -126,7 +126,6 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 			SetHaze( haze );
 
 		signature.Append( "stages=" ).Append( stages.Length ).Append( ';' );
-		Set( "g_flBlendsAlpha", stages.Any( x => x.Source == BlendFactor.SourceAlpha || x.Dest == BlendFactor.InverseSourceAlpha ) ? 1f : 0f );
 		Set( "g_flDeform", decl.Deform switch { DeformKind.Sprite => 1f, DeformKind.Tube => 2f, _ => 0f } );
 		if ( !dry )
 		{
@@ -330,7 +329,7 @@ sealed class MaterialBuilder( IdTech4Mount mount, MaterialDecl decl )
 /// new declaration instead would plan and write the whole material again on every change (~3 MiB over the plasma gun's
 /// 1.5 s nozzle fade). Built unbound, these 1,243 come out with the same features, images and stages as bound with the
 /// default parms, parm 7 at 1, parm 3 at 0 and parm 4 at -1, but for <c>textures/decals/sdirt1</c>'s image at parm 4 -1.
-/// The renderer's attributes aren't used: a static model took them once and ignored later changes (p2d's test).</item>
+/// The renderer's attributes aren't used: a static model took them once and ignored later changes.</item>
 /// <item>Those whose stage conditions read parms (217: stages and layers a parm turns on or off, which decide the
 /// material's features, images and stages). Where such a condition reads the time, global parms or sound too (26, weapon
 /// flashes' <c>( time + parm4 ) * 8 &lt; 1.0</c>), the material is bound whole, its numbers written again when they change
@@ -349,6 +348,10 @@ sealed class LiveMaterial
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeUpdate = new( "LiveMaterial.Update" );
 
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IdTech4Mount, Dictionary<string, LiveMaterial>> sharedByMount = new();
+
+	/// <summary>The mount's shared materials go, as it's shut down.</summary>
+	internal static void Forget( IdTech4Mount mount ) => sharedByMount.Remove( mount );
+
 	static readonly float[] DefaultParms = Enumerable.Range( 0, Expression.ParmCount ).Select( Expression.DefaultParm ).ToArray();
 
 	static int count;
@@ -537,7 +540,7 @@ sealed class LiveMaterial
 	/// <summary>
 	/// The same four values as <see cref="SetParms"/>, on a renderer's own attributes, which the shader reads before its
 	/// material's. For parms that are set once and never change (a projectile's): the engine took a static model's
-	/// attributes once and ignored later changes (p2d's test), so they're no use for parms that change.
+	/// attributes once and ignored later changes, so they're no use for parms that change.
 	/// </summary>
 	public static void SetAttributes( RenderAttributes attributes, IReadOnlyList<float> parms, float timeOffset )
 	{

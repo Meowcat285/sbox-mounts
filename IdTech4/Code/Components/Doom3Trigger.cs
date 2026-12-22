@@ -521,9 +521,9 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	/// What else than a player a hurt trigger hurts when it's in its box. In the game only what calls TouchTriggers
 	/// (base 0x1001f1e0) touches triggers: players (think, 0x10083c49), monsters (idAI's movement, 0x100baf39, 0x100bb761,
 	/// 0x100bbccc) and func_activator (0x1004fda3); moveables and ragdolls never do. So of the map's own entities only those
-	/// marked <see cref="IDoom3TouchesTriggers"/> (none yet: Phase 5's monsters) are hurt. Of what isn't the map's, only
+	/// marked <see cref="IDoom3TouchesTriggers"/> (none yet: monsters will be) are hurt. Of what isn't the map's, only
 	/// s&amp;box's NPCs (<see cref="Sandbox.Npcs.BaseNpc"/>, which Sandbox's scientist, combat and driver NPCs derive from) are
-	/// hurt, as the game's monsters would be: props with health and other damageables aren't (the user's choice, 2026-12-20).
+	/// hurt, as the game's monsters would be: props with health and other damageables aren't.
 	/// </summary>
 	static IDamageable Victim( GameObject other )
 	{
@@ -617,7 +617,7 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 /// <summary>
 /// On a Doom 3 entity whose game class touches triggers as players do (idAI's monsters, func_activator): hurt triggers hurt
 /// its <see cref="Component.IDamageable"/>. Other map entities (moveables, ragdolls) never touch triggers in the game, so
-/// they aren't hurt without it. Nothing has it yet: Phase 5's monsters will.
+/// they aren't hurt without it. Nothing has it yet: monsters will.
 /// </summary>
 public interface IDoom3TouchesTriggers
 {

@@ -113,9 +113,13 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 	{
 		vacuums.Remove( vacuum );
 		dirty = true;
-		// The last one went (the Doom 3 map was left): the listener idles from now on.
-		if ( vacuums.Count == 0 && Doom3EntitySync.IsAuthority )
+		if ( vacuums.Count > 0 )
+			return;
+		// The last one went (the Doom 3 map was left): the listener idles from now on. A client that left the server isn't
+		// told so by anyone.
+		if ( Doom3EntitySync.IsAuthority )
 			Forget();
+		(LocalAirPercent, LocalAirless) = (100, false);
 	}
 
 	internal void AddBlocker( Doom3PortalBlocker blocker )
@@ -143,7 +147,7 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 
 	/// <summary>
 	/// On the host: a player's air in game tics (0 to <see cref="MaxAir"/>), full for one the map has never taken any from.
-	/// For the HUD's air (package 4d) on a client, see <see cref="LocalAirPercent"/>.
+	/// For the HUD's air on a client, see <see cref="LocalAirPercent"/>.
 	/// </summary>
 	public int AirOf( GameObject player ) => player is not null && players.TryGetValue( player, out var state ) ? state.Air : MaxAir;
 
@@ -176,7 +180,7 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 
 	/// <summary>
 	/// The local player's air as the HUD shows it (player_air: air × 100 / pm_air), as the host last sent it; 100 until it
-	/// has. For package 4d's HUD.
+	/// has.
 	/// </summary>
 	public static int LocalAirPercent { get; private set; } = 100;
 
@@ -295,8 +299,8 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 		float amount = Doom3Vitals.Amount( player.GameObject, noAir, 1, true, false );
 		if ( amount <= 0 )
 			return;
-		// noArmor 1: the game takes it all from health. Sandbox's armour takes it first (its rule, the user's choice for
-		// armor, has no way past it).
+		// noArmor 1: the game takes it all from health. Sandbox's armour takes it first (its rule, which the
+		// mount keeps for armor, has no way past it).
 		var info = new DamageInfo( amount, null, null ) { Origin = player.WorldPosition, Position = player.WorldPosition };
 		info.Tags.Add( "doom3_noair" );
 		damageable.OnDamage( info );

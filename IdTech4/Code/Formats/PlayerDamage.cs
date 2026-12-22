@@ -10,7 +10,7 @@ namespace IdTech4.Formats;
 /// × the location's <c>damage_scale</c> (the player's only one is head 1); then, in single player and unless the inflictor
 /// is the world, × the skill's scale (<see cref="SkillScales"/>, Recruit at least 1); then × the damage scale the caller
 /// passes (splash falloff, the projectile's power); then, when the player caused it, × <c>selfDamageScale</c> ("1" in single
-/// player); god mode makes it 0; then armor (not used here: the user chose Sandbox's armour, see <see cref="ArmorSave"/>).
+/// player); god mode makes it 0; then armor (not used here: armour is Sandbox's, see <see cref="ArmorSave"/>).
 /// </para>
 /// <para>
 /// idPlayer::Damage (base 0x10074e50): with health to lose, in single player × <c>g_damageScale</c> (see
@@ -76,7 +76,7 @@ public static class PlayerDamage
 	}
 
 	/// <summary>
-	/// For the record only (the user chose Sandbox's rule on 2026-12-20, so nothing calls this): the armor the game takes
+	/// For the record only (armour follows Sandbox's rule, so nothing calls this): the armor the game takes
 	/// instead of health, CalcDamagePoints 0x10074d0c..0x10074da2. Unless the def has <c>noArmor</c>: ceil( damage ×
 	/// protection ) held to the armor there is; with no damage nothing; if that's all the damage, the player keeps 1 of it
 	/// as health damage and the armor takes the rest. Protection is <c>g_armorProtection</c> (default 0.3; set to 0.2 at skill

@@ -27,7 +27,7 @@ namespace IdTech4;
 /// the view's origin, m = normalize( (E − O) × ((E − O) / 2 − (V − O)) ) · width / 2, corners O + m, O − m, E + m, E − m with
 /// texture coordinates (0, 0), (0, 1), (1, 0), (1, 1). Its vertex colours are parms 0 to 3, which duffybolt doesn't use, so a
 /// beam whose target can't be damaged still shows.</para>
-/// <para>Actors are Sandbox's NPCs and players until Phase 5's monsters (<see cref="IsBeamTarget"/>), an assumption.
+/// <para>Actors are Sandbox's NPCs and players until there are monsters (<see cref="IsBeamTarget"/>), an assumption.
 /// The host picks the targets and they're synced; each machine draws the beams itself, with its own random parm 5.</para>
 /// </remarks>
 public sealed partial class Doom3Projectile
@@ -44,7 +44,7 @@ public sealed partial class Doom3Projectile
 
 	/// <summary>
 	/// <c>snd_beam</c> (player_bfg_arc, looping) on body2. dhewm3 stops it at the explosion: body2 stopped on the tic the
-	/// ball explodes, before its explode sound on body (scratch 2d3\arc\bfg). It isn't left for the beams' 750 ms.
+	/// ball explodes, before its explode sound on body. It isn't left for the beams' 750 ms.
 	/// </summary>
 	SoundHandle arc;
 
@@ -67,7 +67,7 @@ public sealed partial class Doom3Projectile
 		nextBeamDamage = Time.NowDouble + 0.333;
 	}
 
-	/// <summary>Actors whose bounds touch the box. Stand-in until Phase 5: Sandbox's NPCs and players.</summary>
+	/// <summary>Actors whose bounds touch the box. Stand-in until there are monsters: Sandbox's NPCs and players.</summary>
 	static IEnumerable<GameObject> ActorsTouching( Scene scene, BBox box )
 	{
 		foreach ( var npc in scene.GetAllComponents<BaseNpc>() )
@@ -309,6 +309,13 @@ internal sealed class Doom3BeamDraw : SceneCustomObject
 	/// <summary>Beam materials no ball uses now, per mount and material, at most <see cref="PoolSize"/> each.</summary>
 	static readonly Dictionary<(IdTech4Mount, MaterialDecl), Stack<LiveMaterial>> pools = [];
 	const int PoolSize = 16;
+
+	/// <summary>A mount's beam materials go, as it's shut down.</summary>
+	internal static void Forget( IdTech4Mount mount )
+	{
+		foreach ( var key in pools.Keys.Where( x => x.Item1 == mount ).ToArray() )
+			pools.Remove( key );
+	}
 
 	static Stack<LiveMaterial> Pool( IdTech4Mount mount, MaterialDecl declared )
 	{

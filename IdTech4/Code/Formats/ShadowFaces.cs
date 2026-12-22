@@ -6,7 +6,7 @@ namespace IdTech4.Formats;
 /// <remarks>
 /// <para>The game's shadows come from both (Mars City 1's lounge: light_4833's point is out past the window wall, where the walls
 /// have no faces toward it, and the game has them dark). The engine's shadow maps draw only the faces toward the light unless
-/// a renderer casts two-sided, which costs (the engine keeps such casters off its resident path, S2), so only what needs it
+/// a renderer casts two-sided, which costs (the engine keeps such casters off its resident path), so only what needs it
 /// does: a caster needs it when, for some light, its faces turned away are all there is between the light and a point the
 /// light visibly lights. Found with rays from each light to points spread over what it lights, weighted by how bright the
 /// light's image and falloff are there, as the mount's shader samples them (clamped).</para>

@@ -30,7 +30,7 @@ static class TextureBuilder
 	/// view sees: forward along +x, left along +y, back and right, each upright; up seen with forward at its bottom, down
 	/// with forward at its top (their edges match those of the sides they meet, env/cloudy, desert, hellsky4). A cube is
 	/// looked up the left-handed way while the world is right-handed, hence the mirror. Checked against dhewm3 looking
-	/// along the axes and across the edges from Mars City 1 (package F8).
+	/// along the axes and across the edges from Mars City 1.
 	/// </summary>
 	static readonly (string Axis, string Camera, int Turns)[] faces =
 	[
@@ -61,7 +61,7 @@ static class TextureBuilder
 
 	/// <summary>
 	/// A texture with all of its mips, down to a pixel. Only the largest is given: the engine makes the rest from it. It also
-	/// takes a whole chain, smallest first, by its source of 2026-12-19; that hasn't been tried here.
+	/// takes a whole chain, smallest first, by its source; that hasn't been tried here.
 	/// </summary>
 	public static Texture Create( string name, Image image )
 	{

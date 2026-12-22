@@ -5,7 +5,7 @@ namespace IdTech4;
 /// <summary>
 /// The clip models of a scene's projectiles as bodies to sweep (<see cref="Doom3Projectile.Sweep"/>): one convex hull per
 /// projectile def of the corners the game's trace model has (<see cref="ProjectileDescription.ClipCorners"/>; a 3-sided
-/// cone for every player projectile but the grenade, which no round shape of s&box's traces matches), kept in a physics
+/// cone for every player projectile but the grenade, which no round shape of s&amp;box's traces matches), kept in a physics
 /// world of its own so that nothing in the scene touches or traces them. Only the hull's shape is used: the scene's world
 /// is what's swept against.
 /// </summary>

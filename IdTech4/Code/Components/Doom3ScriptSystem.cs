@@ -177,7 +177,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// milliseconds as dhewm3 does (16, 33, 50, 66, 83: steps of 16, 17, 17).
 	/// </summary>
 	/// <remarks>
-	/// dhewm3 (`review2\probes\clock`): sys.getTime gave 33, 50, 66, 83, 100 ms on consecutive tics, and a mover's steps
+	/// dhewm3: sys.getTime gave 33, 50, 66, 83, 100 ms on consecutive tics, and a mover's steps
 	/// were 17, 16, 17, 17, 16 ms of its motion, the same clock. Rounded up (17, 34, 50), movers and events would run 1 ms
 	/// ahead of sys.wait on two frames in three. The script runtime's time is the same (frame / 60 s, see
 	/// <see cref="ScriptRuntime.TimeMs"/>). The original game adds 16 ms a frame (gamex86.dll 0x1003c0aa), so it runs 4%
@@ -229,8 +229,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// <summary>
 	/// Scene time the physics never ran, in seconds: the engine runs at most <c>MaxFixedUpdates</c> steps an engine frame
 	/// (Sandbox's Physics.config: 2 at 50 Hz) and drops the rest (FixedUpdate.Run clamps its step count), so below about
-	/// 25 frames a second, and over a hitch, physics time falls behind scene time. Game time leaves it out too
-	/// (user, 2026-12-05): game frames are counted from the scene time less this, so game time never goes faster than
+	/// 25 frames a second, and over a hitch, physics time falls behind scene time. Game time leaves it out too:
+	/// game frames are counted from the scene time less this, so game time never goes faster than
 	/// physics and a lift's motion in physics time is what it is in game time (counted from the scene time itself, at 5 to
 	/// 12 frames a second it's twice as fast, with a deceleration four times as strong, and throws its riders off). At
 	/// normal frame rates nothing is dropped and this stays 0.
@@ -845,8 +845,15 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 				using ( ScopeWeaponRuntimes.Start() )
 					foreach ( var (mount, runtime) in weaponRuntimes )
 					{
-						CopySharedGlobals( mount, runtime );
-						runtime.RunFrame( now / 1000.0 );
+						try
+						{
+							CopySharedGlobals( mount, runtime );
+							runtime.RunFrame( now / 1000.0 );
+						}
+						catch ( Exception ex )
+						{
+							Failed( "a weapon script runtime's frame", ex );
+						}
 					}
 				Doom3WeaponTrace.Active?.BeforeFrame( this );
 				addedWeapons.Clear();
@@ -992,8 +999,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// that the game time goes on as the game's always does. With the game time standing still, a weapon's in-hand
 	/// explosion (env_grenade_explodeinhand, env_bfg_overcharge, spawned by its script with its parm 4 at minus the game
 	/// time) stood on the host at age -0.016 s with no particle drawn; on a client, which takes the host's clock as running
-	/// on from the frame it last sent (<see cref="FollowHost"/>), the same explosion was 98 s old and drew nothing either
-	/// (play-test fixes round 1). A client keeps following the host's clock here too. They're counted with nothing of
+	/// on from the frame it last sent (<see cref="FollowHost"/>), the same explosion was 98 s old and drew nothing either.
+	/// A client keeps following the host's clock here too. They're counted with nothing of
 	/// Doom 3's in the scene as well: the host's first message about new content is sent from a fixed update, before the
 	/// next update here, and has the frame count in it.
 	/// </summary>
@@ -1140,7 +1147,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	/// <remarks>
 	/// The game resets its program at map shutdown (base gamex86.dll 0x10041f05 calls 0x101406f0). dhewm3 showed it in base
-	/// and Resurrection of Evil (2026-12-18, a target_endLevel to the same map): a counter and a string were back to 0 and
+	/// and Resurrection of Evil (a target_endLevel to the same map): a counter and a string were back to 0 and
 	/// "", global_flashlight_intensity to 1, and a looping thread was gone. The game ends every thread there; here those of
 	/// what's in no map go on, as what they belong to stays (see <see cref="WorldOf"/>).
 	/// </remarks>
@@ -1206,25 +1213,35 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		if ( fxs.Count == 0 )
 			return;
-		long started = System.Diagnostics.Stopwatch.GetTimestamp();
 		// Copied into a list kept for it (an fx may come or go as they run)
 		var all = fxsNow;
 		all.Clear();
 		all.AddRange( fxs );
 		foreach ( var fx in all )
-			if ( fx.IsValid() )
-				fx.Think( now );
+			RunFx( fx, now, service: false );
 		foreach ( var fx in all )
-			if ( fx.IsValid() )
-				fx.Service( now );
+			RunFx( fx, now, service: true );
 		all.Clear();
-		FxTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
-		FxFrames++;
 	}
 
-	/// <summary>For measuring: Stopwatch ticks spent running fx frames, and how many frames ran them, since the scene started.</summary>
-	internal long FxTicks { get; private set; }
-	internal long FxFrames { get; private set; }
+	/// <summary>One fx's think or its events. One that throws is taken away with its lights and models, and the others go on.</summary>
+	static void RunFx( Doom3Fx fx, int now, bool service )
+	{
+		if ( !fx.IsValid() )
+			return;
+		try
+		{
+			if ( service )
+				fx.Service( now );
+			else
+				fx.Think( now );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Doom 3: the fx of {fx.GameObject.Name} failed: {ex}" );
+			fx.Destroy();
+		}
+	}
 
 	/// <summary>How many fx entities are registered.</summary>
 	internal int FxCount => fxs.Count;

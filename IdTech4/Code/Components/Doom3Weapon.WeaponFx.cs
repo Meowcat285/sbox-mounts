@@ -198,7 +198,7 @@ public sealed partial class Doom3Weapon
 				particle.Model.Particle = particle.Particle;
 			}
 			particle.Model.GameObject.Enabled = placed;
-			// Its cycles start when it's turned on: parm 4 is minus the start time (dhewm3 -game d3xp, playtest2 dh\grabp_out:
+			// Its cycles start when it's turned on: parm 4 is minus the start time (dhewm3 -game d3xp:
 			// grabber_upper's parms 1 1 1 1 -2.516 0 ... from an attack at 2.516 s, stage ages from 0), on the clock the
 			// system is drawn by (the scene's: no Clock, no entity).
 			particle.Model.TimeOffset = -particle.StartMs * 0.001f;
@@ -309,7 +309,7 @@ public sealed partial class Doom3Weapon
 	/// start at the joint <c>particle_upper</c> of the holder's weapon (0x1004C4E2..0x1004C558; at the holder's origin if
 	/// it has no such joint).
 	/// <para>
-	/// dhewm3 (-game d3xp, test room, holding a carton box; scratch p2close3\r4\beam): from the owner's eye the beam leaves
+	/// dhewm3 (-game d3xp, test room, holding a carton box): from the owner's eye the beam leaves
 	/// the view model's barrel; from a camera at the side it runs from the gun to the box. Inferred: the "weapon" there is the
 	/// view weapon (its animator), so the owner's beam starts at the view model's joint; other players don't have the
 	/// holder's view model here, so theirs starts at the world model's <c>particle_upper</c>. The d3xp data has no skin of

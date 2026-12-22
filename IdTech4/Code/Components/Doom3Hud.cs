@@ -9,7 +9,7 @@ namespace IdTech4;
 /// The notices of the game's HUD (<c>guis/hud.gui</c>, base and Resurrection of Evil's own), over the local player's screen:
 /// objectives, tips, radio chatter and the air indicator, and nothing else of it. Sandbox's HUD keeps health, armor, ammo,
 /// the weapons and the crosshair, so the GUI's readouts, weapon icons, lines and soul cube pulse are neither drawn nor run.
-/// From base gamex86.dll (addresses are the game's; facts in PLAN, package 4d):
+/// From base gamex86.dll (addresses are the game's):
 /// <list type="bullet">
 /// <item>Objectives (idObjective 0x1004ba70, idObjectiveComplete 0x1004b0f0): the state is set and <c>newObjective</c> or
 /// <c>newObjectiveComplete</c> raised; from 2 s on, the notice closes (<c>closeObjective</c>) once the player is more than 64

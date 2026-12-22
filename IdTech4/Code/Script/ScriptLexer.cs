@@ -104,7 +104,7 @@ public static class ScriptLexer
 				line += lines;
 				i = end;
 				space = true;
-				// What follows a comment over lines starts a line: dhewm3 (`review2\probes\preif`) took a #define right
+				// What follows a comment over lines starts a line: dhewm3 took a #define right
 				// after such a comment's end as a directive.
 				if ( lines > 0 )
 					startsLine = true;

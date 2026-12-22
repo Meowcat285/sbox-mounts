@@ -43,7 +43,7 @@ public sealed partial class ScriptRuntime
 
 	/// <summary>
 	/// How deep calls may go in one thread, its first function included: 64, the game's (base gamex86.dll 0x10137D63,
-	/// <c>cmp [esi+300h], 40h</c> before "call stack overflow"; dhewm3 `review2\probes\m4depth`: main and 63 calls ran, the
+	/// <c>cmp [esi+300h], 40h</c> before "call stack overflow"; dhewm3: main and 63 calls ran, the
 	/// 64th was the error).
 	/// </summary>
 	public const int CallDepthLimit = 64;
@@ -138,9 +138,6 @@ public sealed partial class ScriptRuntime
 		if ( Program.FindEvent( name ) is { } e )
 			entityNatives[e.Index] = native;
 	}
-
-	public bool HasSystemNative( ScriptEvent e ) => systemNatives[e.Index] is not null;
-	public bool HasEntityNative( ScriptEvent e ) => entityNatives[e.Index] is not null;
 
 	public IReadOnlyList<ScriptThread> Threads => threads;
 
@@ -420,7 +417,7 @@ public sealed partial class ScriptRuntime
 
 	/// <summary>
 	/// End every thread with a name, those running included: a thread that's in the middle of a <c>thread</c> statement (or
-	/// an event that runs a script) isn't in the list yet, nor the current one. dhewm3 (`review2\probes\killparent`): a
+	/// an event that runs a script) isn't in the list yet, nor the current one. dhewm3: a
 	/// child that killed its parent by name, from inside the parent's thread statement, ended it, and the parent's next line
 	/// never ran.
 	/// </summary>
@@ -572,7 +569,7 @@ public sealed partial class ScriptRuntime
 				return thread.dueMs <= now;
 			case ScriptWait.Entity:
 				// A mover that's removed as it's waited for never says that it's done, so the thread waits for good (dhewm3, removed
-				// itself or along with its master: `3c4\dh\bound\probe2`).
+				// itself or along with its master).
 				if ( thread.WaitEntity is { } entity && (entity.IsRemoved || entity.Handler?.IsBusy == true) )
 					return false;
 				thread.Wait = ScriptWait.None;

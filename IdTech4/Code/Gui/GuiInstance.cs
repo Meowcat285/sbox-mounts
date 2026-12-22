@@ -192,7 +192,7 @@ public sealed class GuiInstance
 	/// <remarks>
 	/// Another window can't reach the variables a simple window (<see cref="GuiWindow.IsSimple"/>) has beyond its drawing
 	/// ones: checked with dhewm3, they read 0 and a <c>set</c> of one does nothing, whether its file declares it or not
-	/// (test GUIs f0–f2, e13), while gasline.gui's <c>"ButtonPadLine::mouseover"</c>, whose window has scripts, works.
+	/// (test GUIs), while gasline.gui's <c>"ButtonPadLine::mouseover"</c>, whose window has scripts, works.
 	/// </remarks>
 	public GuiVariable Find( GuiWindow from, GuiRef name, bool make = false )
 	{
@@ -206,7 +206,7 @@ public sealed class GuiInstance
 
 	/// <summary>
 	/// What another window can name in a simple window: its drawing variables. <c>visible</c> was checked with dhewm3
-	/// (test GUI c3); the rest are assumed from what a simple window draws.
+	/// (a test GUI); the rest are assumed from what a simple window draws.
 	/// </summary>
 	static readonly HashSet<string> SimpleVariables = new( StringComparer.OrdinalIgnoreCase )
 	{

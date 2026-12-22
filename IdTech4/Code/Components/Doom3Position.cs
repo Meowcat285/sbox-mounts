@@ -42,9 +42,9 @@ public static class Doom3Position
 
 		var (origin, rotation) = Doom3Mirror.WorldToMap( world, eye, view );
 		var angles = rotation.Angles();
-		// dhewm3's console (as a black box, 2026-12-09): "usage: setviewpos <x> <y> <z> <yaw>", no pitch (five arguments
+		// dhewm3's console (as a black box): "usage: setviewpos <x> <y> <z> <yaw>", no pitch (five arguments
 		// give the usage); z is the eye, not the feet: after setviewpos -3632 -3416 260 45 on Mars City 1 getviewpos gave
-		// z 260.36, and at the start (feet at z 192) 260.25; after a setviewpos to pair 0022's eye, getviewpos and getcamera
+		// z 260.36, and at the start (feet at z 192) 260.25; after a setviewpos to a saved mirror pair's eye, getviewpos and getcamera
 		// both gave that eye exactly.
 		// The eye as it is: from the s&box player's own camera that's 64 above its feet, where Doom's standing eye is about 68,
 		// so dhewm3's player then stands about 4 units lower than the mount's.
