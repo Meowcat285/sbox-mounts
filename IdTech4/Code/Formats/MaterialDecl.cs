@@ -106,7 +106,7 @@ public sealed class MaterialStage
 
 	/// <summary>
 	/// The same with only its condition's parms bound in (no time offset), if its condition reads parms alone
-	/// (<see cref="HasParmCondition"/>): the rest still reads its parms, which a live material then takes as attributes
+	/// (<see cref="HasParmCondition"/>): the rest still reads its parms, which a live material then takes as numbers
 	/// (see <see cref="MaterialDecl.BindConditions"/>). A material with a condition that reads parms and the time is bound
 	/// whole instead (<c>LiveMaterial</c>).
 	/// </summary>
@@ -317,7 +317,7 @@ public sealed class MaterialDecl
 	/// <summary>
 	/// The same, under the same name, with only its stages' conditions bound to these parms: what stages it draws (and so its
 	/// features and images) is then fixed, and everything else still reads its parms, as a live material that takes them as
-	/// attributes needs (<c>LiveMaterial</c>).
+	/// numbers needs (<c>LiveMaterial</c>).
 	/// </summary>
 	public MaterialDecl BindConditions( IReadOnlyList<float> parms )
 	{

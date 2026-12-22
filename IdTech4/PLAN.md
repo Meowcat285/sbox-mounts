@@ -6547,6 +6547,14 @@ The campaigns were made for one player. These rules say what the mount does with
 - RoE's bloodstone walls (`d3xp_bloodstone.script` checks `$player1` touches them with the passive bloodstone): host only under the rule above, unless they're made an override for any player.
 - The game's own code (gamex86.dll) may act on "the local player" in places not checked yet. Each package checks its own entities.
 
+### Colours that scripts change (2026-12-22)
+
+- **Fault (user):** materials whose colour a script fades didn't change (mc_underground's `underarm_tube`, the airlock lights' lamps). The script and the parms were right. `LiveMaterial` set them with `Material.Set( "Doom3Parms0" )`, but the engine reads a shader's `Attribute` variables only from what's drawn, never from the material. Since which engine version isn't known.
+- **Fix, without a shader change:** a live material's own parms and time offset are constant instructions in its texture of numbers (`StageProgram.OwnParms`, `PutParms`), which is written again only when one changes. Materials that several renderers share (`LiveMaterial.Shared`) still read the renderer's attributes.
+- **Not done with renderer attributes:** a renderer can hold a bound material too, whose program already has the time offset, and particles and beams draw through scene objects of their own.
+- **A first fix with new variables in `surface.shader` was dropped:** the GPU hung seconds after its first map appeared. It's the main suspect, not proven.
+- **Checked** in the packaged game with the shader unchanged: the tube through its fade (host and client) and the airlock lamp at three colours match dhewm3's images in colour. Not looked at: weapons, beams and particles that read parms, and fades on RoE's maps.
+
 ## Phase 5: AI
 
 - **Host:** monsters become `BaseNpc` subclasses (as GoldSrc's `CreatureNpc` and the others), with the def's `scriptobject` running on the VM.

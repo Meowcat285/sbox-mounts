@@ -29,6 +29,40 @@ sealed class StageProgram
 	/// </summary>
 	public IReadOnlyList<float> Globals { get; init; }
 
+	/// <summary>
+	/// The parms of the one thing that's drawn with the program, for a live material (see <see cref="LiveMaterial"/>): each
+	/// is an instruction holding its value, so that new values only change numbers (<see cref="PutParms"/>). Null reads the
+	/// attributes of what's drawn, for a material that several renderers share.
+	/// </summary>
+	public IReadOnlyList<float> OwnParms { get; init; }
+
+	/// <summary>With <see cref="OwnParms"/>: what's added to the time it reads, in seconds.</summary>
+	public float OwnTimeOffset { get; init; }
+
+	/// <summary>Stands for <see cref="OwnTimeOffset"/> among <see cref="ParmPlaces"/>.</summary>
+	const int TimeOffsetParm = -1;
+
+	readonly List<(int Instruction, int Parm)> parmPlaces = [];
+
+	/// <summary>Which instructions hold its own parms and time offset.</summary>
+	public IReadOnlyList<(int Instruction, int Parm)> ParmPlaces => parmPlaces;
+
+	static float ParmOf( IReadOnlyList<float> parms, int parm ) => parm < parms.Count ? parms[parm] : Expression.DefaultParm( parm );
+
+	/// <summary>Puts new parms in the texels of a program that has its own. Gives whether any of them changed.</summary>
+	public static bool PutParms( float[] texels, int width, IReadOnlyList<(int Instruction, int Parm)> places, IReadOnlyList<float> parms, float timeOffset )
+	{
+		bool changed = false;
+		foreach ( var (instruction, parm) in places )
+		{
+			float value = parm == TimeOffsetParm ? timeOffset : ParmOf( parms, parm );
+			ref float place = ref texels[(InstructionRow * width + instruction) * 4 + 1];
+			changed |= place != value;
+			place = value;
+		}
+		return changed;
+	}
+
 	/// <summary>Make room up to a number of values.</summary>
 	public void PadTo( int count )
 	{
@@ -48,8 +82,9 @@ sealed class StageProgram
 		}
 	}
 
-	static int CountOf( Expression expression ) => expression switch
+	int CountOf( Expression expression ) => expression switch
 	{
+		Expression.Time when OwnParms is not null => 3,
 		Expression.Binary x => 1 + CountOf( x.A ) + CountOf( x.B ),
 		Expression.Lookup x => 1 + CountOf( x.Index ),
 		_ => 1
@@ -60,6 +95,9 @@ sealed class StageProgram
 		if ( registers.TryGetValue( expression, out int found ) )
 			return found;
 
+		if ( OwnParms is not null && expression is (Expression.Time or Expression.Parm) )
+			return registers[expression] = CompileOwn( expression );
+
 		var instruction = expression switch
 		{
 			Expression.Constant x => new Vector4( ConstantCode, x.Value, 0, 0 ),
@@ -67,7 +105,7 @@ sealed class StageProgram
 			// The mount plays no sound into materials: it's heard as silence.
 			Expression.Sound => new Vector4( ConstantCode, 0, 0, 0 ),
 			Expression.Global x => new Vector4( ConstantCode, Globals is not null && x.Index < Globals.Count ? Globals[x.Index] : 0, 0, 0 ),
-			// Only a live material's program still has parms (every other material is built with its parms bound in)
+			// Only a shared live material's program still has parms (every other material is built with its parms bound in)
 			Expression.Parm x => new Vector4( ParmCode, x.Index, 0, 0 ),
 			Expression.Binary x => new Vector4( (int)x.Operation, Compile( x.A ), Compile( x.B ), 0 ),
 			Expression.Lookup x => Lookup( x ),
@@ -75,6 +113,19 @@ sealed class StageProgram
 		};
 		instructions.Add( instruction );
 		return registers[expression] = instructions.Count - 1;
+	}
+
+	/// <summary>One of its own parms, or the time with its own offset added, for <see cref="PutParms"/> to change later.</summary>
+	int CompileOwn( Expression expression )
+	{
+		int parm = expression is Expression.Parm x ? x.Index : TimeOffsetParm;
+		parmPlaces.Add( (instructions.Count, parm) );
+		instructions.Add( new Vector4( ConstantCode, parm == TimeOffsetParm ? OwnTimeOffset : ParmOf( OwnParms, parm ), 0, 0 ) );
+		if ( parm != TimeOffsetParm )
+			return instructions.Count - 1;
+		instructions.Add( new Vector4( TimeCode, 0, 0, 0 ) );
+		instructions.Add( new Vector4( (int)Operation.Add, instructions.Count - 1, instructions.Count - 2, 0 ) );
+		return instructions.Count - 1;
 	}
 
 	Vector4 Lookup( Expression.Lookup lookup )
