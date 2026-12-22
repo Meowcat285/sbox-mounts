@@ -107,13 +107,14 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>
-	/// Picking the PDA up gives the session the personal PDA (the game's <c>give pda</c>, GivePDA with no name), so that its
-	/// screen has its own entry; a map's <c>idPDAItem</c> will give its own. On the host, which owns the store.
+	/// The PDA taken out of the spawn menu, with no PDA found yet, gives the session the personal one (the game's
+	/// <c>give pda</c>, GivePDA with no name), so that its screen has something to show. With one, it's the PDA that came
+	/// with it (<see cref="Doom3Progression.GivePdaWeapons()"/>). On the host, which owns the store.
 	/// </summary>
 	void GivePersonalPda()
 	{
-		if ( IsPda && (!Networking.IsActive || Networking.IsHost) && Game is { } game )
-			Doom3Progression.Get( Scene )?.GivePda( game, "" );
+		if ( IsPda && (!Networking.IsActive || Networking.IsHost) && Game is { } game && Doom3Progression.Get( Scene ) is { Pdas.Count: 0 } store )
+			store.GivePda( game, "" );
 	}
 
 	// ---- The session's progression (Doom3Progression), over the network: plain strings, as mount types can't be sent.

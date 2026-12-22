@@ -21,9 +21,9 @@ namespace IdTech4;
 /// function named by the <c>call</c> key on itself, at once (idThread::Start). Targets without an object are skipped.</item>
 /// <item><c>idTarget_EndLevel</c> and <c>idTarget_LevelTrigger</c>: see <see cref="Doom3LevelChange"/>.</item>
 /// <item>The HUD's and the PDA's: <c>idObjective</c>, <c>idObjectiveComplete</c>,
-/// <c>idTarget_SetPrimaryObjective</c> and <c>idTarget_Tip</c>, see each one's method or case and <see cref="Doom3Hud"/>.</item>
-/// <item>The player's (<c>idTarget_EnableLevelWeapons</c>, <c>_RemoveWeapons</c>, <c>_GiveEmail</c>, <c>_GiveSecurity</c>,
-/// <c>_EnableStamina</c>): nothing, as the host game's player has none of that.</item>
+/// <c>idTarget_SetPrimaryObjective</c>, <c>_GiveEmail</c>, <c>_GiveSecurity</c>, <c>_Tip</c> and <c>idItemRemover</c>, see
+/// each one's method or case, <see cref="Doom3Hud"/> and <see cref="Doom3Progression"/>.</item>
+/// <item>The player's (<c>idTarget_EnableLevelWeapons</c>, <c>_RemoveWeapons</c>, <c>_EnableStamina</c>): nothing, as the host game's player has none of that.</item>
 /// </list>
 /// They run on the host; what they change reaches clients through <see cref="Doom3EntitySync"/>.
 /// </summary>
@@ -98,6 +98,19 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 				// 0x10099b10: the PDA's missionobjective, the text key or the game's default; nothing on the HUD.
 				Doom3Progression.Get( Scene )?.SetMissionObjective( Doom3EntityEvents.Value( entity, "text" ) ?? Doom3Progression.DefaultMission );
 				break;
+			case "idTarget_GiveEmail":
+				GiveEmail( entity );
+				break;
+			case "idTarget_GiveSecurity":
+				// 0x1009a340: the first PDA's security becomes text_security, and the HUD tells of it.
+				Doom3Progression.Get( Scene )?.SetClearance( Doom3EntityEvents.Value( entity, "text_security" ) ?? "" );
+				Doom3Hud.BroadcastFound( "securityPickup" );
+				break;
+			case "idItemRemover":
+				// 0x1004b060: the item that its remove key names isn't carried any more, if a player set it off.
+				if ( Doom3Entity.PlayerOf( activator ) is not null )
+					Doom3Progression.Get( Scene )?.RemoveItem( Doom3EntityEvents.Value( entity, "remove" ) );
+				break;
 			case "idTarget_Tip":
 				// 0x1009a1e0: text_tip and text_title (the def's #str_02907) on every player's HUD (Doom3Hud: one up already
 				// makes it come again 5.1 s later; it closes as the player moves away). It stays, to be activated again.
@@ -124,6 +137,27 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 		}
 	}
 
+	/// <summary>
+	/// idTarget_GiveEmail (0x100981c0): the <c>email</c> goes to the first PDA, or without a PDA the player is told that
+	/// they need one (its own <c>text_PDANeeded</c>).
+	/// </summary>
+	void GiveEmail( Doom3Entity entity )
+	{
+		if ( Doom3Progression.Get( Scene ) is not { } store )
+			return;
+		if ( store.Pdas.Count > 0 )
+		{
+			// GiveEmail 0x10081fc0: told of even if it's there already.
+			store.GiveEmail( Doom3EntityEvents.Value( entity, "email" ) );
+			Doom3Hud.BroadcastFound( "emailPickup" );
+			return;
+		}
+		Doom3Hud.BroadcastPlayerTip( Doom3EntityEvents.Value( entity, "text_infoTitle" ) ?? "", Doom3EntityEvents.Value( entity, "text_PDANeeded" ) ?? "" );
+	}
+
+	/// <summary>The path of an objective's image: the map's, "/", the <c>screenshot</c> key, ".tga".</summary>
+	internal static string ShotPath( string map, string screenshot ) => System.IO.Path.ChangeExtension( $"maps/{map}/{screenshot}", ".tga" );
+
 	/// <summary>How long after its activation an objective item goes: its notice closes from 2.1 s on (see below).</summary>
 	const double ObjectiveRemoveSeconds = 2.1;
 
@@ -140,7 +174,7 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 		if ( string.IsNullOrEmpty( Doom3EntityEvents.Value( entity, "inv_objective" ) ) )
 			return;
 		var world = scripts?.WorldOf( GameObject );
-		var shot = System.IO.Path.ChangeExtension( $"maps/{world?.MapName}/{Doom3EntityEvents.Value( entity, "screenshot" ) ?? ""}", ".tga" );
+		var shot = ShotPath( world?.MapName, Doom3EntityEvents.Value( entity, "screenshot" ) );
 		var title = Doom3EntityEvents.Value( entity, "objectivetitle" ) ?? "";
 		var text = Doom3EntityEvents.Value( entity, "objectivetext" ) ?? "";
 		Doom3Progression.Get( Scene )?.AddObjective( title, text, shot );
@@ -159,14 +193,14 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 
 	/// <summary>
 	/// idObjectiveComplete (0x1004b0f0): nothing until an objective has enabled it (its spawn sets <c>objEnabled</c> 0). With
-	/// <c>inv_objective</c>, the first of the map's objectives with its title goes and every player's HUD shows it done. The
-	/// item that its <c>remove</c> key names isn't taken from anyone (the mount has no inventory items yet). It goes as an
-	/// objective does.
+	/// <c>inv_objective</c>, the first of the map's objectives with its title goes and every player's HUD shows it done. Either
+	/// way the item that its <c>remove</c> key names isn't carried any more. It goes as an objective does.
 	/// </summary>
 	void CompleteObjective( Doom3Entity entity, Doom3ScriptSystem scripts )
 	{
 		if ( Doom3EntityEvents.LeadingNumber( entity.Key( "objEnabled" ), true ) == 0 )
 			return;
+		Doom3Progression.Get( Scene )?.RemoveItem( Doom3EntityEvents.Value( entity, "remove" ) );
 		if ( !string.IsNullOrEmpty( Doom3EntityEvents.Value( entity, "inv_objective" ) ) )
 		{
 			var title = Doom3EntityEvents.Value( entity, "objectivetitle" ) ?? "";

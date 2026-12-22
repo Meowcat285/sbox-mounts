@@ -22,7 +22,8 @@ namespace IdTech4;
 /// scripts give are the player's HandleSingleGuiCommand's (~0x1007c966: updatepda, updatepda2, close, play/stop of a
 /// video or audio log).</item>
 /// </list>
-/// Nothing of it is networked: other players see only the PDA held (its world model and the marine's pda torso
+/// The session's first PDA opens it by itself for whoever took it (GivePDA 0x10082410), over the weapon in hand.
+/// Nothing else of it is networked: other players see only the PDA held (its world model and the marine's pda torso
 /// animations). It isn't the game's in multiplayer, where the game turns openPDA and the PDA key off (0x1007c2e0).
 /// </summary>
 public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
@@ -78,6 +79,26 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	bool activeEventSent;
 	string pdaVideo = "", pdaVideoWave = "", pdaAudio = "";
 	SoundHandle media;
+
+	/// <summary>The map that what's playing was started on, which it ends with.</summary>
+	Doom3Entity mediaWorld;
+
+	/// <summary>
+	/// Whether the HUD shows an audio log playing, which goes on with the screen closed; until when, and the map it was started
+	/// on. The game posts the sign's end for the log's length and 150 ms as it starts it (0x1007ccea), and only
+	/// <c>stoppdaaudio</c> takes it away sooner: a video that takes the channel over leaves it up.
+	/// </summary>
+	bool logShown;
+	float logShownUntil;
+	Doom3Entity logWorld;
+	const float LogLinger = 0.15f;
+
+	/// <summary>It's open without the PDA in hand: the first one was just taken.</summary>
+	bool byItself;
+
+	/// <summary>Until when (real time) it's to open by itself, once this machine has the store and the PDA the host gave with it.</summary>
+	RealTimeUntil? openingByItself;
+	const float OpeningSeconds = 5;
 	int storeVersion = -1;
 
 	float lastHealth = float.NaN;
@@ -90,8 +111,18 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	/// </summary>
 	static readonly (string Name, GuiKey Key)[] ArrowKeys = [("uparrow", GuiKey.Up), ("downarrow", GuiKey.Down), ("pgup", GuiKey.PageUp), ("pgdn", GuiKey.PageDown)];
 
-	/// <summary>The actions the player's other code mustn't see while it's open; the slot actions are the wheel's by default.</summary>
-	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk", "SlotNext", "SlotPrev"];
+	/// <summary>
+	/// The actions the player's other code mustn't see while it's open: moving, what's in hand (which is a gun when it opened by
+	/// itself), changing it and dropping it. SlotNext and SlotPrev are the wheel's by default.
+	/// </summary>
+	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk", "SlotNext", "SlotPrev",
+		"Slot1", "Slot2", "Slot3", "Slot4", "Slot5", "Slot6", "Slot7", "Slot8", "Slot9", "Slot0", "invprev", "drop"];
+
+	/// <summary>
+	/// The buttons that click the screen: held as it closes, nothing hears of them until they're pressed again. The game does
+	/// fire the gun in hand then (dhewm3: on the tic the PDA closes).
+	/// </summary>
+	static readonly string[] Clicks = ["attack1", "attack2", "use"];
 
 	/// <summary>The GUI's time, in milliseconds.</summary>
 	static float Now => Time.Now * 1000;
@@ -113,9 +144,76 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			Open( weapon );
 	}
 
+	/// <summary>
+	/// On the host: a PDA was taken from the map (GivePDA 0x10082410), for everyone. Its owner's emails, audio logs, videos and
+	/// clearance come with it, and its item's name for the doors it opens. Everyone's HUD tells of it, but in the first ten
+	/// frames of a map (0x1008304e), when its start's targets give PDAs. If it's the only one, the taker's screen opens.
+	/// </summary>
+	internal static void Found( Doom3Progression store, IdTech4Mount game, string name, string itemName, GameObject taker )
+	{
+		store.GivePda( game, name, itemName );
+		store.GivePdaWeapons( taker );
+		if ( Doom3ScriptSystem.Get( store.Scene ) is { IsStarting: true } )
+			return;
+		var decl = game?.Decls.Pdas.GetValueOrDefault( Doom3Progression.PdaName( name ) );
+		bool only = store.Pdas.Count == 1;
+		Doom3Hud.BroadcastPda( NoColors( game?.Localize( decl?.Title ) ?? "" ), decl?.Security.Length > 0, !only && decl?.Videos.Count > 0 );
+		if ( !only )
+			return;
+		if ( Networking.IsActive && taker.Network.Owner is { } owner && owner != Connection.Local )
+		{
+			using ( Rpc.FilterInclude( owner ) )
+				OpenByItself();
+		}
+		else
+			OpenByItself( store.Scene );
+	}
+
+	/// <summary>From the host, for the player who took the session's first PDA.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	static void OpenByItself() => OpenByItself( Game.ActiveScene );
+
+	static void OpenByItself( Scene scene )
+	{
+		if ( scene is not null && !Application.IsDedicatedServer && Get( scene ) is { } pda )
+			pda.openingByItself = OpeningSeconds;
+	}
+
+	/// <summary>A text without its colour codes (<c>^5</c>), as the HUD is given a PDA's name.</summary>
+	static string NoColors( string text ) => System.Text.RegularExpressions.Regex.Replace( text, @"\^[0-9]", "" );
+
+	void TryOpenByItself()
+	{
+		if ( openingByItself <= 0 || openFor is not null )
+		{
+			openingByItself = null;
+			return;
+		}
+		if ( Doom3Progression.Get( Scene ) is not { Pdas.Count: > 0 } )
+			return;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( player.IsProxy || player.Components.GetInDescendantsOrSelf<BaseInventoryComponent>()?.Items.OfType<Doom3Weapon>().FirstOrDefault( x => x.IsPda ) is not { } weapon )
+				continue;
+			openingByItself = null;
+			byItself = true;
+			Open( weapon );
+			if ( openFor is null )
+			{
+				byItself = false;
+				return;
+			}
+			// How to take the PDA out again.
+			RunCommands( gui.NamedEvent( "showPDATip" ) );
+			changed = true;
+			return;
+		}
+	}
+
 	void Open( Doom3Weapon weapon )
 	{
-		if ( Scene.IsEditor || weapon is null || weapon.Game is not { Guis: { } resources } game )
+		// The map's game, whose PDAs the session has, rather than that of a PDA taken along from the other.
+		if ( Scene.IsEditor || weapon is null || (Doom3ScriptSystem.Get( Scene )?.AnyGame ?? weapon.Game) is not { Guis: { } resources } game )
 			return;
 		using var _ = ScopeOpen.Start();
 		if ( openFor.IsValid() )
@@ -142,6 +240,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		}
 		openFor = weapon;
 		lastHealth = float.NaN;
+		storeVersion = store.Version;
 		buttonDown = Input.Down( "attack1" ) || Input.Down( "use", false );
 		button2Down = Input.Down( "attack2" );
 		BuildScreen( resources );
@@ -149,13 +248,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		// TogglePDA: the inventory's items and weapons, the saved selections, the PDA's information and the objectives, then
 		// the GUI is activated.
 		var state = gui.State;
-		state.Set( "inv_count", "0" );
-		for ( int i = 0; i < 20; i++ )
-		{
-			state.Set( $"inv_name_{i}", "" );
-			state.Set( $"inv_icon_{i}", "" );
-			state.Set( $"inv_text_{i}", "" );
-		}
+		UpdateItems();
 		// The GUI's weaponN are this PDA's game's slots: a weapon carried from the other game (Doom 3 and Resurrection of
 		// Evil number theirs differently) counts at this game's slot for the same weapon name, or not at all.
 		var owned = weapon.Inventory?.Items.OfType<Doom3Weapon>().Select( x => mount.FindWeapon( x.Definition )?.Slot ?? -1 ).ToHashSet() ?? [];
@@ -168,7 +261,23 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		UpdateInfo( false );
 		UpdateObjectives();
 		RunCommands( gui.Activate( Now, true ) );
+		Doom3Hud.Get( Scene )?.PdaOpened();
 		changed = true;
+	}
+
+	/// <summary>The items carried, as TogglePDA gives them (0x1007b71f on): the GUI has pictures for the first and says how many.</summary>
+	void UpdateItems()
+	{
+		var items = Doom3Progression.Get( Scene )?.Items ?? [];
+		var state = gui.State;
+		state.Set( "inv_count", items.Count.ToString() );
+		for ( int i = 0; i < 20; i++ )
+		{
+			var item = i < items.Count ? items[i] : null;
+			state.Set( $"inv_name_{i}", item?.Name ?? "" );
+			state.Set( $"inv_icon_{i}", item?.Icon ?? "" );
+			state.Set( $"inv_text_{i}", item?.Text ?? "" );
+		}
 	}
 
 	/// <summary>TogglePDA closing it: the selections are kept for next time and the GUI deactivated. What plays goes on, as in the game.</summary>
@@ -177,6 +286,9 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		if ( weapon is null || openFor != weapon )
 			return;
 		openFor = null;
+		byItself = false;
+		foreach ( var action in Clicks )
+			Input.ReleaseAction( action );
 		if ( gui is not null )
 		{
 			var state = gui.State;
@@ -193,17 +305,23 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 
 	void Update()
 	{
-		if ( openFor is null )
+		if ( openFor is null && openingByItself is null && !logShown && mediaWorld is null )
 			return;
 		using var _ = ScopeUpdate.Start();
+		UpdateMedia();
+		if ( openingByItself is not null )
+			TryOpenByItself();
+		if ( openFor is null )
+			return;
 		if ( !openFor.IsValid() )
 		{
 			openFor = null;
+			byItself = false;
 			if ( screen.IsValid() && screen.Enabled )
 				screen.Enabled = false;
 			return;
 		}
-		if ( openFor.Holder is not PlayerController player || player.IsProxy || !openFor.IsActive )
+		if ( openFor.Holder is not PlayerController player || player.IsProxy || !openFor.IsActive && !byItself )
 		{
 			Close( openFor );
 			return;
@@ -277,6 +395,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		if ( Doom3Progression.Get( Scene ) is { } store && store.Version != storeVersion )
 		{
 			storeVersion = store.Version;
+			UpdateItems();
 			UpdateInfo( false );
 			UpdateObjectives();
 			changed = true;
@@ -425,6 +544,13 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			state.Set( "listPDAAudio_sel_0", "0" );
 		}
 		int selected = row > 0 ? count - row : 0;
+		// A load can bring fewer than were there.
+		if ( selected < 0 )
+		{
+			selected = 0;
+			state.Set( "listPDA_sel_0", "0" );
+		}
+		viewed.RemoveWhere( x => x >= count );
 		viewed.Add( selected );
 		pdaAudio = pdaVideo = pdaVideoWave = "";
 
@@ -445,10 +571,12 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			int index = j == 0 ? 0 : count - j;
 			state.Set( $"listPDA_item_{index}", (j != selected && viewed.Contains( j ) ? "^8" : "") + pda.Title );
 
+			// The first one's can be given another (idTarget_GiveSecurity); shown with it is the last that any PDA found has.
+			var security = j == 0 ? store.Clearance ?? pda.Security : pda.Security;
 			if ( j == selected )
-				state.Set( "PDASecurityClearance", pda.Security.Length > 0 ? pda.Security : "#str_00066" );
-			else if ( selected == 0 && pda.Security.Length > 0 )
-				state.Set( "PDASecurityClearance", pda.Security );
+				state.Set( "PDASecurityClearance", security.Length > 0 ? security : Doom3Progression.NoClearance );
+			else if ( selected == 0 && security.Length > 0 )
+				state.Set( "PDASecurityClearance", security );
 			if ( j != selected )
 				continue;
 
@@ -516,11 +644,12 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 				}
 			}
 
-			// The selected PDA's emails.
-			for ( int e = 0; e < pda.Emails.Count && e < GuiWindow.MaxListRows; e++ )
-				state.Set( $"listPDAEmail_item_{e}", decls.Emails.GetValueOrDefault( pda.Emails[e] ) is { } mail ? $"{mail.From}\t{mail.Subject}\t{mail.Date}" : $"-\tEmail {e} not found\t-" );
+			// The selected PDA's emails; the first one's then has those that were given to the player.
+			IReadOnlyList<string> emails = j == 0 ? [.. pda.Emails, .. store.Emails] : pda.Emails;
+			for ( int e = 0; e < emails.Count && e < GuiWindow.MaxListRows; e++ )
+				state.Set( $"listPDAEmail_item_{e}", decls.Emails.GetValueOrDefault( emails[e] ) is { } mail ? $"{mail.From}\t{mail.Subject}\t{mail.Date}" : $"-\tEmail {e} not found\t-" );
 			int email = Number( state.Get( "listPDAEmail_sel_0" ), -1 );
-			if ( email >= 0 && email < pda.Emails.Count && decls.Emails.GetValueOrDefault( pda.Emails[email] ) is { } read )
+			if ( email >= 0 && email < emails.Count && decls.Emails.GetValueOrDefault( emails[email] ) is { } read )
 			{
 				state.Set( "PDAEmailTitle", read.Subject );
 				state.Set( "PDAEmailText", read.Text );
@@ -554,6 +683,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			state.Set( $"objective{n}", "1" );
 			state.Set( $"objectivetitle{n}", title );
 			state.Set( $"objectivetext{n}", text );
+			Doom3ObjectiveShot.Need( Scene, shot, mount?.Guis );
 			state.Set( $"objectiveshot{n}", shot );
 		}
 	}
@@ -591,7 +721,9 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 						if ( mount?.Guis?.Material( pdaVideo ) is { } material )
 							foreach ( var video in material.Videos )
 								video.Reset();
-						PlayMedia( pdaVideoWave );
+						// One without a sound leaves the channel as it is (0x1007cc49).
+						if ( pdaVideoWave.Length > 0 )
+							PlayMedia( pdaVideoWave );
 					}
 					break;
 				case "stoppdavideo":
@@ -600,9 +732,15 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 					break;
 				case "playpdaaudio":
 					if ( IsOpen && pdaAudio.Length > 0 )
+					{
 						PlayMedia( pdaAudio );
+						ShowLog( true );
+						logShownUntil = Time.Now + LogLinger + (mount?.FindSoundShader( pdaAudio ) is { Files.Count: > 0 } log ? mount.SoundLength( log.Files[0] ) * 0.001f : 0);
+						logWorld = Doom3ScriptSystem.Get( Scene )?.FirstWorld;
+					}
 					break;
 				case "stoppdaaudio":
+					ShowLog( false );
 					StopMedia();
 					break;
 				default:
@@ -620,6 +758,28 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		if ( string.IsNullOrEmpty( shader ) || Application.IsDedicatedServer || mount?.FindSound( shader ) is not { } sound )
 			return;
 		media = PlayLocal( sound );
+		mediaWorld = Doom3ScriptSystem.Get( Scene )?.FirstWorld;
+	}
+
+	/// <summary>The HUD's sign of an audio log playing (0x1007cc76).</summary>
+	void ShowLog( bool playing )
+	{
+		if ( !playing && !logShown )
+			return;
+		logShown = playing;
+		Doom3Hud.Get( Scene )?.AudioLog( playing );
+	}
+
+	/// <summary>What plays goes on with the screen closed, to its end or its map's; so does the sign of an audio log.</summary>
+	void UpdateMedia()
+	{
+		var world = Doom3ScriptSystem.Get( Scene )?.FirstWorld;
+		if ( mediaWorld is not null && (!mediaWorld.IsValid() || mediaWorld != world) )
+			StopMedia();
+		if ( !media.IsValid() || !media.IsPlaying )
+			mediaWorld = null;
+		if ( logShown && (Time.Now >= logShownUntil || logWorld != world) )
+			ShowLog( false );
 	}
 
 	/// <summary>
@@ -647,6 +807,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		if ( media.IsValid() )
 			media.Stop();
 		media = default;
+		mediaWorld = null;
 	}
 
 	/// <summary>Script commands the GUI leaves to whoever runs it: <c>localSound</c> (heard by this player) and <c>resetCinematics</c>.</summary>

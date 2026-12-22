@@ -2209,7 +2209,7 @@ Find in `gamex86.dll` how each is used, especially how the view weapon is placed
   - **Design:** `Doom3Pda` (local GameObjectSystem): one `GuiInstance` per machine's local player, kept between openings, drawn by a NotNetworked ScreenPanel (black, the 640×480 GUI scaled to the screen height, centred). Input at StartUpdate 4: mouse moves the cursor; attack1 clicks as the game does (a full-screen pointer menu) and `use` too (G1); ESC (consumed), Sandbox's `score` key (Tab) and pain close it; movement, look, jump, duck, fire, reload and use are cleared while open; world GUIs aren't focused. `WeaponInput.InPda` stops the weapon update while open; the previous item (Sandbox tools too) comes back from the inventory's `ActiveItemChanged`. **Shared progression (the user's decision):** `Doom3Progression` holds PDAs, video disks and (for Phase 4) emails and objectives, host-owned, the whole store broadcast as one string on each change, clients and joiners ask until they have it; picking up the PDA gives the session `personal`; screen state is local; `pda_name` resolves to each viewer's own name. The store lives with the scene (not across `Game.Load`, not in saves). New generic `listDef` in the GUI code (rows from `<list>_item_n`, selection `_sel_0`, tab stops, a click selects before `onAction`, rows 14 apart from 5 below the top). Scopes `Doom3Pda.Open/Update/Tick/Sync/UpdateInfo`. Files: `Doom3Pda.cs`, `Doom3Progression.cs`, `Doom3Weapon.Pda.cs`, `Formats/PdaDecl.cs` (new); `WeaponScript`, `Doom3Weapon(.Script)`, `Doom3GuiFocus`, `WeaponDecls`, `Decls` (`newpdas\*.pda`), `GuiWindow`, `GuiPanel`, `GuiInstance`.
   - **Cost** (Mars City 1, open vs closed): frame p50 5.22 → 5.61 ms; main thread ~+0.9 ms (UI recording +0.8, `Doom3Pda.Update` 0.29); GPU +0.05 ms; ~1.9 KiB/frame; the first open ~0.1 s once (Open 33 ms + first Sync 59 ms). The world still renders under the black.
   - **Multiplayer (Alpha Labs 1, host + one client):** the client got the store; each opened their own PDA with their own name and page; each saw the other holding it (world model, `pda_idle` torso; the world model looks dark, not compared). No late joiner.
-  - **Empty until Phase 4:** other PDAs (`idPDAItem`) with audio logs and security; `idTarget_GiveEmail`/`_GiveSecurity`; video disks (`idVideoCDItem`); objectives; `inv_*`; `pda_location` (`idLocationEntity`); the HUD notices, first-PDA auto-open and the `text_noPDA` tip (logged only).
+  - **Empty until Phase 4** (filled by 4d and 4e, except `pda_location`): other PDAs (`idPDAItem`) with audio logs and security; `idTarget_GiveEmail`/`_GiveSecurity`; video disks (`idVideoCDItem`); objectives; `inv_*`; `pda_location` (`idLocationEntity`); the HUD notices, first-PDA auto-open and the `text_noPDA` tip (logged only).
   - **Known gaps:** the "CURRENT MISSION OBJECTIVES" box is hidden: pda.gui's declared `float "personalClick" 1` / `"ddset" 1` read 0 under an earlier package's GUI-wide rule, but dhewm3 shows both 1 at event time (the rule may really be about how a bare quoted name resolves, as in storagecontrol.gui's `"runonce"`, vs pda.gui's `"desktop::personalClick"`); the view model's own screen is black (the `guiLight` light isn't built). Not tested: real mouse and keyboard (all injected), Tab closing, audio logs, list scrolling (not implemented), RoE, the spawn menu itself, ESC against Sandbox's own game code; `listDef` clicks now also apply to shared world GUIs (a list one machine hasn't drawn may resolve rows differently).
   - **Reported by the user (2026-12-11), to fix later:** no scrolling: no scrollbar, and emails and other lists can't be scrolled; videos have no audio; the selected side-bar tab's text runs past the right edge of its box, for every tab (user data, user email, video disks), not just one; the weapons bar at the bottom doesn't wrap around when advanced past its end; the scroll wheel still cycles weapon selection in the background while the PDA is open (the PDA should take the wheel, for its lists). Also open: the hidden objectives box (above).
   - **For the user:** clicking with attack and use; Tab as a close key; the PDA in multiplayer at all (the game turns it off there); hotbar keys while open; the declared-float rule; the view model's screen light (here or with 2d's weapon GUIs).
@@ -5566,7 +5566,7 @@ Run as Phases 1 to 3: I plan and review, one Opus subagent per package writes an
 2. **4b, health and armor items, and air.** **Done 2026-12-20, section below.** `idItem` health and armor pickups from `def/items.def` (amounts, caps, sounds, when the game refuses one), taken once for everyone as ammo is; health and armor stations checked against the dll (`Doom3Gui.AddHealth` exists). The game's air rule: airless places, air draining and refilling, damage when out, air tanks.
 3. **4c, barrels and moveable damage.** Map entities that take damage: `idExplodingBarrel` (burn, explode, splash, debris), `idMoveable` health and damage, the entity natives for damage, from any damage source (Doom 3 weapons and Sandbox's). **Done 2026-12-21, section below.**
 4. **4d, the `hud.gui` overlay.** `hud.gui` run per player with only the windows listed above drawn: objectives (`item_objective`, `item_objectivecomplete`, `target_primaryobjective`, and the player start's own targets, which aren't fired yet), the radio window with `idFuncRadioChatter`, tips (`idTarget_Tip`), the air indicator. Objectives shared through `Doom3Progression`. **Done 2026-12-21, section below.**
-5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2.
+5. **4e, PDA contents.** `idPDAItem`, `idTarget_GiveEmail` and `_GiveSecurity`, video disks, the audio log window, pickup notices (also 4b's items), what the first PDA does differently. Fills the PDA screen's empty parts listed in Phase 2. **Done 2026-12-22, section below. Phase 4 is complete.**
 
 ### Package 4a: damage and vitals (2026-12-20; committed)
 
@@ -6391,6 +6391,100 @@ A particle model is hidden where the original hides it, including where that is 
 - **The mount**: `ParticleSim.Bounds` is that box, from the same random sequence. `Doom3Particles` tests the system's box against view and areas, then each stage's box turned with the emitter. The scene objects' boxes use `ParticleSim.Reach`, which holds every particle, so the engine hides nothing of a stage or smoke that is in view.
 - **Checked**: dhewm3 agrees with the calculated system box in 128 of 130 views on either side of cull edges (6 effects); the other 2 look away from the effect. The packaged mount drew the expected stages in 129 of 130; in the last one the box reaches 0.9 units in front of the eye, nearer than the near plane. `Reach` held all simulated particles of 3180 stages.
 - **Different from the game**: areas are tested as seen or not, without the game's clipping to each portal; nothing is drawn beyond 8192 units.
+
+### Package 4e: PDA contents, carried items, pickup notices, objective pictures (2026-12-22; committed)
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3).
+
+- **Items**: GiveToPlayer 0x1004a6e0, Pickup 0x1004a740, GiveItem 0x10080cb0, idInventory::Give 0x1007efe0, pickup names
+  0x1007ef30. Run: a weapon with ammo shows the ammo's name ("Shells", "Bullets"); a backpack lists both.
+- **Carried items**: GiveInventoryItem 0x10080f50, Find 0x10070b90, Remove 0x10083200, RequirementMet 0x10038850, used by
+  idDoor::Use 0x100625b0 and triggers (activate 0x1009dc30, touch 0x1009dd60). idItemRemover 0x1004b060.
+  d3xp script: giveInventoryItem 0x1008a110, removeInventoryItem 0x10091ac0. Run: a keycard is kept over a level change.
+- **PDAs**: idPDAItem 0x1004ad70, GivePDA 0x10082410. The first PDA opens by itself, with a tip, unless it's given in the
+  first 10 frames (0x1008304e). Run: erebus1's start gives the PDA without opening it.
+- **Video disks** 0x1004ac80 / 0x10081870; **emails** 0x10081fc0, target 0x100981c0; **security** target 0x1009a340 → 0x10079600.
+  Run: the clearance goes back to "General Access" on the next map; the PDAs stay.
+- **HUD** 0x10083420, TogglePDA 0x1007b690, `playpdaaudio` 0x1007cc76. Run: the HUD stands still under the PDA and its
+  notice goes on when the PDA closes. Run: with attack held as the PDA closes, the gun fires on that same tic.
+- **Audio log sign**: its end is posted as the log starts, for its length and 150 ms (0x1007ccea); only `stoppdaaudio`
+  (0x1006dc80) takes it away sooner. A video that takes the channel over leaves it up, and one without a sound leaves the log playing
+  (0x1007cc49).
+- **Never the PDA by itself**: `weapon12_best` is 0, so NextBestWeapon (0x10070d40) doesn't choose it.
+- **Objective pictures** (0x1004b800, 250 ms after spawn): from the `camShot` entity's camera target, which is the camera
+  itself. A camera with a `target` looks at it (0x10022d40). 640x480, fov 90, into 256x256.
+  - Run in dhewm3: admin, alphalabs2, enpro, recycling1 and mc_underground write these files.
+  - 36 of 63 objectives have no shipped image, all in the base game. delta2b's camera isn't in its map, so no picture.
+  - dhewm3 widens the view with its window (16:9 here). The mount uses the game's default, 4:3.
+
+#### Built
+
+- `Doom3Progression`: carried items, security names and clearance in the session part, host-owned. A player's PDA weapon
+  comes with the store's first PDA, also for players who join or respawn later.
+- `Doom3Item`, `Doom3Spawner`, `Doom3Target`, `Doom3Trigger`, `Doom3Door`, `Doom3PlayerScript`, `MapLoader`: PDAs, disks,
+  carried items, `requires`/`removeItem`, removers, email and security targets, script functions, items as start targets.
+- `Doom3Pda`: other people's PDAs, emails, audio logs, videos, items. `Doom3Hud`: the notices, pickup names, audio log sign.
+  While it's open, the slot, last-weapon and drop buttons do nothing either. Attack and use held as it closes count only when
+  pressed again; the original fires.
+- `Doom3Gui`, `Doom3GuiFocus`, `GuiInstance`: `inv_*`, clearance, power cells, `gui::*name`. A focus sends only what changed.
+- `Doom3Weapon`: the PDA has the lowest value, so Sandbox doesn't take it out when a gun is empty or dropped.
+- `Doom3ObjectiveShot` (new): one disabled object per missing picture, placed by the map loader. The first GUI that shows
+  the picture turns it on for three frames. The camera is on an object outside the map and destroyed 0.5 s after it's
+  turned off: destroyed at once, it threw on the render thread, which may still be drawing it.
+
+#### Verified
+
+- Packaged, solo: mars_city1, mc_underground, admin, alphalabs1, mars_city2, cpu, caverns1, erebus1, flatgrass. PDAs, emails, audio log,
+  disk, security, key door, remover, requires, power cell; level change; save and load, and a save without the new fields.
+- Host + client + late joiner (mars_city2): notices, one taker, shared key, late joiner's store without replayed notices,
+  PDA weapon after a respawn.
+- Pictures: admin, recycling1 and both of mc_underground against dhewm3's files: same place, direction and light. In HUD
+  and PDA. Host, client and late joiner each take their own, the late joiner only when its PDA opens. Released on level change,
+  taken again after a load, not in the save. 400 taken on host and client and 5 map unloads with a picture under way:
+  no exception.
+- Injected buttons, machine gun, PDA opened by itself and from the hand: nothing in hand reacts, no shot on a close with
+  attack held, a new press fires. `use` held in front of a GUI doesn't reach it (opened by itself).
+- Video by clicks: picture moves, sound starts and stops. Log then video: sign stays for the log's length.
+- Focus with 2 items and 5 security names, nothing changed: 0 state messages (14 before).
+- Door `requires`/`removeItem` and idObjectiveComplete's `remove`, set by hand on mars_city2: no shipped map or def has a door
+  with `requires` or an objective with `remove` (56 maps).
+- Flatgrass: nothing made, store version 0. The spawn-menu PDA works.
+
+#### Not checked, assumptions
+
+- No real mouse or keyboard: buttons were injected into the engine's input, clicks went through the GUI's functions.
+- idMoveablePDAItem, the delta maps.
+- Pictures of the other maps, and their GPU time and load cost.
+- The multiplayer and most solo runs of the item part were made before the objective pictures were added.
+
+#### Open defects
+
+- A picture shows the map when it's first needed, not 250 ms after the start: mc_underground's door stood open in some.
+- Pictures lack what the mount only draws near the player's own view: recycling1's kiosk screen is black and its steam is
+  missing.
+- Store isn't cleared when a campaign is started again in the same session.
+- highScore email (0x10024f4f), dropToFloor and syncLock aren't done. Bloodstone powers go to `$player1` only.
+- An old save without a clearance shows the PDA's own until the next map.
+- The HUD's PDA and video icons slightly overlap Sandbox's health label.
+
+#### Multiplayer
+
+- Carried items are the session's, like the PDAs: anyone's keycard opens a door for everyone.
+- Notices for what goes into the shared store show on every machine; names of a player's own pickups only on theirs.
+- Every player gets the PDA weapon with the first PDA; only the taker's screen opens by itself.
+- These follow from the user's shared-progression decision (2026-12-11). They were chosen by the main session and reported to the user, who hasn't answered on them.
+
+#### Review
+
+- By the main session: read the whole diff of both rounds; built (0 errors, 79 warnings); looked at the four pictures against dhewm3's and at two PDA pages; no process left. Everything under Verified is the subagent's word.
+- Sent back and fixed: held attack fired the gun as the screen closed, the audio log sign during a video, state messages on every GUI focus.
+
+#### Decisions for the user (open)
+
+- Sandbox's own pickup feed shows ammo and weapons beside the Doom 3 names: hide one, or keep both.
+- Pictures when first needed (built; no load cost) or at map start as the game does (up to three per map).
 
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 

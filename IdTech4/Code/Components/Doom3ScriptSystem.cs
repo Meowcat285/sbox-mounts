@@ -468,6 +468,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			return;
 		}
 		bool runs = Runs;
+		if ( runs && worlds.Count > 0 )
+			Doom3Progression.Get( Scene )?.GivePdaWeapons();
 		// Movers back where the last frame had them (they're drawn behind it, see DrawTime), for the frames' events and scripts.
 		foreach ( var item in physics )
 			if ( item is Doom3Mover { IsValid: true } mover && (runs || mover.RunsEverywhere) )
@@ -1336,6 +1338,30 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( Scene.GetAllComponents<Doom3Entity>().Where( x => x.Number >= 0 && WorldOf( x.GameObject ) == world
 			&& string.Equals( x.Key( "classname" ), "info_player_start", StringComparison.OrdinalIgnoreCase ) ).OrderBy( x => x.Number ).FirstOrDefault() is { } start )
 			Post( start, 0, Doom3PostedEvents.StartTargets );
+	}
+
+	/// <summary>The frame in which the map's start gave the player what it targets, or -1.</summary>
+	long startFrame = -1;
+
+	/// <summary>
+	/// Whether a map is only just starting for its player, what the game goes by its first ten frames for (its frame count is
+	/// 10 or less, base gamex86.dll 0x1008304e).
+	/// </summary>
+	internal bool IsStarting => startFrame >= 0 && frame >= startFrame && frame - startFrame <= 10;
+
+	/// <summary>
+	/// The player start's targets, with the player they're for: items they get (Resurrection of Evil's flashlight,
+	/// artifact and PDA), relays. While there's no player it looks again every 100 ms.
+	/// </summary>
+	internal void ActivateStart( Doom3Entity start )
+	{
+		if ( LocalPlayer is not { } player )
+		{
+			Post( start, 0.1, Doom3PostedEvents.StartTargets );
+			return;
+		}
+		startFrame = frame;
+		start.ActivateTargets( player );
 	}
 
 	/// <summary>

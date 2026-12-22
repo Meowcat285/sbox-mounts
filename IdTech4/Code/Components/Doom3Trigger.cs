@@ -69,10 +69,10 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 /// <list type="bullet">
 /// <item>Touch (Multi 0x1009dd60): nothing while it waits to be triggered first, if the toucher isn't allowed
 /// (<see cref="TouchClient"/> for players, <see cref="TouchOther"/> for anything else), before its next trigger time,
-/// or if it faces the wrong way (<see cref="Facing"/>). <c>toggleTriggerFirst</c> makes it wait to be triggered again.
+/// without the item it <see cref="Requires"/>, or if it faces the wrong way (<see cref="Facing"/>). <c>toggleTriggerFirst</c> makes it wait to be triggered again.
 /// EntityName (0x1009e400): only what has its <c>entityname</c> (case sensitive).</item>
 /// <item>Activate (Multi 0x1009dc30, EntityName 0x1009e2f0): nothing before its next trigger time (or, for
-/// EntityName, from anything not named so); if it waits to be triggered first, that's all it does.</item>
+/// EntityName, from anything not named so), nor without the item it requires; if it waits to be triggered first, that's all it does.</item>
 /// <item>Either way its next trigger time becomes a millisecond on; with a <c>delay</c> it's pushed by
 /// delay + random_delay·crandom and the action is posted for <c>delay</c> seconds (random_delay isn't in that), else it
 /// happens at once.</item>
@@ -80,7 +80,7 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 /// <c>triggerWithSelf</c>), then starts its <c>call</c> function, then sets the next trigger time wait + random·crandom
 /// on, or with a negative wait removes the trigger (posted for 0 ms).</item>
 /// </list>
-/// Required items (<c>requires</c>, <c>removeItem</c>) aren't done: players are taken to have them. Touch is by players,
+/// The items are the session's (<see cref="Doom3Progression.RequirementMet"/>), whoever found them. Touch is by players,
 /// and by <see cref="Doom3Activator"/>s as "other"; monsters and moveables don't touch triggers in the mount. In
 /// multiplayer every player touches the host's copy, which alone goes off; what it does reaches clients through
 /// <see cref="Doom3EntitySync"/>.
@@ -113,6 +113,13 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 	/// </summary>
 	[Property] public bool Facing { get; set; }
 	[Property] public float AngleLimit { get; set; } = 30;
+
+	/// <summary>
+	/// The item a player has to carry to set it off (<c>requires</c>, its <c>inv_name</c>), which is used up with
+	/// <c>removeItem</c>. Not a trigger_entityname's.
+	/// </summary>
+	[Property] public string Requires { get; set; }
+	[Property] public bool RemoveItem { get; set; }
 
 	/// <summary>For a trigger_entityname: the name of what sets it off. Null for the others.</summary>
 	[Property] public string EntityNameFilter { get; set; }
@@ -175,7 +182,7 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		{
 			if ( isPlayer ? !TouchClient : !TouchOther )
 				return;
-			if ( !IsFacing( other ) )
+			if ( !HasRequired( other ) || !IsFacing( other ) )
 				return;
 			if ( ToggleTriggerFirst )
 				waitingForFirst = true;
@@ -195,7 +202,7 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 			if ( !activator.IsValid() || NameOf( activator ) != EntityNameFilter )
 				return;
 		}
-		else if ( !IsFacing( activator ) )
+		else if ( !HasRequired( activator ) || !IsFacing( activator ) )
 			return;
 		if ( waitingForFirst )
 		{
@@ -204,6 +211,10 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 		}
 		Trigger( activator );
 	}
+
+	/// <summary>Whether the item it requires is there, which uses it up with <see cref="RemoveItem"/> (0x1009dc5f, 0x1009ddef).</summary>
+	bool HasRequired( GameObject activator ) =>
+		string.IsNullOrEmpty( Requires ) || Doom3Progression.Get( Scene )?.RequirementMet( activator, Requires, RemoveItem ) != false;
 
 	bool IsFacing( GameObject activator )
 	{

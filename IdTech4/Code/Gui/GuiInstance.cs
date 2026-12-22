@@ -15,7 +15,14 @@ public sealed class GuiState
 	/// <summary>Values read as numbers, worked out once for each value (expressions read them every tick).</summary>
 	readonly Dictionary<string, float[]> numbers = new( StringComparer.OrdinalIgnoreCase );
 
-	public string Get( string name ) => values.GetValueOrDefault( name ) ?? "";
+	public string Get( string name ) => values.GetValueOrDefault( Resolve( name ) ) ?? "";
+
+	/// <summary>
+	/// What a name stands for: one that starts with <c>*</c> is the state named by the state after it. The GUIs of doors that
+	/// need something read <c>gui::*gui_parm7</c>: their entity's <c>gui_parm7</c> is the item's name, and a player who
+	/// carries it gives the GUI a state of that name.
+	/// </summary>
+	string Resolve( string name ) => name.StartsWith( '*' ) ? values.GetValueOrDefault( name[1..] ) ?? "" : name;
 
 	public void Set( string name, string value )
 	{
@@ -26,6 +33,7 @@ public sealed class GuiState
 	/// <summary>A part of a value read as numbers split by spaces or commas, or 0.</summary>
 	public float Number( string name, int part )
 	{
+		name = Resolve( name );
 		if ( !numbers.TryGetValue( name, out var parts ) )
 			numbers[name] = parts = GuiVariable.ParseNumbers( Get( name ) );
 		return part < parts.Length ? parts[part] : 0;

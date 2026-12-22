@@ -126,6 +126,23 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		return entity;
 	}
 
+	/// <summary>
+	/// On the host: an item of a class made for a player, who takes it at once (an idItem spawned with an <c>owner</c>, base
+	/// gamex86.dll 0x1004a518, is touched by that player). What the player can't take isn't left lying.
+	/// </summary>
+	internal void GiveTo( GameObject player, string className )
+	{
+		var at = player.WorldPosition;
+		var made = SpawnKeys( null, new() { ["classname"] = className, ["origin"] = FormattableString.Invariant( $"{at.x} {at.y} {at.z}" ) } );
+		if ( made is null )
+			return;
+		var item = made.GameObject;
+		if ( item.Components.Get<Doom3Item>() is { } gives )
+			gives.Activate( player );
+		if ( made.IsValid() && !Doom3Entity.IsGone( item ) )
+			made.Remove();
+	}
+
 	/// <summary>The only map's worldspawn in the scene, or null if there's none or several.</summary>
 	Doom3Entity OnlyWorld()
 	{

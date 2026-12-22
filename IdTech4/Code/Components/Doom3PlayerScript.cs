@@ -20,10 +20,11 @@ namespace IdTech4;
 /// <para>
 /// Events answered: <c>getHealth</c> and <c>setHealth</c> (idEntity's, base gamex86.dll; <c>enableDamage</c> is only
 /// idMoveable's), the key events from the <c>player_doommarine</c> def (spawnclass <c>idPlayer</c>), origin, angles, view
-/// angles, velocity, <c>isPowerupActive</c>, <c>startSoundShader</c>, and through the held weapon's script what weapon scripts
+/// angles, velocity, <c>isPowerupActive</c>, <c>startSoundShader</c>, <c>giveInventoryItem</c> and
+/// <c>removeInventoryItem</c>, and through the held weapon's script what weapon scripts
 /// ask of their owner. <c>remove</c>, <c>hide</c>, <c>show</c> and binding are ignored (no map script does them to the
 /// player; alphalabs3's crane checks the spawnclass before it removes). Anything else is left unanswered and counted under
-/// <c>idPlayer</c> in the coverage report (Resurrection of Evil's inventory, weapon enabling, bloom and powerup events).
+/// <c>idPlayer</c> in the coverage report (Resurrection of Evil's weapon enabling, bloom and powerup events).
 /// </para>
 /// </remarks>
 sealed class Doom3PlayerScript : IScriptEventHandler
@@ -87,6 +88,20 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 					Doom3Projectile.PlayAt( game.Ident, c.String( 0 ), go.WorldPosition + Vector3.Up * 64 );
 				c.Return( 0f );
 				return true;
+			// Resurrection of Evil's (d3xp 0x1008a110, 0x10091ac0): an entity of the class is made for the player, who gets it
+			// whatever it is, and the item of a name goes, where "Pwr Cell" is the power cells' name in every language.
+			case "giveInventoryItem":
+				if ( go is not null )
+					Doom3Spawner.Get( system.Scene )?.GiveTo( go, c.String( 0 ) );
+				return true;
+			case "removeInventoryItem":
+			{
+				var item = c.String( 0 );
+				if ( string.Equals( item, "Pwr Cell", StringComparison.OrdinalIgnoreCase ) && system.AnyGame is { } named )
+					item = named.Localize( "#str_00101056" );
+				Doom3Progression.Get( system.Scene )?.RemoveItem( item );
+				return true;
+			}
 			// What would hide, move or remove the game's own player; no map script does that to the player.
 			case "remove" or "hide" or "show" or "bind" or "bindPosition" or "unbind":
 				return true;

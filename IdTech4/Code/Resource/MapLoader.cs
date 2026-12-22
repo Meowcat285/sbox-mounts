@@ -908,8 +908,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	/// <summary>
 	/// A health, armor, air or ammo item that isn't one of the mount's ammo prefabs (see <see cref="Doom3Item"/>): those with
-	/// any of those keys among their <c>inv_*</c> (the entity's over its entityDef's). Others (PDAs, keys, videos, objectives,
-	/// Resurrection of Evil's enviro tank) are left as they were. Null if it isn't one.
+	/// any of those keys among their <c>inv_*</c> (the entity's over its entityDef's); or an item that's carried
+	/// (<c>inv_carry</c>), whatever else it has. Others (Resurrection of Evil's enviro tank) are left as they were. Null if it
+	/// isn't one.
 	/// </summary>
 	Doom3Item AddItem( MapEntity entity, string spawnClass, GameObject go, Func<string, string> value )
 	{
@@ -917,11 +918,20 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var keys = (def is null ? [] : Decls.KeysOf( def ).Reverse().Select( k => new KeyValuePair<string, string>( k, Decls.ValueOf( def, k ) ) ))
 			.Concat( entity.Values );
 		var gives = PlayerItems.Attributes( keys );
-		if ( value( "inv_weapon" ) is not null || value( "inv_carry" ) is not null
-			|| !gives.Any( x => PlayerItems.StatOf( x.Key ) is PlayerItems.Stat.Health or PlayerItems.Stat.Armor or PlayerItems.Stat.Air or PlayerItems.Stat.Ammo ) )
+		bool carried = PlayerItems.Atoi( value( "inv_carry" ) ) != 0;
+		if ( !carried && (value( "inv_weapon" ) is not null
+			|| !gives.Any( x => PlayerItems.StatOf( x.Key ) is PlayerItems.Stat.Health or PlayerItems.Stat.Armor or PlayerItems.Stat.Air or PlayerItems.Stat.Ammo )) )
 			return null;
 		var item = go.AddComponent<Doom3Item>();
 		SetUpItem( item, spawnClass, value );
+		if ( carried )
+		{
+			item.Shared = Doom3Item.SharedKind.Carried;
+			item.InvText = value( "inv_text" );
+			item.InvId = value( "inv_id" );
+			item.IsPowerCell = PlayerItems.Atoi( value( "inv_powercell" ) ) != 0;
+			return item;
+		}
 		item.Gives = gives.ToDictionary( x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase );
 		return item;
 	}
@@ -936,7 +946,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		item.TriggerFirst = PlayerItems.Atoi( value( "triggerFirst" ) ) != 0;
 		item.StartsTouchable = !item.TriggerFirst && PlayerItems.Atoi( value( "no_touch" ) ) == 0;
 		var triggerSize = value( "triggersize" );
-		if ( spawnClass == "idMoveableItem" || triggerSize is not null )
+		if ( spawnClass is "idMoveableItem" or "idMoveablePDAItem" || triggerSize is not null )
 		{
 			float size = Number( triggerSize, 16 );
 			item.Box = new BBox( new Vector3( -size, -size, -size ), new Vector3( size, size, size ) );
@@ -1093,13 +1103,29 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 			case "idTarget" or "idTarget_Remove" or "idTarget_Show" or "idTarget_LockDoor" or "idTarget_SetKeyVal" or "idTarget_CallObjectFunction"
 				or "idTarget_EnableLevelWeapons" or "idTarget_RemoveWeapons" or "idTarget_Tip" or "idTarget_GiveEmail" or "idTarget_GiveSecurity"
-				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idTarget_EndLevel" or "idObjective" or "idObjectiveComplete"
+				or "idTarget_SetPrimaryObjective" or "idTarget_EnableStamina" or "idTarget_LevelTrigger" or "idTarget_EndLevel" or "idObjective" or "idObjectiveComplete" or "idItemRemover"
 				or "idTarget_SetShaderParm" or "idTarget_SetShaderTime" or "idTarget_FadeEntity" or "idTarget_LightFadeIn" or "idTarget_LightFadeOut":
 				go ??= Place( entity, false );
 				behavior = go.AddComponent<Doom3Target>();
 				((Doom3Target)behavior).ClassName = spawnClass;
+				if ( spawnClass == "idObjective" && !atRunTime )
+					AddObjectiveShot( value );
 				break;
-			case "idItem" or "idMoveableItem" when go is not null:
+			case "idPDAItem" or "idMoveablePDAItem" or "idVideoCDItem":
+			{
+				// Without a model too: it can be given by being activated.
+				go ??= Place( entity, false );
+				var shared = go.AddComponent<Doom3Item>();
+				SetUpItem( shared, spawnClass, value );
+				shared.Shared = spawnClass == "idVideoCDItem" ? Doom3Item.SharedKind.Video : Doom3Item.SharedKind.Pda;
+				shared.DeclName = value( spawnClass == "idVideoCDItem" ? "video" : "pda_name" );
+				behavior = shared;
+				break;
+			}
+			// Something carried without a model too: Resurrection of Evil's files don't have that of the power cell, which its
+			// scripts give.
+			case "idItem" or "idMoveableItem" when go is not null || PlayerItems.Atoi( value( "inv_carry" ) ) != 0:
+				go ??= Place( entity, false );
 				behavior = AddItem( entity, spawnClass, go, value );
 				break;
 			case "idFuncRadioChatter":
@@ -1213,6 +1239,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		door.StartOpen = Flag( value( "start_open" ) );
 		door.ShootToOpen = Number( value( "health" ), 0 ) != 0;
 		door.Locked = (int)Number( value( "locked" ), 0 );
+		door.Requires = value( "requires" );
+		door.RemoveItem = PlayerItems.Atoi( value( "removeItem" ) ) != 0;
 		door.TriggerSize = Number( value( "triggersize" ), 60 );
 		door.Bounds = bounds;
 		return door;
@@ -1275,7 +1303,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// A trigger_multiple / once / relay or trigger_entityname, which is touched if it has brushes. They're the box around
 	/// its brushes' polygons, not their shape. Keys from idTrigger_Multi::Spawn (base gamex86.dll 0x1009f090) and
 	/// idTrigger_EntityName::Spawn (0x1009e000): wait (0.5), random, delay, random_delay (each cut to the other less 1 if
-	/// it's not less, with a warning), triggerFirst; Multi also requires (not done), toggleTriggerFirst (read when touched,
+	/// it's not less, with a warning), triggerFirst; Multi also requires and removeItem, toggleTriggerFirst (read when touched,
 	/// 0x1009de16), triggerWithSelf, facing and angleLimit (read when it goes off, 0x1009da20), and who may touch it:
 	/// players unless <c>noTouch</c> or <c>noClient</c>, others with <c>anyTouch</c> or <c>noClient</c>; a
 	/// <c>flashlight_trigger</c> is only touched by the flashlight, which the mount hasn't got. EntityName has
@@ -1309,6 +1337,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		}
 		else
 		{
+			trigger.Requires = value( "requires" );
+			trigger.RemoveItem = PlayerItems.Atoi( value( "removeItem" ) ) != 0;
 			trigger.ToggleTriggerFirst = Flag( value( "toggleTriggerFirst" ) );
 			trigger.TriggerWithSelf = Flag( value( "triggerWithSelf" ) );
 			trigger.Facing = Flag( value( "facing" ) );
@@ -1345,6 +1375,24 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		go.WorldPosition = entity.Origin;
 		go.WorldRotation = entity.Rotation;
 		return go;
+	}
+
+	/// <summary>
+	/// What takes an objective's picture (0x1004b800) when the game has no image of it, at the camera its <c>camShot</c>
+	/// names. A camera with a <c>target</c> that's a target_null looks at that one (idEntity's camera target event,
+	/// 0x10022d40), else it's turned as its keys say. One that isn't in the map gives no picture (Delta Labs 2b).
+	/// </summary>
+	void AddObjectiveShot( Func<string, string> value )
+	{
+		if ( string.IsNullOrEmpty( value( "screenshot" ) ) || !prefix.StartsWith( $"{mount.Ident}/maps/" ) )
+			return;
+		var path = Doom3Target.ShotPath( prefix[$"{mount.Ident}/maps/".Length..], value( "screenshot" ) );
+		if ( mount.Files.Has( GameFiles.Normalize( path ) ) || map.Entities.FirstOrDefault( x => x.Name == value( "camShot" ) ) is not { } camera )
+			return;
+		var go = Place( camera, false );
+		if ( camera.Get( "target" ) is { } name && map.Entities.FirstOrDefault( x => x.Name == name ) is { ClassName: "target_null" } target )
+			go.WorldRotation = Rotation.LookAt( target.Origin - camera.Origin );
+		go.AddComponent<Doom3ObjectiveShot>( false ).Path = path;
 	}
 
 	readonly Dictionary<string, Model> brushModels = [];
@@ -1664,6 +1712,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var gui = child.AddComponent<Doom3Gui>();
 			gui.Mount = mount.Ident;
 			gui.GuiPath = GameFiles.Normalize( path );
+			// Players' views go past the screens of items (a PDA's): GUI focus skips entities with inv_item (0x10071afd).
+			gui.Interactive = PlayerItems.Atoi( value( "inv_item" ) ) == 0;
 			// Scripts number an entity's GUIs by their key; a GUI its material names isn't one of them.
 			gui.Slot = decl.GuiSurf switch { "entity" => 1, "entity2" => 2, "entity3" => 3, _ => 0 };
 			// All of the keys for GUIs, for what interaction will need; they read only gui_parm keys.
@@ -1784,7 +1834,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			renderer.RenderType = ShadowsOf( mount, renderer, value( "noshadows" ), !isStatic && !isPhysics && !found.IsSkinned );
 
 		// Characters and items don't collide with players in a way that the engine's models could.
-		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
+		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) || spawnClass is "idPDAItem" or "idVideoCDItem" )
 			return go;
 
 		if ( isPhysics )

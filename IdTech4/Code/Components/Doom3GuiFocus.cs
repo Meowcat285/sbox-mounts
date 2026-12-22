@@ -80,6 +80,15 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.I
 		statesWaiting.Clear();
 	}
 
+	/// <summary>On the host: the number of power cells carried changed.</summary>
+	internal void PowerCellsChanged()
+	{
+		int count = Doom3Progression.Get( Scene )?.PowerCells ?? 0;
+		foreach ( var gui in guis.ToArray() )
+			if ( gui.IsValid() )
+				gui.PowerCellsChanged( count );
+	}
+
 	internal void Register( Doom3Gui gui )
 	{
 		if ( !guis.Contains( gui ) )

@@ -12,9 +12,15 @@ namespace IdTech4;
 /// Health is capped by the player's MaxHealth, as the game caps it by maxhealth (100); armor by Sandbox's MaxArmour (100)
 /// where the game's is 125; air goes to <see cref="Doom3Air"/>.
 /// <para>
+/// Its class or keys can make it one of the session's things instead (<see cref="Doom3Progression"/>), which the first
+/// player to touch it takes for everyone, always: a PDA (idPDAItem and idMoveablePDAItem, 0x1004ad70), a video disk
+/// (idVideoCDItem, 0x1004ac80), or an item that's carried (<c>inv_carry</c>, GiveInventoryItem 0x10080f50: keycards, power
+/// cells).
+/// </para>
+/// <para>
 /// When it's touched: idItem's trigger is the entity's own box (<c>size</c> or <c>mins</c>/<c>maxs</c>), or a cube of
 /// ±<c>triggersize</c> about its origin when that's set (idItem::Spawn 0x1004a3f6); idMoveableItem's is that cube with
-/// <c>triggersize</c> 16 by default (0x1004c0bc). <c>triggerFirst</c> or <c>no_touch</c> keep touch from taking it (canPickUp);
+/// <c>triggersize</c> 16 by default (0x1004c0bc), and so is idMoveablePDAItem's. <c>triggerFirst</c> or <c>no_touch</c> keep touch from taking it (canPickUp);
 /// being activated takes it for the activating player, or, for one with <c>triggerFirst</c> that can't be picked up yet,
 /// lets it be touched from then on (Event_Trigger 0x1004a9a0). A dead player takes nothing. Taking it plays
 /// <c>snd_acquire</c>, activates its targets with the player, and removes it (the game hides it and removes it 5 s later).
@@ -42,6 +48,14 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 	/// <summary>What it gives: its <c>inv_*</c> keys without the prefix (the entity's over its entityDef's), in order.</summary>
 	[Property] public Dictionary<string, string> Gives { get; set; } = [];
 
+	/// <summary>What a session's thing it is, if it's one.</summary>
+	public enum SharedKind { None, Pda, Video, Carried }
+
+	[Property] public SharedKind Shared { get; set; }
+
+	/// <summary>The PDA's <c>pda_name</c> or the disk's <c>video</c>: the name of its decl.</summary>
+	[Property] public string DeclName { get; set; }
+
 	/// <summary>What it plays when it's taken (<c>snd_acquire</c>).</summary>
 	[Property] public string Sound { get; set; }
 
@@ -54,9 +68,14 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 	/// <summary><c>triggerFirst</c>: being activated lets it be touched.</summary>
 	[Property] public bool TriggerFirst { get; set; }
 
-	/// <summary>Its <c>inv_name</c> and <c>inv_icon</c>, for the HUD's pickup notice.</summary>
+	/// <summary>Its <c>inv_name</c> and <c>inv_icon</c>, for the HUD's pickup notice and, carried, the PDA's screen.</summary>
 	[Property] public string InvName { get; set; }
 	[Property] public string InvIcon { get; set; }
+
+	/// <summary>A carried item's <c>inv_text</c> and <c>inv_id</c>, and whether it's a power cell (<c>inv_powercell</c>).</summary>
+	[Property] public string InvText { get; set; }
+	[Property] public string InvId { get; set; }
+	[Property] public bool IsPowerCell { get; set; }
 
 	/// <summary>
 	/// Whether touching it takes it now (the game's canPickUp): <see cref="StartsTouchable"/> until it's been armed or loaded.
@@ -83,17 +102,11 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 	internal bool CanBeTaken => !taken && (activating
 		|| CanPickUp && Components.Get<Doom3Entity>() is not { IsHidden: true } && Doom3ScriptSystem.Get( Scene ) is not { IsHeld: true });
 
-	/// <summary>
-	/// On the host, as a player takes an item other than a weapon or ammo, which Sandbox tells of itself: where the HUD's
-	/// pickup notice goes (the game's AddPickupName with <c>inv_name</c> and <c>inv_icon</c>, 0x1007ef30).
-	/// </summary>
-	public static event Action<GameObject, Doom3Item> PickedUp;
-
 	string IDoom3Saved.StateName => "item";
 
 	protected override void OnFixedUpdate()
 	{
-		if ( !Doom3EntitySync.IsAuthority || Gives.Count == 0 || !CanPickUp || Scene.IsEditor )
+		if ( !Doom3EntitySync.IsAuthority || Gives.Count == 0 && Shared == SharedKind.None || !CanPickUp || Scene.IsEditor )
 			return;
 		using var _ = ScopeTouch.Start();
 		if ( !CanBeTaken )
@@ -144,12 +157,42 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 	/// <summary>Gives it to a player and takes it away if anything was given. On the host.</summary>
 	bool Pickup( PlayerController player )
 	{
-		if ( !Give( player ) )
+		if ( Shared != SharedKind.None )
+		{
+			if ( player.GameObject.Components.GetInDescendantsOrSelf<IDamageable>() is { MaxHealth: > 0, Health: <= 0 } )
+				return false;
+			Share( player.GameObject );
+		}
+		else if ( !Give( player ) )
 			return false;
 		Doom3Ammo.PlayTaken( Mount, Sound ?? "", WorldPosition, player.Network.OwnerId );
-		PickedUp?.Invoke( player.GameObject, this );
 		Taken( player.GameObject );
 		return true;
+	}
+
+	/// <summary>One of the session's things, found by a player: into the store, and told on every player's HUD.</summary>
+	void Share( GameObject player )
+	{
+		if ( Doom3Progression.Get( Scene ) is not { } store )
+			return;
+		switch ( Shared )
+		{
+			case SharedKind.Pda:
+				Doom3Pda.Found( store, Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount, DeclName, InvName, player );
+				break;
+			case SharedKind.Video:
+				// 0x1004ac80: none without a name; one that's there already is still told of (GiveVideo 0x10081870).
+				if ( string.IsNullOrWhiteSpace( DeclName ) )
+					break;
+				store.GiveVideo( DeclName );
+				Doom3Hud.BroadcastPickup( InvName ?? "", InvIcon ?? "" );
+				Doom3Hud.BroadcastFound( "videoPickup" );
+				break;
+			case SharedKind.Carried:
+				store.GiveItem( new Doom3Progression.CarriedItem( InvName ?? "", InvIcon ?? "", InvText ?? "", InvId ?? "", IsPowerCell ) );
+				Doom3Hud.BroadcastCarried( InvName ?? "", InvIcon ?? "" );
+				break;
+		}
 	}
 
 	/// <summary>
@@ -177,7 +220,7 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 		var go = player.GameObject;
 		if ( go.Components.GetInDescendantsOrSelf<IDamageable>() is not { MaxHealth: > 0 } damageable || damageable.Health <= 0 )
 			return false;
-		bool given = false;
+		bool given = false, named = false;
 		foreach ( var (key, value) in Gives )
 		{
 			switch ( PlayerItems.StatOf( key ) )
@@ -200,17 +243,21 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 					given |= Doom3Air.Get( Scene )?.Give( go, value ) == true;
 					break;
 				case PlayerItems.Stat.Ammo:
-					given |= GiveAmmo( go, key, value );
+					given |= GiveAmmo( go, key, value, ref named );
 					break;
 			}
 		}
+		// On the HUD of the player it's gone to: its name, unless its ammo's names are there (GiveItem 0x10080ead).
+		if ( given && !named )
+			Doom3Hud.TellPickup( go, InvName, InvIcon );
 		return given;
 	}
 
 	/// <summary>
-	/// idInventory::Give for <c>ammo_*</c>: refused at the type's most, else the amount is added (0 too: still taken), capped.
+	/// idInventory::Give for <c>ammo_*</c>: refused at the type's most, else the amount is added (0 too: still taken), capped, and
+	/// for any but 0 the HUD names the ammo.
 	/// </summary>
-	bool GiveAmmo( GameObject player, string type, string value )
+	bool GiveAmmo( GameObject player, string type, string value, ref bool named )
 	{
 		if ( Sandbox.Mounting.Directory.Get( Mount ) is not IdTech4Mount game || game.FindAmmo( type ) is not { } ammo
 			|| player.Components.GetInDescendantsOrSelf<BaseInventoryComponent>() is not { } inventory )
@@ -219,7 +266,11 @@ public sealed class Doom3Item : Component, IDoom3Activatable, IDoom3Saved
 			return false;
 		int amount = PlayerItems.Atoi( value );
 		if ( amount > 0 )
+		{
 			Doom3Ammo.GiveAmmo( inventory, ammo, amount );
+			Doom3Hud.TellPickup( player, ammo.Title, "" );
+			named = true;
+		}
 		return true;
 	}
 

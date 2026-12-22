@@ -54,7 +54,10 @@ public sealed class Doom3Ammo : Component
 			return false;
 		PlayTaken( Mount, Sound ?? "", WorldPosition, player.Network.OwnerId );
 		if ( Components.Get<Doom3Item>() is { } item )
+		{
+			Doom3Hud.TellPickup( player.GameObject, AmmoType.Title, "" );
 			item.Taken( player.GameObject );
+		}
 		else
 			GameObject.Destroy();
 		return true;

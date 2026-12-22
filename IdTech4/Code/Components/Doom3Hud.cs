@@ -7,7 +7,7 @@ namespace IdTech4;
 
 /// <summary>
 /// The notices of the game's HUD (<c>guis/hud.gui</c>, base and Resurrection of Evil's own), over the local player's screen:
-/// objectives, tips, radio chatter and the air indicator, and nothing else of it. Sandbox's HUD keeps health, armor, ammo,
+/// objectives, tips, radio chatter, audio logs, what's been picked up and the air indicator, and nothing else of it. Sandbox's HUD keeps health, armor, ammo,
 /// the weapons and the crosshair, so the GUI's readouts, weapon icons, lines and soul cube pulse are neither drawn nor run.
 /// From base gamex86.dll (addresses are the game's):
 /// <list type="bullet">
@@ -23,9 +23,14 @@ namespace IdTech4;
 /// <c>radioChatterDown</c> (see <see cref="Doom3RadioChatter"/>).</item>
 /// <item>Air (UpdateAir 0x10073490): <c>noAir</c> and <c>Air</c> as the player goes airless and comes out, <c>player_air</c>
 /// and <c>updateArmorHealthAir</c> as it changes (<see cref="Doom3Air.LocalAirPercent"/>).</item>
+/// <item>Pickups: the names (AddPickupName 0x1007ef30, UpdateHud 0x10083420: <c>itemPickup1</c> to <c>5</c>), an item to
+/// carry (<c>invPickup</c>), PDAs, video disks, emails and security (GivePDA 0x10082410 and the rest, see
+/// <see cref="Doom3Progression"/>). Opening the PDA takes the icons for a new PDA and video away (TogglePDA 0x1007b690).</item>
+/// <item>Audio logs (<c>audioLogUp</c>, <c>audioLogDown</c>), which go on with the PDA closed (<see cref="Doom3Pda"/>).</item>
 /// </list>
-/// Map events reach every machine (the host broadcasts them), and each machine's notice is its own player's: their
-/// movement and attack close it. A player's air is theirs. It does nothing at all until a Doom 3 map is in the scene, and
+/// Map events and what's found for the session reach every machine (the host broadcasts them), and each machine's notice is
+/// its own player's: their movement and attack close it. A player's air is theirs, and so are the names of the health,
+/// armor, ammo and weapons they pick up. It does nothing at all until a Doom 3 map is in the scene, and
 /// isn't drawn while the PDA is open (the game draws only the PDA then).
 /// </summary>
 public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
@@ -34,11 +39,40 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	const float Width = 640, Height = 480;
 	const float LayoutHeight = 1080;
 
-	/// <summary>The windows drawn: the air indicator, the radio, the two objective boxes and the tip.</summary>
-	static readonly string[] Drawn = ["AirWin", "RadioWin", "ObjPopBox", "ObjPopBoxC", "TipPopBox"];
+	/// <summary>
+	/// The windows drawn that are only visible while they show something: the air indicator, the radio, an audio log, the two
+	/// objective boxes, the icons for a new PDA and video, and the tip.
+	/// </summary>
+	static readonly string[] Drawn = ["AirWin", "RadioWin", "AudioWin", "ObjPopBox", "ObjPopBoxC", "NewPDAVis", "NewVidVis", "TipPopBox"];
+
+	/// <summary>
+	/// The windows drawn that are always visible, and see-through but while a timeline runs (see <see cref="Raise"/>): an item
+	/// to carry, the names of what's picked up, and the boxes and texts of a new PDA, email, security and video.
+	/// </summary>
+	static readonly string[] DrawnWhileBusy =
+	[
+		"InvItem", "ItemPickup1", "ItemPickup2", "ItemPickup3", "ItemPickup4", "ItemPickup5",
+		"PDABox1", "PDABox2", "PDABox1alt", "PDABox2alt", "PDABox3", "PDABox4", "PDABox5", "PDANameDone", "PDANewMail",
+		"PDAName1a", "PDAName1", "PDAName2a", "PDAName2", "PDAName3a", "PDAName3",
+		"VidBox1", "VidBox2", "VidBox3", "VidBox4", "VidNameDone", "VidName1a", "VidName1",
+	];
 
 	/// <summary>The windows that only run the notices' timelines (the named events reset them), which are run but not drawn.</summary>
-	static readonly string[] Timelines = ["tipWindow", "tipWindow2", "animNewUp", "animObjDown", "animComUp"];
+	static readonly string[] Timelines = ["tipWindow", "tipWindow2", "animNewUp", "animObjDown", "animComUp", "animPDA", "SecOnly", "animNewMail", "animVid"];
+
+	/// <summary>
+	/// How long the timelines that an event starts run, in seconds. Others get <see cref="NoticeSeconds"/> (animObjDown waits
+	/// for objdone, then runs 600 ms).
+	/// </summary>
+	static float SecondsOf( string notice ) => notice switch
+	{
+		"pdaPickup" => 9,
+		"videoPickup" => 8,
+		"invPickup" or "securityPickup" => 4,
+		_ => NoticeSeconds,
+	};
+
+	const float NoticeSeconds = 3;
 
 	/// <summary>How far the player moves before an objective notice closes, and a map tip (0x1004ab70, 0x10096f64).</summary>
 	const float ObjectiveReach = 64, TipReach = 96;
@@ -60,6 +94,8 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	GameObject screen;
 	Panel holder;
 	readonly List<GuiPanel> panels = [];
+	/// <summary>Those of <see cref="panels"/> that say by being visible that there's something to show.</summary>
+	readonly List<GuiWindow> showing = [];
 	readonly GuiTextAtlas atlas = new();
 	readonly List<GuiPanel> withText = [];
 	readonly List<GuiVideo> videos = [];
@@ -132,7 +168,16 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		UpdateAir();
 		UpdateNotices( now );
 
-		bool pdaOpen = Doom3Pda.Get( Scene )?.IsOpen ?? false;
+		if ( IsUnderPda )
+		{
+			// Its time stands still until it's drawn again, when all that was due is run at once (dhewm3: the first PDA's notice
+			// goes on from its middle as the PDA is closed).
+			if ( screen.IsValid() && screen.Enabled )
+				screen.Enabled = false;
+			if ( busy > 0 )
+				busy = busy + RealTime.Delta;
+			return;
+		}
 		bool shown = AnythingShown();
 		if ( !shown && busy <= 0 )
 		{
@@ -140,13 +185,16 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 				screen.Enabled = false;
 			return;
 		}
-		Draw( resources, !pdaOpen );
+		Draw( resources );
 	}
+
+	/// <summary>Whether the PDA's screen is over it, when the game doesn't draw it.</summary>
+	bool IsUnderPda => Doom3Pda.Get( Scene )?.IsOpen ?? false;
 
 	bool AnythingShown()
 	{
-		foreach ( var panel in panels )
-			if ( panel.Window.Visible[0] != 0 )
+		foreach ( var window in showing )
+			if ( window.Visible[0] != 0 )
 				return true;
 		return false;
 	}
@@ -161,7 +209,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 			return false;
 		}
 		gui = new GuiInstance( decl, new GuiState() ) { OnCommand = OnGuiCommand, Fonts = resources.Font };
-		var keep = new HashSet<string>( Drawn.Concat( Timelines ), StringComparer.OrdinalIgnoreCase );
+		var keep = new HashSet<string>( [.. Drawn, .. DrawnWhileBusy, .. Timelines], StringComparer.OrdinalIgnoreCase );
 		foreach ( var window in gui.Desktop.Children )
 			window.Skipped = !keep.Contains( window.Name );
 		// What updateArmorHealthAir reads besides the air: unset, they'd read 0 and take its dead player's branches.
@@ -189,13 +237,16 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		holder.Style.PointerEvents = PointerEvents.None;
 		root.AddChild( holder );
 		laidOutFor = default;
-		foreach ( var name in Drawn )
+		foreach ( var window in gui.Desktop.Children )
 		{
-			if ( gui.FindWindow( name ) is not { } window || window.Parent != gui.Desktop )
+			bool shows = Drawn.Contains( window.Name, StringComparer.OrdinalIgnoreCase );
+			if ( !shows && !DrawnWhileBusy.Contains( window.Name, StringComparer.OrdinalIgnoreCase ) )
 				continue;
 			var made = GuiPanel.Create( window, resources );
 			panels.Add( made );
 			holder.AddChild( made );
+			if ( shows )
+				showing.Add( window );
 		}
 		screen.Enabled = false;
 		changed = true;
@@ -210,6 +261,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		screen = null;
 		holder = null;
 		panels.Clear();
+		showing.Clear();
 		gui = null;
 		failed = false;
 		world = null;
@@ -220,18 +272,21 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		tipWatch = objectiveWatch = null;
 		tipHideAt = -1;
 		waitingTips.Clear();
+		pickups.Clear();
+		pickupSlot = 1;
+		nextPickup = 0;
 		StopRadio();
 		EndFade();
 	}
 
 	// ---- Drawing
 
-	void Draw( GuiResources resources, bool visible )
+	void Draw( GuiResources resources )
 	{
 		if ( !screen.IsValid() )
 			return;
-		if ( screen.Enabled != visible )
-			screen.Enabled = visible;
+		if ( !screen.Enabled )
+			screen.Enabled = true;
 		// The game draws the 640 by 480 HUD over the whole view, stretched to its shape.
 		var size = Screen.Size;
 		if ( size != laidOutFor && size.y > 0 )
@@ -269,11 +324,11 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		if ( gui is null )
 			return;
 		// It rests here while nothing is up, where the game draws it every frame: what the event starts begins now.
-		gui.Tick( Time.Now * 1000 );
+		if ( !IsUnderPda )
+			gui.Tick( Time.Now * 1000 );
 		gui.NamedEvent( name );
 		changed = true;
-		// Long enough for every timeline these start (animObjDown waits for objdone, then runs 600 ms).
-		busy = 3;
+		busy = MathF.Max( busy, SecondsOf( name ) );
 	}
 
 	/// <summary><c>localSound</c>: heard by this player alone. The HUD gives no other commands that matter here.</summary>
@@ -386,6 +441,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 
 	void UpdateNotices( int now )
 	{
+		UpdatePickups( now );
 		if ( waitingTips.Count > 0 )
 		{
 			for ( int i = 0; i < waitingTips.Count; i++ )
@@ -461,11 +517,14 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	/// <summary>An objective given or done (idObjective or idObjectiveComplete was activated on the host).</summary>
 	void Objective( bool complete, string title, string text, string shot )
 	{
-		if ( Ready() is null || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
+		if ( Ready() is not { } resources || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
 			return;
 		var state = gui.State;
 		if ( !complete )
+		{
+			Doom3ObjectiveShot.Need( Scene, shot, resources );
 			state.Set( "screenshot", shot );
+		}
 		state.Set( "objective", complete ? "2" : "1" );
 		state.Set( "objectivetext", text );
 		state.Set( "objectivetitle", title );
@@ -518,6 +577,95 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		tipWatch = null;
 		tipHideAt = -1;
 		Raise( "tipWindowDown" );
+	}
+
+	// ---- Pickups
+
+	/// <summary>The names of what's been picked up that are still to be shown, in order.</summary>
+	readonly List<(string Name, string Icon)> pickups = [];
+	/// <summary>Which of the HUD's five places the next goes in, and the game time (ms) from which it may.</summary>
+	int pickupSlot = 1, nextPickup;
+
+	/// <summary>AddPickupName: nothing if it's the last one waiting (ignoring case).</summary>
+	void AddPickup( string name, string icon )
+	{
+		if ( Ready() is null || string.IsNullOrEmpty( name ) || pickups.Count > 0 && string.Equals( pickups[^1].Name, name, StringComparison.OrdinalIgnoreCase ) )
+			return;
+		pickups.Add( (name, icon) );
+	}
+
+	/// <summary>
+	/// The names waiting (UpdateHud): all of them at once, each in the next of the five places, which the GUI has make room;
+	/// then none for 400 ms, and after 2 s without any it starts at the first place again.
+	/// </summary>
+	void UpdatePickups( int now )
+	{
+		if ( pickups.Count == 0 || now <= nextPickup )
+			return;
+		if ( nextPickup != 0 && now - nextPickup > 2000 )
+			pickupSlot = 1;
+		foreach ( var (name, icon) in pickups )
+		{
+			gui.State.Set( $"itemtext{pickupSlot}", name );
+			gui.State.Set( $"itemicon{pickupSlot}", icon );
+			Raise( $"itemPickup{pickupSlot}" );
+			// After the fifth the game's wait ends 2 s after a time it never sets, so there's none.
+			if ( ++pickupSlot > 5 )
+				(pickupSlot, nextPickup) = (1, 2000);
+			else
+				nextPickup = now + 400;
+		}
+		pickups.Clear();
+	}
+
+	/// <summary>An item to carry: its picture in the middle left, and its name.</summary>
+	void Carried( string name, string icon )
+	{
+		if ( Ready() is null )
+			return;
+		AddPickup( name, icon );
+		gui.State.Set( "itemicon", icon );
+		Raise( "invPickup" );
+	}
+
+	/// <summary>A PDA: whose, whether it opens anything (<c>pda_security</c>), and whether videos came with it.</summary>
+	void Pda( string name, bool security, bool videos )
+	{
+		if ( Ready() is null )
+			return;
+		gui.State.Set( "pda", "1" );
+		gui.State.Set( "pda_text", name );
+		gui.State.Set( "pda_security", security ? "1" : "0" );
+		Raise( "pdaPickup" );
+		if ( videos )
+			Raise( "videoPickup" );
+	}
+
+	/// <summary>Something else for the PDA: the event that tells of it.</summary>
+	void Found( string notice )
+	{
+		if ( Ready() is null )
+			return;
+		if ( notice == "securityPickup" )
+			gui.State.Set( "pda_security", "1" );
+		Raise( notice );
+	}
+
+	/// <summary>The PDA was opened: what's new on it is seen.</summary>
+	internal void PdaOpened()
+	{
+		if ( Ready() is null )
+			return;
+		Raise( "pdaPickupHide" );
+		Raise( "videoPickupHide" );
+	}
+
+	/// <summary>An audio log started or stopped playing.</summary>
+	internal void AudioLog( bool playing )
+	{
+		// The end of a map stops one, and its HUD is gone or going.
+		if ( playing ? Ready() is not null : gui is not null )
+			Raise( playing ? "audioLogUp" : "audioLogDown" );
 	}
 
 	void Radio( bool up, IdTech4Mount game, string shader, string file )
@@ -577,6 +725,40 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	{
 		if ( Here is { } hud && Doom3ScriptSystem.Get( hud.Scene ) is { } scripts )
 			hud.MapTip( title ?? "", text ?? "", scripts.GameTime );
+	}
+
+	/// <summary>An item to carry, for everyone's HUD: the session's.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastCarried( string name, string icon ) => Here?.Carried( name ?? "", icon ?? "" );
+
+	/// <summary>A PDA found, for everyone's HUD.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastPda( string name, bool security, bool videos ) => Here?.Pda( name ?? "", security, videos );
+
+	/// <summary>A video, an email or security, for everyone's HUD: the event that tells of it.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastFound( string notice ) => Here?.Found( notice ?? "" );
+
+	/// <summary>A player's own tip, which goes by itself, on everyone's HUD: it's about something of the session's.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastPlayerTip( string title, string text ) => Here?.ShowTip( title ?? "", text ?? "", true );
+
+	/// <summary>The name of something picked up, for whoever the call goes to (see <see cref="TellPickup"/>).</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastPickup( string name, string icon ) => Here?.AddPickup( name ?? "", icon ?? "" );
+
+	/// <summary>On the host: the name of what a player picked up for themselves, on their HUD.</summary>
+	internal static void TellPickup( GameObject player, string name, string icon )
+	{
+		if ( string.IsNullOrEmpty( name ) || !player.IsValid() )
+			return;
+		if ( Networking.IsActive && player.Network.Owner is { } owner && owner != Connection.Local )
+		{
+			using ( Rpc.FilterInclude( owner ) )
+				BroadcastPickup( name, icon ?? "" );
+		}
+		else
+			Get( player.Scene )?.AddPickup( name, icon ?? "" );
 	}
 
 	/// <summary>Radio chatter starting (with the shader and the file the host chose) or over, for everyone's HUD.</summary>

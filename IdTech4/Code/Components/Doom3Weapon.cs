@@ -59,7 +59,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// its own (Resurrection of Evil's player def renumbers them: its double-barrel is 5, as base's hand grenade is), so
 		// with both games' weapons carried two could still tie: each game's numbers keep their order, and a tie goes to base.
 		SlotOrder = Math.Max( weapon.Slot, 0 ) * 2 + mount.SlotOrderTieBreak;
-		Value = Math.Max( weapon.Slot, 0 );
+		// The PDA below anything else: Sandbox takes out the best item left when a gun is empty or dropped, and the game never
+		// chooses the PDA by itself (weapon12_best 0).
+		Value = IsPda ? -1 : Math.Max( weapon.Slot, 0 );
 		DeployTime = 0;
 
 		var ammo = mount.FindAmmo( weapon.AmmoType );
@@ -379,7 +381,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		RepeatAmmo = 0;
 		base.OnAdded( inventory );
 		if ( given > 0 && PrimaryAmmoType is not null )
-			inventory.GiveAmmo( PrimaryAmmoType, given );
+			given = inventory.GiveAmmo( PrimaryAmmoType, given );
 		if ( isNew )
 			Clip1 += TakeReserveAmmo( PrimaryAmmoType, Math.Min( ClipMaxSize, Ammo1Pool ) );
 		KeepsClip = Doom3SaveState.WillKeepClip( this, inventory );
@@ -387,8 +389,22 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( mapTargets is { } targets )
 		{
 			mapTargets = null;
+			TellPickup( inventory, PrimaryAmmoType is not null ? given : 0 );
 			Doom3Entity.ActivateTargets( Scene, targets, TakerOf( inventory ) );
 		}
+	}
+
+	/// <summary>
+	/// On the host: the game's own notice of a map's weapon, on the HUD of the player who has it now: the name of the ammo that
+	/// came with it, or its own if none did (GiveItem, base gamex86.dll 0x10080ead: the item's name only if what it gave
+	/// added none).
+	/// </summary>
+	void TellPickup( BaseInventoryComponent inventory, int ammo )
+	{
+		if ( ammo > 0 )
+			Doom3Hud.TellPickup( TakerOf( inventory ), PrimaryAmmoType.Title, "" );
+		else if ( Game is { } game && game.Decls.Entities.GetValueOrDefault( Definition?.ToLowerInvariant() ?? "" ) is { } def )
+			Doom3Hud.TellPickup( TakerOf( inventory ), game.SpawnArgOf( def, "inv_name" ), game.SpawnArgOf( def, "inv_icon" ) );
 	}
 
 	/// <summary>The player whose inventory it is, as what's activated by taking a weapon is given it.</summary>
@@ -419,7 +435,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( existing.UsesAmmo && existing.PrimaryAmmoType is not null && amount > 0 && inventory.GiveAmmo( existing.PrimaryAmmoType, amount ) > 0 )
 		{
 			if ( Components.Get<Doom3Item>() is { } item )
+			{
+				Doom3Hud.TellPickup( TakerOf( inventory ), existing.PrimaryAmmoType.Title, "" );
 				item.Taken( TakerOf( inventory ) );
+			}
 			else
 				GameObject.Destroy();
 		}

@@ -867,14 +867,53 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 		bool known = vitals is { MaxHealth: > 0 };
 		int health = known ? (int)vitals.Health : 100;
 		int armor = known ? (int)vitals.Armour : 0;
-		OnHost( Doom3GuiEvent.State, 0, 0, false, "inv_count", "0", by );
-		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_health", health.ToString( System.Globalization.CultureInfo.InvariantCulture ), by );
-		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_stamina", "100%", by );
-		OnHost( Doom3GuiEvent.State, 0, 0, false, "player_armor", $"{armor.ToString( System.Globalization.CultureInfo.InvariantCulture )}%", by );
+		// Most of it is what the last look at it gave, which every machine has.
+		void Give( string name, string value )
+		{
+			if ( !HasState( name, value ?? "" ) )
+				OnHost( Doom3GuiEvent.State, 0, 0, false, name, value ?? "", by );
+		}
+		var store = Doom3Progression.Get( Scene );
+		var items = store?.Items ?? [];
+		Give( "inv_count", items.Count.ToString() );
+		for ( int i = 0; i < items.Count; i++ )
+		{
+			var item = items[i];
+			if ( !string.IsNullOrEmpty( item.Icon ) )
+				Give( $"inv_icon_{i}", item.Icon );
+			if ( !string.IsNullOrEmpty( item.Text ) )
+				Give( $"inv_text_{i}", item.Text );
+			if ( !string.IsNullOrEmpty( item.Id ) )
+				Give( $"inv_id_{i}", item.Id );
+			if ( string.IsNullOrEmpty( item.Name ) )
+				continue;
+			Give( $"inv_name_{i}", item.Name );
+			// What the GUI of a door that requires it looks for (GuiState: gui::*gui_parm7).
+			Give( item.Name, "1" );
+		}
+		foreach ( var name in store?.SecurityNames ?? [] )
+			Give( name, "1" );
+		if ( GameMount is ResurrectionOfEvilMount )
+			Give( PowerCellCount, (store?.PowerCells ?? 0).ToString() );
+		Give( "player_health", health.ToString( System.Globalization.CultureInfo.InvariantCulture ) );
+		Give( "player_stamina", "100%" );
+		Give( "player_armor", $"{armor.ToString( System.Globalization.CultureInfo.InvariantCulture )}%" );
 		IEnumerable<KeyValuePair<string, string>> keys = Entity.IsValid() ? Entity.Keys : Parms;
 		foreach ( var (key, value) in keys.ToArray() )
 			if ( key.StartsWith( "gui_parm", StringComparison.OrdinalIgnoreCase ) )
-				OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, by );
+				Give( key, value );
+	}
+
+	const string PowerCellCount = "powercell_count";
+
+	/// <summary>
+	/// On the host: power cells were found or used up, which Resurrection of Evil tells the GUI a player has focused
+	/// (d3xp 0x1008f8be, 0x1008aaba).
+	/// </summary>
+	internal void PowerCellsChanged( int count )
+	{
+		if ( focusedBy.Count > 0 && GameMount is ResurrectionOfEvilMount )
+			OnHost( Doom3GuiEvent.State, 0, 0, false, PowerCellCount, count.ToString(), Guid.Empty );
 	}
 
 	/// <summary>
@@ -1111,10 +1150,14 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 		// Map scripts set GUI parms every frame in loops, mostly to what they were (map_mc_underground.script's crane loop sets
 		// gui_parm2 on three GUIs each frame): a value the GUI and the history already have changes nothing, so it isn't run
 		// and sent to everyone again. Setting a state only stores it (GuiState.Set).
-		if ( stateValues.TryGetValue( key, out var last ) && last == value && (Gui is null || Gui.State.Get( key ) == (value ?? "")) )
+		if ( HasState( key, value ) )
 			return;
 		OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, Guid.Empty );
 	}
+
+	/// <summary>On the host: whether a state value is what the GUI and the history have already.</summary>
+	bool HasState( string key, string value ) =>
+		stateValues.TryGetValue( key, out var last ) && last == value && (Gui is null || Gui.State.Get( key ) == (value ?? ""));
 
 	/// <summary>Its entity was triggered (idEntity::ActivateTargets 0x1001f100, sys.trigger 0x101419b0): onTrigger runs, for everyone.</summary>
 	public void Trigger()

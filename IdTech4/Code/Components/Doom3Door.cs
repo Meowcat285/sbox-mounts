@@ -69,6 +69,13 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	/// <summary>0 unlocked, 1 opens when unlocked, 2 only unlocks when activated.</summary>
 	[Property] public int Locked { get; set; }
 
+	/// <summary>
+	/// The item that whoever opens it has to carry (<c>requires</c>, its <c>inv_name</c>), which is used up with
+	/// <c>removeItem</c>. The items are the session's (<see cref="Doom3Progression.RequirementMet"/>).
+	/// </summary>
+	[Property] public string Requires { get; set; }
+	[Property] public bool RemoveItem { get; set; }
+
 	[Property] public float TriggerSize { get; set; } = 60;
 
 	/// <summary>
@@ -332,6 +339,9 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	void Use( GameObject activator )
 	{
+		// idDoor::Use (0x100625b0): nothing at all without the item it requires, touched or activated.
+		if ( !string.IsNullOrEmpty( Requires ) && Doom3Progression.Get( Scene )?.RequirementMet( activator, Requires, RemoveItem ) == false )
+			return;
 		// idDoor's activate (0x10062a60) activates its targets, then Use_BinaryMover, which does nothing unless the team
 		// master is enabled.
 		Components.Get<Doom3Entity>()?.ActivateTargets( activator );

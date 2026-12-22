@@ -159,11 +159,24 @@ public sealed class GuiResources
 			}
 		}
 		else if ( mount.FindTexture( ImageProgram.Of( name ) ) is { } texture )
-		{
-			Expression[] colored = [new Expression.Parm( 0 ), new Expression.Parm( 1 ), new Expression.Parm( 2 ), new Expression.Parm( 3 )];
-			layers.Add( new GuiLayer( texture, BlendMode.Normal, colored, TextureMatrix.Identity, Expression.One, true ) );
-		}
+			layers.Add( Undeclared( texture, false ) );
 		return materials[name] = layers.Count == 0 ? null : new GuiMaterial( name, layers.ToArray() );
+	}
+
+	static GuiLayer Undeclared( Texture texture, bool ignoresAlpha )
+	{
+		Expression[] colored = [new Expression.Parm( 0 ), new Expression.Parm( 1 ), new Expression.Parm( 2 ), new Expression.Parm( 3 )];
+		return new GuiLayer( texture, BlendMode.Normal, colored, TextureMatrix.Identity, Expression.One, true, ignoresAlpha );
+	}
+
+	/// <summary>Gives a name that has no image file a picture made while the game runs, or takes it away again (null).</summary>
+	internal void SetPicture( string name, Texture texture )
+	{
+		name = DeclName.Normalize( name );
+		if ( texture is null )
+			materials.Remove( name );
+		else
+			materials[name] = new GuiMaterial( name, [Undeclared( texture, true )] );
 	}
 
 	/// <summary>A plain image stage that GUIs can draw.</summary>
