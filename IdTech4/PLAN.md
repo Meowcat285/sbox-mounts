@@ -6383,6 +6383,15 @@ Scope decided by the user during the package: do what the other mounts do, don't
 - The rest of idAnimated (189 entities).
 - `setGui` on a focused GUI leaves the new one inactive.
 
+### Particles are culled by the game's own box (2026-12-22; committed)
+
+A particle model is hidden where the original hides it, including where that is wrong (`e6_dustfall` in erebus6, `commo2_falldust` in commoutside).
+
+- **The original** (Doom3.exe 0x43b860): a stage's box holds one particle's place every 16 ms of its life, plus the largest size, 8 and `boundsExpansion`. The loop of 1000 particles starts the random sequence from 0 each time, so all passes are equal. Gravity is along the emitter's own axis, also for world gravity. An aimed stage's strip isn't in it. The union of the stages' boxes decides the areas and whether the entity is worked on; then each stage is culled by its own box (0x4c919f). Smoke is never culled (boxes of 99999, gamex86.dll 0x10095c41).
+- **The mount**: `ParticleSim.Bounds` is that box, from the same random sequence. `Doom3Particles` tests the system's box against view and areas, then each stage's box turned with the emitter. The scene objects' boxes use `ParticleSim.Reach`, which holds every particle, so the engine hides nothing of a stage or smoke that is in view.
+- **Checked**: dhewm3 agrees with the calculated system box in 128 of 130 views on either side of cull edges (6 effects); the other 2 look away from the effect. The packaged mount drew the expected stages in 129 of 130; in the last one the box reaches 0.9 units in front of the eye, nearer than the near plane. `Reach` held all simulated particles of 3180 stages.
+- **Different from the game**: areas are tested as seen or not, without the game's clipping to each portal; nothing is drawn beyond 8192 units.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

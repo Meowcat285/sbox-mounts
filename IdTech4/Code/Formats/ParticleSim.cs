@@ -454,63 +454,72 @@ public static class ParticleSim
 	}
 
 	/// <summary>
-	/// How far up (or, below 0, down) the world's gravity takes a stage's particles at most: by the end of their life, or at
-	/// the end of a new one's trail, which is where it would have been that long before.
+	/// The box the game culls a stage by, around its emitter (worked out as the decl is read, 0x43b860): where one particle
+	/// is every 16 ms of its life, grown by the stage's largest size, 8 and <c>boundsExpansion</c>.
 	/// </summary>
-	public static float Fall( ParticleStage stage )
-	{
-		if ( !stage.WorldGravity )
-			return 0;
-		float age = stage.Orientation == ParticleOrientation.Aimed ? MathF.Max( stage.Time, TrailTime( stage ) ) : stage.Time;
-		return -stage.Gravity * age * age;
-	}
-
-	/// <summary>
-	/// A box around everything a stage can draw relative to its emitter, for culling: where a spread of its particles are over
-	/// their life, each with what's drawn around it. The world's gravity isn't in it, as which way that pulls depends on how
-	/// the emitter is turned: see <see cref="Fall"/>.
-	/// </summary>
+	/// <remarks>
+	/// It doesn't hold everything the stage draws, and the game hides effects still in view by it. It goes through the
+	/// particle's life 1000 times but starts the random sequence from 0 each time, so every pass gives the same places: one is
+	/// enough. The sequence isn't started again between the steps, so each step is another random particle. Gravity pulls along
+	/// the emitter's own axis even for a stage the world's gravity pulls, the emitter being taken as not turned. An aimed
+	/// stage's strip isn't in it.
+	/// </remarks>
 	public static BBox Bounds( ParticleStage stage )
 	{
 		var min = new Vector3( float.MaxValue );
 		var max = new Vector3( float.MinValue );
-		var context = ParticleContext.Identity with { WorldUp = Vector3.Zero };
-		bool isAimed = stage.Orientation == ParticleOrientation.Aimed;
-		int seed = 1;
-		for ( int i = 0; i < 512; i++ )
+		var context = ParticleContext.Identity;
+		var g = ParticleGen.At( Vector3.Zero );
+		int life = (int)(stage.Time * 1000.0);
+		for ( int time = 0; time < life; time += 16 )
 		{
-			for ( int step = 0; step <= 8; step++ )
-			{
-				var g = ParticleGen.At( Vector3.Zero );
-				g.Frac = step / 8f;
-				g.Age = g.Frac * stage.Time;
-				g.Random = g.OriginalRandom = Next( ref seed ) | (Next( ref seed ) << 15);
-				g.Index = i;
-				// To the corners of its quad, which can be turned any way; an aimed one is only its size wide.
-				float size = MathF.Abs( stage.Size.Evaluate( g.Frac ) ), aspect = stage.Aspect.Evaluate( g.Frac );
-				float reach = isAimed ? size : size * MathF.Sqrt( 1 + aspect * aspect );
-				Add( Origin( stage, ref g, context ), reach );
-				if ( isAimed )
-				{
-					int trails = (int)stage.OrientationParms[0];
-					float age = g.Age;
-					for ( int trail = 0; trail <= trails; trail++ )
-					{
-						SetTrail( stage, ref g, age, trail );
-						Add( Origin( stage, ref g, context ), reach );
-					}
-				}
-			}
+			// The last step is at the end of the life (0x43ba66)
+			if ( time + 16 > life )
+				time = life - 1;
+			g.Frac = (float)(time / (stage.Time * 1000.0));
+			g.Age = time * 0.001f;
+			var origin = Origin( stage, ref g, context );
+			min = Vector3.Min( min, origin );
+			max = Vector3.Max( max, origin );
 		}
-		// The game adds 8 and boundsExpansion besides the size (0x43bc17)
-		float grow = 8 + stage.BoundsExpansion;
+		float size = 0;
+		for ( int i = 0; i <= 64; i++ )
+			size = MathF.Max( size, stage.Size.Evaluate( i / 64f ) * MathF.Max( stage.Aspect.Evaluate( i / 64f ), 1 ) );
+		float grow = size + 8 + stage.BoundsExpansion;
 		return new BBox( min - grow, max + grow );
+	}
 
-		void Add( Vector3 at, float reach )
+	/// <summary>
+	/// At least how far from where it was let go a stage's particle can be drawn, whichever way it's turned: for what mustn't
+	/// be hidden while it's in view, which <see cref="Bounds"/> doesn't give.
+	/// </summary>
+	public static float Reach( ParticleStage stage )
+	{
+		// An aimed particle's strip starts out as long before its life as the trail is
+		float before = stage.Orientation == ParticleOrientation.Aimed ? TrailTime( stage ) : 0;
+		float age = MathF.Max( stage.Time, before );
+		float start, distance = 0, size = 0;
+		if ( stage.Path == ParticlePath.Standard )
 		{
-			min = Vector3.Min( min, at - reach );
-			max = Vector3.Max( max, at + reach );
+			var p = stage.DistributionParms;
+			start = new Vector3( p[0], p[1], p[2] ).Length;
+			for ( int i = 0; i <= 64; i++ )
+				distance = MathF.Max( distance, MathF.Abs( stage.Speed.Integrate( (i / 64f * (stage.Time + before) - before) / stage.Time ) ) );
+			distance *= stage.Time * (stage.Direction == ParticleDirection.Cone ? 1 : 1 + MathF.Abs( stage.DirectionParms[0] ));
 		}
+		else
+		{
+			// The sizes, and the helix's climb rate
+			var p = stage.PathParms;
+			start = MathF.Abs( p[0] ) + MathF.Abs( p[1] ) + MathF.Abs( p[2] );
+			distance = MathF.Abs( p[4] ) * age;
+		}
+		for ( int i = 0; i <= 64; i++ )
+		{
+			float aspect = stage.Aspect.Evaluate( i / 64f );
+			size = MathF.Max( size, MathF.Abs( stage.Size.Evaluate( i / 64f ) ) * MathF.Sqrt( 1 + aspect * aspect ) );
+		}
+		return stage.Offset.Length + start + distance + MathF.Abs( stage.Gravity ) * age * age + size;
 	}
 }
 

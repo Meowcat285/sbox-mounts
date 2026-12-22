@@ -43,9 +43,6 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	string builtFor;
 	readonly List<Doom3ParticleDraw> draws = [];
 	BBox localBounds;
-
-	/// <summary>How far down (0 or less) and up the world's gravity takes its particles.</summary>
-	float fallsDown, fallsUp;
 	float[] spawnParms;
 
 	/// <summary>Parms 0 to 11 of a system that isn't a map entity, from its properties (kept, not made every frame).</summary>
@@ -87,15 +84,12 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		if ( decl is null )
 			return false;
 		localBounds = default;
-		fallsDown = fallsUp = 0;
 		bool first = true;
 		foreach ( var stage in decl.Stages )
 		{
 			var b = Doom3ParticleDraw.BoundsOf( stage );
 			localBounds = first ? b : localBounds.AddBBox( b );
 			first = false;
-			float fall = ParticleSim.Fall( stage );
-			(fallsDown, fallsUp) = (MathF.Min( fallsDown, fall ), MathF.Max( fallsUp, fall ));
 		}
 		return true;
 	}
@@ -159,22 +153,21 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		}
 	}
 
-	/// <summary>Where it can draw, in the world.</summary>
-	internal BBox WorldBounds
-	{
-		get
-		{
-			// The box around the transformed corners, without BBox.Corners' iterator (which allocates every frame).
-			var box = localBounds.Transform( WorldTransform );
-			return new BBox( box.Mins + Vector3.Up * fallsDown, box.Maxs + Vector3.Up * fallsUp );
-		}
-	}
+	/// <summary>
+	/// The box around its stages' (<see cref="ParticleSim.Bounds"/>), in the world. The game has it only in the map areas this
+	/// touches (the model's bounds, 0x4a7a40); in those, each stage is culled by its own box (see <see cref="Frame"/>).
+	/// </summary>
+	internal BBox WorldBounds => localBounds.Transform( WorldTransform.WithScale( 1 ) );
 
 	/// <summary>The scene time at which its object is destroyed (a detonation's effect), or below 0 for never.</summary>
 	public double DestroyAt { get; set; } = -1;
 
-	/// <summary>Work out and hand over this frame's particles (<paramref name="visible"/> false: none drawn).</summary>
-	internal void Frame( bool visible )
+	/// <summary>
+	/// Work out and hand over this frame's particles (<paramref name="visible"/> false: none drawn). A stage whose own box
+	/// (turned with the emitter) is outside <paramref name="view"/> isn't drawn, as the game culls each of a model's surfaces
+	/// by its box (0x4c919f), which for a particle model is the stage's (0x4a806d).
+	/// </summary>
+	internal void Frame( bool visible, Frustum? view = null )
 	{
 		if ( DestroyAt >= 0 && Time.NowDouble >= DestroyAt )
 		{
@@ -222,9 +215,15 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		var tx = WorldTransform.WithScale( 1 );
 		var context = Doom3ParticleSystem.Context( tx, color );
 		float clockOffset = ClockOffset();
+		Frustum? localView = view is { } v ? ToLocal( v, tx ) : null;
 		for ( int i = 0; i < draws.Count; i++ )
 		{
 			var draw = draws[i];
+			if ( localView is { } f && !f.IsInside( draw.Box, true ) )
+			{
+				draw.Clear();
+				continue;
+			}
 			scratch.Clear();
 			ParticleSim.ForEachInModel( draw.Stage, now, timeOffset, diversity, stopTime, addScratch ??= scratch.Add );
 			if ( scratch.Count == 0 )
@@ -232,6 +231,14 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 			else
 				draw.Set( scratch, tx, context, decl.DepthHack, parms, clockOffset );
 		}
+	}
+
+	/// <summary>The view in an emitter's space, so that its boxes are tested as they're turned, not by the larger box around that.</summary>
+	static Frustum ToLocal( in Frustum f, Transform at )
+	{
+		var inverse = at.Rotation.Inverse;
+		Plane Turn( Plane p ) => new( inverse * p.Normal, p.Distance - Vector3.Dot( p.Normal, at.Position ) );
+		return new Frustum( Turn( f.RightPlane ), Turn( f.LeftPlane ), Turn( f.TopPlane ), Turn( f.BottomPlane ), Turn( f.NearPlane ), Turn( f.FarPlane ) );
 	}
 
 	/// <summary>
@@ -494,7 +501,7 @@ public sealed class Doom3ParticleSystem : GameObjectSystem<Doom3ParticleSystem>
 				var bounds = system.WorldBounds;
 				visible = f.IsInside( bounds, true ) && bounds.ClosestPoint( eye ).Distance( eye ) < MaxDistance && (areas is null || areas.CanSeeBox( camera, bounds ));
 			}
-			system.Frame( visible );
+			system.Frame( visible, frustum );
 		}
 
 		using ( ScopeWounds.Start() )

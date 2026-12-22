@@ -19,6 +19,10 @@ namespace IdTech4;
 public sealed class Doom3ParticleDraw : IDisposable
 {
 	public ParticleStage Stage { get; }
+
+	/// <summary>The box the game culls the stage by (<see cref="ParticleSim.Bounds"/>).</summary>
+	internal BBox Box { get; }
+
 	public bool IsNative => effect is not null;
 
 	readonly IdTech4Mount mount;
@@ -72,6 +76,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 		this.mount = mount;
 		this.owner = owner;
 		Stage = stage;
+		Box = BoundsOf( stage );
 		var decl = mount.Decls.FindMaterial( stage.Material );
 		if ( decl is null || decl.IsInvisible )
 			return;
@@ -234,7 +239,7 @@ public sealed class Doom3ParticleDraw : IDisposable
 		return gamma <= 0.04045f ? gamma / 12.92f : MathF.Pow( (gamma + 0.055f) / 1.055f, 2.4f );
 	}
 
-	/// <summary>A stage's box around its emitter (<see cref="ParticleSim.Bounds"/>), worked out once per stage.</summary>
+	/// <summary>The box the game culls a stage by (<see cref="ParticleSim.Bounds"/>), worked out once per stage.</summary>
 	internal static BBox BoundsOf( ParticleStage stage )
 	{
 		lock ( bounds )
@@ -380,7 +385,13 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 	ParticleContext context;
 	readonly List<ParticleVertex> quads = [];
 	readonly List<Vertex> vertices = [];
-	BBox localBounds;
+
+	/// <summary>
+	/// How far from where they were let go its particles are drawn. Its box is made of this and not of the stage's box in the
+	/// game: what the game culls a system by is tested before (<see cref="Doom3Particles.Frame"/>), and smoke it never culls (its
+	/// surfaces' boxes reach 99999 every way, gamex86.dll 0x10095c41), so the engine may hide only what nobody would see.
+	/// </summary>
+	readonly float reach;
 
 	/// <summary>
 	/// Whether its material reads the screen (<c>_currentRender</c>: heat haze). The game copies the screen for such a surface
@@ -418,7 +429,7 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		this.stage = stage;
 		this.readsScreen = readsScreen;
 		this.sprites = sprites;
-		localBounds = Doom3ParticleDraw.BoundsOf( stage );
+		reach = ParticleSim.Reach( stage );
 		Flags.IsTranslucent = translucent;
 		Flags.IsOpaque = !translucent;
 		Flags.CastShadows = false;
@@ -442,8 +453,6 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		if ( count > 0 )
 		{
 			// Smoke's particles each keep the place they were let go from (in the world, the entity being none)
-			// Turned with the emitter's axes, so as far as the box reaches every way
-			float reach = Vector3.Max( localBounds.Mins.Abs(), localBounds.Maxs.Abs() ).Length;
 			var last = particles[0].Origin;
 			var box = BBox.FromPositionAndSize( last, reach * 2 );
 			for ( int i = 1; i < count; i++ )
@@ -455,8 +464,6 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 				box = box.AddBBox( BBox.FromPositionAndSize( origin, reach * 2 ) );
 			}
 			var bounds = Transformed( box, transform );
-			float fall = ParticleSim.Fall( stage );
-			bounds = new BBox( bounds.Mins + Vector3.Up * MathF.Min( fall, 0 ), bounds.Maxs + Vector3.Up * MathF.Max( fall, 0 ) );
 			// The quads are drawn moved toward the camera by the depth hack (as far as the box of what's drawn for it goes)
 			if ( hack > 0 && camera is not null )
 			{
