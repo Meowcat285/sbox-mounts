@@ -232,6 +232,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		return mine.Value;
 	}
 
+	/// <summary>On a client only what's seen here goes down: <see cref="SetAmmo"/>, its one caller there, tells the host.</summary>
 	protected override int TakeReserveAmmo( BaseAmmoResource ammoType, int amount )
 	{
 		if ( Networking.IsHost || ammoType is null || Inventory is not { } inventory )
@@ -244,8 +245,6 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// hasn't moved since.
 		var seen = ownerReserve.GetOrCreateValue( inventory );
 		int hostAtSpend = seen.TryGetValue( ammoType, out var pending ) ? pending.HostAtSpend : base.GetReserveAmmo( ammoType );
-		// The inventory spends from what it has seen and tells the host; what's seen here goes down by what was asked.
-		base.TakeReserveAmmo( ammoType, taken );
 		seen[ammoType] = (before - taken, hostAtSpend, 0);
 		return taken;
 	}
@@ -270,7 +269,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		if ( !UsesPrimaryClip )
 		{
 			if ( count < Ammo1Pool )
-				TakeReserveAmmo( PrimaryAmmoType, Ammo1Pool - count );
+				TellReserveTaken( TakeReserveAmmo( PrimaryAmmoType, Ammo1Pool - count ) );
 			return;
 		}
 		int oldClip = Math.Max( ClipSeen, 0 );
@@ -280,6 +279,8 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			int moved = TakeReserveAmmo( PrimaryAmmoType, Ammo1Pool - reserve );
 			if ( clip > oldClip )
 				clip = oldClip + Math.Min( clip - oldClip, moved );
+			// What goes into the clip the host takes as it loads it (HostLoadClip).
+			TellReserveTaken( moved - Math.Max( clip - oldClip, 0 ) );
 		}
 		else if ( clip > oldClip )
 		{
@@ -322,12 +323,23 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			Clip1 = clip + moved;
 	}
 
-	/// <summary>What the owner moved into the clip (the reserve it came from is taken through the inventory's own RPC).</summary>
+	/// <summary>On a client, tells the host what the owner took from what's carried, through the inventory's own RPC.</summary>
+	void TellReserveTaken( int amount )
+	{
+		if ( amount > 0 && !Networking.IsHost )
+			base.TakeReserveAmmo( PrimaryAmmoType, amount );
+	}
+
+	/// <summary>What the owner moved into the clip. It comes out of what's carried here, so the clip gets no more than that has.</summary>
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostLoadClip( int amount )
 	{
-		if ( amount > 0 )
-			Clip1 = Math.Min( Math.Max( Clip1, 0 ) + amount, ClipMaxSize );
+		if ( !UsesPrimaryClip || PrimaryAmmoType is null )
+			return;
+		int clip = Math.Max( Clip1, 0 );
+		int moved = base.TakeReserveAmmo( PrimaryAmmoType, Math.Clamp( amount, 0, Math.Max( ClipMaxSize - clip, 0 ) ) );
+		if ( moved > 0 )
+			Clip1 = clip + moved;
 	}
 
 	/// <summary>
@@ -890,7 +902,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			BroadcastSound( shader, channel );
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastSound( string shader, int channel ) => StartSoundHere( shader, channel );
 
 	/// <summary>Start a weapon sound on this machine: a sound on a channel stops what was playing on it.</summary>
@@ -937,7 +949,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 			BroadcastStop( channel );
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastStop( int channel )
 	{
 		if ( channels.Remove( Weapons.SoundChannel.Name( channel ), out var handle ) && handle.IsValid() )
@@ -1135,8 +1147,30 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostLaunch( string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity ) =>
+	void HostLaunch( string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity )
+	{
+		if ( PutAwayAsClient || !IsLaunchOf( Weapon, projectile, origin, aim, velocity, spread, spreadB, fuseOffset, launchPower, damagePower ) )
+			return;
+		launchPower = Math.Clamp( launchPower, 0, MaxPower( Weapon ) );
+		damagePower = Math.Clamp( damagePower, 0, MaxPower( Weapon ) );
 		LaunchOnHost( Scene, Game, projectile, origin, aim, count, spread, spreadB, fuseOffset, launchPower, damagePower, velocity, Holder?.GameObject ?? GameObject, GameObject );
+	}
+
+	/// <summary>In a host RPC: a client asks with a weapon that isn't in its hands. The host's own may launch as they go (OwnerDied).</summary>
+	bool PutAwayAsClient => Rpc.Caller is { IsHost: false } && !IsActive;
+
+	/// <summary>Whether a launch that a client asks for is of the projectile its weapon's def names, with numbers that are numbers.</summary>
+	static bool IsLaunchOf( WeaponDescription weapon, string projectile, Vector3 origin, Rotation aim, Vector3 velocity, params ReadOnlySpan<float> numbers )
+	{
+		foreach ( var number in numbers )
+			if ( !float.IsFinite( number ) )
+				return false;
+		return origin.IsFinite && aim.IsFinite && velocity.IsFinite && string.Equals( weapon?.Projectile?.Name, projectile, StringComparison.OrdinalIgnoreCase );
+	}
+
+	/// <summary>The most a weapon's script multiplies speed or damage by: its MAXPOWER define (the grenade's 6, the BFG's 4), else 1.</summary>
+	static float MaxPower( WeaponDescription weapon ) =>
+		Math.Max( 1, weapon.Defines?.Get( $"{weapon.ScriptObject?.Replace( "weapon_", "" ).ToUpperInvariant()}_MAXPOWER", 1 ) ?? 1 );
 
 	static void LaunchOnHost( Scene scene, IdTech4Mount game, string projectile, Vector3 origin, Rotation aim, int count, float spread, float spreadB, float fuseOffset, float launchPower, float damagePower, Vector3 velocity, GameObject attacker, GameObject weapon )
 	{
@@ -1183,10 +1217,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// (<see cref="Doom3Vitals"/>), which a client's claim couldn't carry, so a struck player is never claimed.
 	/// </para>
 	/// </summary>
-	[Rpc.Host]
+	[Rpc.Host( NetFlags.OwnerOnly )]
 	void MeleeStrike( GameObject target, Vector3 position, Vector3 normal, bool berserk )
 	{
-		if ( !Rpc.Caller.IsHost && Rpc.Caller != Network.Owner )
+		if ( PutAwayAsClient || !position.IsFinite || !normal.IsFinite )
 			return;
 		if ( Weapon?.Melee is not { } damage || Holder is not PlayerController striker
 			|| target?.Components.Get<PlayerController>() is not { } player || player.WorldPosition.Distance( striker.WorldPosition ) > 256 )
@@ -1264,7 +1298,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		// afterwards, so read after it, a surviving client's script would wait for an answer that never comes (seen: 2 s, then
 		// the timeout).
 		bool fromClient = Rpc.Caller is { IsHost: false };
-		if ( Game is not { } game || WeaponDecls.ReadDamage( game.Decls, damage ) is not { } description )
+		if ( Game is not { } game || PutAwayAsClient || !NamesDef( game, Definition, damage ) || WeaponDecls.ReadDamage( game.Decls, damage ) is not { } description )
 		{
 			if ( fromClient && IsValid )
 				RadiusDamageAnswered();
@@ -1342,7 +1376,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 		}
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastFlash()
 	{
 		if ( IsProxy && Doom3WeaponTrace.Counting is { } counts )
@@ -1473,7 +1507,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	/// <summary><c>flashlight</c>: turn the light of the flashlight on or off, for everyone.</summary>
 	void SetFlashlight( bool on ) => BroadcastFlashlight( on, flashlightIntensity );
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastFlashlight( bool on, float intensity )
 	{
 		flashlightOn = on;

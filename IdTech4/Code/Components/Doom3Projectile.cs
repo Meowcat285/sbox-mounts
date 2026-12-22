@@ -293,7 +293,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	}
 
 	/// <summary>The detonation of a projectile that only the host has (a bullet), for everyone.</summary>
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	static void BroadcastDetonation( string mount, string particle, Vector3 position, Rotation axis, float diversity, float seconds )
 	{
 		ShowDetonation( Sandbox.Game.ActiveScene, mount, particle, position, axis, diversity, seconds );
@@ -914,7 +914,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// The smoke of a wound, for everyone: started now and let go over its course on what was hit
 	/// (<see cref="Doom3ParticleSystem.AddWound"/>); where that object isn't known on a machine, it stays where it was made.
 	/// </summary>
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	static void BroadcastWound( string mount, string particle, GameObject target, Vector3 position, Rotation axis )
 	{
 		if ( Application.IsDedicatedServer || Sandbox.Mounting.Directory.Get( mount ) is not IdTech4Mount game )
@@ -922,7 +922,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		Doom3ParticleSystem.Get( Sandbox.Game.ActiveScene )?.AddWound( game, particle, target, position, axis );
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void BroadcastExplode( Vector3 position, string sound, string effect, Rotation axis, float diversity, float seconds )
 	{
 		FinishTrail();
@@ -1002,7 +1002,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		DrawExplodeLight( description );
 	}
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void BroadcastSound( string shader, Vector3 position )
 	{
 		if ( !Application.IsDedicatedServer && Game?.FindSound( shader ) is { } sound )
@@ -1010,7 +1010,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	}
 
 	/// <summary>A sound where a projectile that only the host has hit something, for everyone.</summary>
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	static void BroadcastImpactSound( string mount, string shader, Vector3 position )
 	{
 		if ( !Application.IsDedicatedServer && (Sandbox.Mounting.Directory.Get( mount ) as IdTech4Mount)?.FindSound( shader ) is { } sound )

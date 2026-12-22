@@ -6,8 +6,8 @@ namespace IdTech4;
 /// A debugging tool: plays a <c>doom3-weapon-capture</c> trace file's input (<c>give</c>, <c>weapon</c>, <c>hold attack</c>,
 /// <c>press reload</c>) on the local player's Doom 3 weapons, one tic per weapon frame, and writes what they do in the
 /// capture's schema to a <c>timeline.jsonl</c>, so the mount can be compared with dhewm3 on the same input. Only active
-/// while a trace runs (<c>doom3_weapon_trace</c>). On the host, like dhewm3's player it starts with the fists, the pistol
-/// and the flashlight and 48 bullets, the fists taken out at tic -1; on a client it plays the input on what's carried.
+/// while a trace runs (<c>doom3_weapon_trace</c>, on the host only). Like dhewm3's player it starts with the fists, the pistol
+/// and the flashlight and 48 bullets, the fists taken out at tic -1.
 /// For multiplayer tests it can also count, once asked to (<see cref="StartCounting"/>), what crosses the network.
 /// </summary>
 /// <remarks>
@@ -51,9 +51,6 @@ public sealed class Doom3WeaponTrace
 	int tic = -2;
 	Action finished;
 
-	/// <summary>Played on a client: the host starts its inventory and does its gives (<see cref="HostClientAction"/>).</summary>
-	bool onClient;
-
 	/// <summary>The weapon out and the one out before it, for <c>weaponN_toggle</c>.</summary>
 	Doom3Weapon currentActive, previousActive;
 
@@ -85,6 +82,13 @@ public sealed class Doom3WeaponTrace
 	/// <param name="mountIdent">Whose weapons: <c>doom3</c>, or <c>d3xp</c> for Resurrection of Evil's (dhewm3 <c>-game d3xp</c>).</param>
 	public static void Begin( string traceText, TextWriter output, string label, Action finished = null, string mountIdent = "doom3" )
 	{
+		if ( !Networking.IsHost )
+		{
+			// It takes weapons and ammo away and gives others, which only the host may
+			Log.Warning( "doom3_weapon_trace: only on the host" );
+			output.Dispose();
+			return;
+		}
 		Active?.Finish( "replaced" );
 		var player = Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( x => !x.IsProxy );
 		var inventory = player?.GetComponentInChildren<BaseInventoryComponent>( true ) ?? player?.GetComponentInParent<BaseInventoryComponent>( true );
@@ -97,22 +101,7 @@ public sealed class Doom3WeaponTrace
 		var trace = WeaponTrace.Parse( traceText );
 		foreach ( var error in trace.Errors )
 			Log.Warning( $"doom3_weapon_trace: {error}" );
-		var run = new Doom3WeaponTrace( trace, output, inventory, mount, label ) { finished = finished, onClient = !Networking.IsHost };
-		if ( run.onClient )
-		{
-			// A client asks the host to start its inventory as a host trace starts its own, and to do its gives at their tic,
-			// so a client's timeline lines up with a host's on the same trace. Switches go through the host as usual. Its
-			// weapon clock starts at 0 too, as the host's and dhewm3's do: script times are floats (sys.getTime() + a fire
-			// rate), so they round by the clock's size. A client's clock left running (15 s and more since it joined) would make
-			// the machinegun's next_attack land a tic early every other shot (every 6 tics where dhewm3 alternates 6 and 7).
-			// The weapons it holds now are taken away by the host's start, so a script waiting on the old clock doesn't matter.
-			HostClientAction( mountIdent, "start", "" );
-			Doom3ScriptSystem.Get( inventory.Scene )?.ResetWeaponClock();
-			Active = run;
-			Log.Info( $"doom3_weapon_trace (client): {trace.DurationTics} tics, writing {label}" );
-			return;
-		}
-
+		var run = new Doom3WeaponTrace( trace, output, inventory, mount, label ) { finished = finished };
 		run.Prepare();
 		// Every Doom 3 weapon is new by now, so no script waits on the clock.
 		Doom3ScriptSystem.Get( inventory.Scene )?.ResetWeaponClock();
@@ -138,29 +127,6 @@ public sealed class Doom3WeaponTrace
 		inventory.ForceHolster();
 		if ( Find( "weapon_fists" ) is { } fists )
 			inventory.Switch( fists );
-	}
-
-	/// <summary>A client's trace start and gives, sent to the host (through <see cref="Doom3Weapon.HostTraceAction"/>).</summary>
-	static void HostClientAction( string mountIdent, string action, string argument ) => Doom3Weapon.HostTraceAction( mountIdent, action, argument );
-
-	/// <summary>
-	/// On the host: a client's trace start and gives, done on that client's inventory. The RPC is on <see cref="Doom3Weapon"/>:
-	/// static RPCs are found only on the types a mount's assembly lists (components), not on this class.
-	/// </summary>
-	internal static void DoClientAction( Connection caller, string mountIdent, string action, string argument )
-	{
-		var player = Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( x => x.Network.Owner is { } owner && owner.Id == caller?.Id );
-		var inventory = player?.GetComponentInChildren<BaseInventoryComponent>( true ) ?? player?.GetComponentInParent<BaseInventoryComponent>( true );
-		if ( inventory is null || Sandbox.Mounting.Directory.Get( mountIdent ) is not IdTech4Mount mount )
-		{
-			Log.Warning( $"doom3_weapon_trace: no player with an inventory for {caller?.DisplayName}, or no {mountIdent} mount" );
-			return;
-		}
-		var helper = new Doom3WeaponTrace( WeaponTrace.Parse( "" ), TextWriter.Null, inventory, mount, "client" );
-		if ( action == "start" )
-			helper.Prepare();
-		else if ( action == "give" )
-			helper.Give( argument, !argument.StartsWith( "weapon_bloodstone_active", StringComparison.OrdinalIgnoreCase ) );
 	}
 
 	/// <summary>The <c>doom3_weapon_trace_stop</c> command (declared on <see cref="Doom3Weapon"/>).</summary>
@@ -246,9 +212,6 @@ public sealed class Doom3WeaponTrace
 			var argument = action.Args.Length > 0 ? action.Args[0] : "";
 			switch ( action.Name )
 			{
-				case "give" when onClient:
-					HostClientAction( mount.Ident, "give", argument );
-					break;
 				case "give":
 					// Resurrection of Evil's artifact powers aren't switched to (dhewm3 -game d3xp: given, the artifact stays out).
 					ok = Give( argument, !argument.StartsWith( "weapon_bloodstone_active", StringComparison.OrdinalIgnoreCase ) );
@@ -284,10 +247,8 @@ public sealed class Doom3WeaponTrace
 	}
 
 	/// <summary>
-	/// After a weapon frame: the active weapon's sample. On a client the inventory's active item can still be a weapon the
-	/// host has destroyed (a client trace's start, which takes the weapons carried away on the host): its GameObject is gone
-	/// before the host's change of active item arrives, and reading its ammo would throw (Reserve, through Sample). Nothing
-	/// is sampled until a live weapon is out.
+	/// After a weapon frame: the active weapon's sample. Nothing is sampled until a live weapon is out: reading the ammo of
+	/// one that's gone would throw (Reserve, through Sample).
 	/// </summary>
 	internal void AfterFrame( Doom3ScriptSystem system )
 	{

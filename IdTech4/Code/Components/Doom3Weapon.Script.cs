@@ -82,24 +82,6 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	static void StopTraceCommand() => Doom3WeaponTrace.Stop();
 
 	/// <summary>
-	/// A client's weapon trace: its start and gives, done by the host on that client's inventory. Only with cheats on on the
-	/// host (<c>sv_cheats 1</c>), as it gives any weapon and ammo or takes them all away: a static RPC takes any caller (the
-	/// engine's OwnerOnly means host-only for statics, Rpc.StaticRpc.cs HasStaticPermission), and the host can't see whether
-	/// the client really runs a trace. Traces are a test tool, so the gate is the test setting the engine already has.
-	/// </summary>
-	[Rpc.Host]
-	internal static void HostTraceAction( string mountIdent, string action, string argument )
-	{
-		var caller = Rpc.Caller;
-		if ( caller is not null && !caller.IsHost && !Application.CheatsEnabled )
-		{
-			Log.Warning( $"doom3_weapon_trace: {caller.DisplayName}'s trace {action} refused: cheats are off on the host (sv_cheats 1)" );
-			return;
-		}
-		Doom3WeaponTrace.DoClientAction( caller, mountIdent, action, argument );
-	}
-
-	/// <summary>
 	/// From the host: a global that map scripts write and weapon scripts read (<c>global_flashlight_intensity</c>), for the
 	/// weapon runtimes on every machine (see <c>Doom3ScriptSystem.SendSharedGlobals</c>).
 	/// </summary>
@@ -387,7 +369,7 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 		switchTarget = next;
 	}
 
-	[Rpc.Owner]
+	[Rpc.Owner( NetFlags.HostOnly )]
 	void OwnerRequestSwitch( BaseInventoryItem next )
 	{
 		if ( !IsActive )
@@ -519,7 +501,20 @@ public sealed partial class Doom3Weapon : IWeaponWorld
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostLaunchPowerup( string powerup, float seconds ) => GivePowerup( powerup, seconds );
+	void HostLaunchPowerup( string powerup, float seconds )
+	{
+		// What each artifact's script launches, for 10 or 15 s
+		var given = Weapon?.ScriptObject?.ToLowerInvariant() switch
+		{
+			"weapon_bloodstone_active1" => ["helltime"],
+			"weapon_bloodstone_active2" => ["berserk"],
+			"weapon_bloodstone_active3" => ["invulnerability"],
+			"weapon_bloodstone_passive" => ["helltime", "berserk", "invulnerability"],
+			_ => Array.Empty<string>(),
+		};
+		if ( !PutAwayAsClient && float.IsFinite( seconds ) && given.Contains( powerup, StringComparer.OrdinalIgnoreCase ) )
+			GivePowerup( powerup, Math.Clamp( seconds, 0, 15 ) );
+	}
 
 	bool IWeaponWorld.IsPowerupActive( int powerup ) => IsPowerupOn( powerup );
 	WeaponAnim IWeaponWorld.FindAnim( string name ) => FindAnim( name );

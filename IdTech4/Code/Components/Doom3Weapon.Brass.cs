@@ -45,7 +45,7 @@ public sealed partial class Doom3Weapon
 	/// <summary>The script's <c>ejectBrass</c>: now, on every machine.</summary>
 	void Weapons.IWeaponWorld.EjectBrass() => BroadcastEjectBrass();
 
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastEjectBrass()
 	{
 		if ( !Application.IsDedicatedServer )

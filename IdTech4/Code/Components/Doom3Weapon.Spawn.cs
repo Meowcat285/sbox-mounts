@@ -137,13 +137,14 @@ public sealed partial class Doom3Weapon
 	/// only for an entityDef that a weapon of theirs names by a <c>def_</c> key (the scripts spawn <c>getKey( "def_overcharge" )</c>
 	/// and <c>getKey( "def_explode_inhand" )</c>, weapon_bfg.script and weapon_handgrenade.script), held now or when they
 	/// died moments ago (the grenade in the hand kills its holder before this arrives), placed near that holder's eye, and
-	/// with no keys but its class, origin and shader parms (what <see cref="SendSpawns"/> sends).
+	/// with no keys but its class, origin and shader parms (what <see cref="SendSpawns"/> sends). Both are idAnimatedEntity,
+	/// which the item it drops (<c>def_dropItem</c>) isn't.
 	/// </summary>
 	[Rpc.Host]
 	static void HostSpawn( string mount, int id, string keyText, float weaponNow )
 	{
 		var scene = Sandbox.Game.ActiveScene;
-		if ( scene is null || Sandbox.Mounting.Directory.Get( mount ) is not IdTech4Mount game )
+		if ( scene is null || keyText is null || !float.IsFinite( weaponNow ) || Sandbox.Mounting.Directory.Get( mount ?? "" ) is not IdTech4Mount game )
 			return;
 		var keys = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var line in keyText.Split( '\n' ) )
@@ -193,9 +194,12 @@ public sealed partial class Doom3Weapon
 		var className = keys.GetValueOrDefault( "classname" );
 		if ( string.IsNullOrWhiteSpace( className ) || !keys.TryGetValue( "origin", out var originText ) )
 			return false;
-		foreach ( var key in keys.Keys )
+		if ( game.Decls.Entities.GetValueOrDefault( className.Trim().ToLowerInvariant() ) is not { } entity
+			|| !string.Equals( game.Decls.ValueOf( entity, "spawnclass" )?.Trim(), "idAnimatedEntity", StringComparison.OrdinalIgnoreCase ) )
+			return false;
+		foreach ( var (key, value) in keys )
 			if ( !key.Equals( "classname", StringComparison.OrdinalIgnoreCase ) && !key.Equals( "origin", StringComparison.OrdinalIgnoreCase )
-				&& !key.StartsWith( "shaderParm", StringComparison.OrdinalIgnoreCase ) )
+				&& !(key.StartsWith( "shaderParm", StringComparison.OrdinalIgnoreCase ) && TryFinite( value, out _ )) )
 				return false;
 		var origin = Doom3EntityEvents.Vector( originText );
 		if ( origin.IsNaN || origin.IsInfinity )
@@ -204,19 +208,22 @@ public sealed partial class Doom3Weapon
 		{
 			if ( weapon.Network.Owner?.Id == caller.Id && weapon.Holder is PlayerController holder
 				&& string.Equals( weapon.Mount, game.Ident, StringComparison.OrdinalIgnoreCase )
-				&& SpawnsDef( game, weapon.Definition, className ) && origin.Distance( holder.EyeTransform.Position ) <= RequestReach )
+				&& NamesDef( game, weapon.Definition, className ) && origin.Distance( holder.EyeTransform.Position ) <= RequestReach )
 				return true;
 		}
-		return GrantFor( caller, game.Ident ) is { } grant && SpawnsDef( game, grant.Weapon, className ) && origin.Distance( grant.Eye ) <= RequestReach;
+		return GrantFor( caller, game.Ident ) is { } grant && NamesDef( game, grant.Weapon, className ) && origin.Distance( grant.Eye ) <= RequestReach;
 	}
 
-	/// <summary>Whether a weapon's entityDef names a class by one of its <c>def_</c> keys (its own or inherited).</summary>
-	static bool SpawnsDef( IdTech4Mount game, string weaponDef, string className )
+	static bool TryFinite( string text, out float number ) =>
+		float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out number ) && float.IsFinite( number );
+
+	/// <summary>Whether a weapon's entityDef names another by one of its <c>def_</c> keys (its own or inherited).</summary>
+	static bool NamesDef( IdTech4Mount game, string weaponDef, string name )
 	{
-		if ( weaponDef is null || game.Decls.Entities.GetValueOrDefault( weaponDef.ToLowerInvariant() ) is not { } entity )
+		if ( weaponDef is null || name is null || game.Decls.Entities.GetValueOrDefault( weaponDef.ToLowerInvariant() ) is not { } entity )
 			return false;
 		foreach ( var value in WeaponDecls.WithPrefix( game.Decls, entity, "def_" ).Values )
-			if ( string.Equals( value?.Trim(), className.Trim(), StringComparison.OrdinalIgnoreCase ) )
+			if ( string.Equals( value?.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase ) )
 				return true;
 		return false;
 	}
@@ -228,6 +235,8 @@ public sealed partial class Doom3Weapon
 	[Rpc.Host]
 	static void HostSpawnedEvent( int id, string what, string value, float weaponNow )
 	{
+		if ( what is null || !float.IsFinite( weaponNow ) )
+			return;
 		var key = (Rpc.Caller?.Id ?? Guid.Empty, id);
 		if ( !spawnedFor.TryGetValue( key, out var entity ) || !entity.IsValid() )
 		{
@@ -242,13 +251,14 @@ public sealed partial class Doom3Weapon
 				break;
 			case "origin":
 				// Not sent to clients by the sync system: no weapon script moves what it spawned after its first frame.
-				entity.GameObject.WorldPosition = Doom3EntityEvents.Vector( value );
+				if ( Doom3EntityEvents.Vector( value ) is { IsFinite: true } origin )
+					entity.GameObject.WorldPosition = origin;
 				break;
 			default:
 				if ( what.StartsWith( "shaderParm", StringComparison.Ordinal ) && int.TryParse( what["shaderParm".Length..], out int parm ) && entity.Components.Get<Doom3ShaderParms>() is { } parms )
 				{
 					var text = parm == 4 ? ToGameClock( entity.Scene, value, weaponNow ) : value;
-					if ( float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float number ) )
+					if ( TryFinite( text, out float number ) )
 						parms.SetParm( parm, number );
 				}
 				break;

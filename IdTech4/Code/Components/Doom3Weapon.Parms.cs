@@ -49,10 +49,10 @@ public sealed partial class Doom3Weapon
 	}
 
 	/// <summary>The world model's parms 4 and 5 for a shot, on every machine, with its own clock.</summary>
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastShotParms( float diversity )
 	{
-		if ( Application.IsDedicatedServer )
+		if ( Application.IsDedicatedServer || !float.IsFinite( diversity ) )
 			return;
 		worldParms.Set( 5, diversity );
 		worldParms.Set( 4, -Time.Now );

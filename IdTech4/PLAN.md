@@ -6166,6 +6166,56 @@ Read from the Steam base gamex86.dll unless marked run; d3xp compared where name
 - Scene objects destroyed before a level change or load can't be restored by clean-up afterwards.
 - A save from an R1 build whose skill was raised mid-map still loses entities.
 
+### Review fixes R3: what the host takes from clients (2026-12-21; committed)
+
+Scope decided by the user during the package: do what the other mounts do, don't over-engineer. So: flags, short guards, one lookup. No rate limits, no distance checks beyond those there were, no refusal logs.
+
+**In the engine** (sbox-public, `Rpc*.cs`)
+- No flag: anyone may call it. `HostOnly`: the host. `OwnerOnly` on an instance: the owner, or the host if there's none; the host is refused on a client's object, its own local run included. On a static RPC both mean the host. Refusals are silent.
+
+**In the original**
+- What a weapon launches is its def's `def_projectile`; its scripts take radius damage from `def_*` keys, spawn only idAnimatedEntity (`env_bfg_overcharge`, `env_grenade_explodeinhand`), and multiply speed or damage by no more than their MAXPOWER (grenade 6, BFG 4). Artifacts launch their own powerup for 10 or 15 s, the passive one all three.
+
+**What was wrong**
+- 14 RPCs could be called by any client: the projectile and weapon broadcasts (sounds, flashes, explosions for everyone) and `OwnerRequestSwitch`.
+- A client's weapon could launch any projectile, do any damageDef's radius damage, give any powerup for any time, and spawn the item it drops, also from a weapon that's put away.
+- A clip was loaded without the host taking the ammo from what's carried.
+- Not-a-numbers and nulls reached the scene.
+- R2's `ClientArrived` started its wait again with every message: a client that kept saying it was elsewhere stayed on its way, so unhurt.
+- With `sv_cheats` on, a client could take and give itself weapons through `HostTraceAction`.
+
+**What was built**
+- Flags: `HostOnly` on `Doom3Projectile`'s five broadcasts, `BroadcastHelltime` and `OwnerRequestSwitch`; `OwnerOnly` on the weapon's seven broadcasts and `MeleeStrike`.
+- `HostLaunch`, `HostRadiusDamage`, `HostLaunchPowerup`, `MeleeStrike`: the weapon must be out (for a client), numbers finite, names from its own def (`IsLaunchOf`, shared with `HostLaunchDetached`; `NamesDef`) or its script's powerups; powers clamped to MAXPOWER.
+- `HostLoadClip` takes what it loads from what's carried; the client no longer sends that part apart.
+- `HostSpawn`: idAnimatedEntity only, finite parms.
+- `ClientArrived`: the first in a map load counts; a position that isn't finite counts as none.
+- `HostTraceAction` is gone; `doom3_weapon_trace` runs on the host only.
+
+**Checked** (packaged build, checkout's editor and `sbox.exe`, hidden desktop; the same scripts on b5e427e1)
+- A client firing each weapon until dry gives the same projectiles, clip and reserve before and after: pistol 24, shotgun 16 shots of 13, machinegun 120, chaingun 120, plasmagun 100, rockets 10, grenades 5, BFG 8, soul cube 1, double-barrel 5 shots of 20. RoE's again with `net_fakelag` 200/100 ms and 3 % loss on client and host: the same.
+- Also the same: melee damage on a prop (fists 140, flashlight 200, chainsaw 1300), BFG charged and overcharged (its `env_bfg_overcharge` spawns), grenade cooked and gone off in the hand, each artifact and the passive one's three, dying with a grenade in the hand (1 let go). The grabber took and threw a crate in both.
+- Dropped and picked up: clip and reserve kept, fires. NPCs with machinegun, shotgun and rocket launcher fire (30, 104 and 4 projectiles in 12 s; before 17, 91 and 4), and the host's own weapons.
+- Bad calls from the client, before -> after: another weapon's projectile launched -> not; NaN speed and origin, infinite damage launched -> not; `damage_bfg_overcharge` from a pistol took 699 from the host's player -> 0; invulnerability and helltime from the fists for 1e9 s -> none; loading a rocket launcher left the reserve at 5 -> 2; `HostSpawn` of the BFG's drop item and NaN places made 2 objects -> 0. After only: a launch and radius damage from a weapon put away, melee from 600 units (R2's check), a null name: nothing. `HostOnly` broadcasts called by the client: no error at the host; that nothing played wasn't measured.
+- `ClientArrived`: 40 messages for a far place didn't restart the wait, and the player counted as arrived; a NaN place counts as none.
+- recycling1 with a client and a late joiner, then a level change to recycling2: 1623 and 1539 entities and the same state hash on all three, the first client arrived.
+- `dotnet build --no-incremental`: 0 errors, 87 warnings.
+
+**Not checked**
+- Bad calls of the owner's broadcasts, `HostLaunchDetached`'s and `OwnerRequestSwitch`'s new checks by a second client: read against the engine's code only.
+- RoE's maps. Weapons used through a level change. More than two clients.
+- That nothing runs without Doom 3 content: nothing was added that runs by itself (read only).
+
+**Differences left**
+- A grenade let go by a dying client: its flash event no longer reaches the host once the weapon has no owner (1 -> 0 counted). Whether anything was visible before wasn't looked at.
+- A weapon trace can no longer be run on a client.
+
+**What a modified client can still do**
+- Fire its weapon out's own projectile as often as it likes, up to 64 at once, without ammo, from anywhere and with any starting velocity; likewise its radius damage, powerups (15 s each) and melee within 256 units. Closing it means the host running the shot, as the other mounts do.
+- Claim any finite damage through the engine's own `ClaimShot`, as with Sandbox's weapons.
+- Ask for the map's state (`RequestSync`) or send GUI clicks and cursor moves as often as it likes; the name and value of a click are passed on as sent.
+- Play any sound on, and flash, its own weapon. Flood the log through the refusals that `HostSpawn` and `HostLaunchDetached` already logged.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

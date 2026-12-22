@@ -85,10 +85,10 @@ public sealed partial class Doom3Weapon
 	/// x (-1, 0, 0), y (0, -1, 0), z (0, 0, -1), at 0.25 units out from the wall (-855.75 for a wall at -856), restarted every
 	/// 100 ms while the saw cut (20 particles for the first start, 13 each after).
 	/// </summary>
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void BroadcastStrike( Vector3 origin )
 	{
-		if ( Application.IsDedicatedServer )
+		if ( Application.IsDedicatedServer || !origin.IsFinite )
 			return;
 		strikeOrigin = origin;
 		strikeStartMs = Doom3ParticleSystem.SmokeNow;

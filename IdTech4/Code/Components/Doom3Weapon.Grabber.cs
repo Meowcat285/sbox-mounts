@@ -288,7 +288,7 @@ public sealed partial class Doom3Weapon
 	}
 
 	[Rpc.Host( NetFlags.OwnerOnly )]
-	void HostReleaseGrab( bool thrown, Vector3 forward ) => LetGoOnHost( thrown, forward );
+	void HostReleaseGrab( bool thrown, Vector3 forward ) => LetGoOnHost( thrown && forward.IsFinite, forward );
 
 	/// <summary>
 	/// The host lets go: gravity back on; thrown, an impulse of 1000 × mass along the view at its origin (so it spins, the

@@ -180,13 +180,19 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 		return arrival;
 	}
 
-	/// <summary>On the host: a client has built the map of a load, and its player is at its place in it.</summary>
+	/// <summary>
+	/// On the host: a client has built the map of a load, and its player is at its place in it. A client says so once a load
+	/// (<see cref="TellArrived"/>), so only the first counts: one that went on saying it, for a place its player isn't at,
+	/// would never arrive and so never be hurt.
+	/// </summary>
 	internal void ClientArrived( Connection client, int load, Vector3? at )
 	{
 		if ( Doom3EntitySync.Get( Scene )?.MapLoadNow != load )
 			return;
 		var arrival = ArrivalOf( client.Id, load );
-		(arrival.Said, arrival.At, arrival.SeenThere, arrival.Since) = (true, at, null, 0);
+		if ( arrival.Said )
+			return;
+		(arrival.Said, arrival.At, arrival.Since) = (true, at is { IsFinite: true } ? at : null, 0);
 	}
 
 	/// <summary>On a client: tells the host that its map is here and its player in it.</summary>

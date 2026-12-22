@@ -138,8 +138,8 @@ public sealed partial class Doom3Weapon
 		{
 			var grant = GrantFor( caller, mount );
 			if ( grant is null || grant.Launched
-				|| !string.Equals( game.FindWeapon( grant.Weapon )?.Projectile?.Name, projectile, StringComparison.OrdinalIgnoreCase )
-				|| origin.IsNaN || origin.IsInfinity || origin.Distance( grant.Eye ) > RequestReach )
+				|| !IsLaunchOf( game.FindWeapon( grant.Weapon ), projectile, origin, aim, velocity, spread, spreadB, fuseOffset, launchPower, damagePower )
+				|| origin.Distance( grant.Eye ) > RequestReach )
 			{
 				Log.Warning( $"Doom 3: refused a launch of {projectile} from {caller.DisplayName}: no weapon of theirs that died with them launches it there" );
 				return;

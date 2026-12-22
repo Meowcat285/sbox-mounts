@@ -63,7 +63,7 @@ public sealed partial class Doom3Weapon
 	internal void HelltimeEnded() => BroadcastHelltime( false );
 
 	/// <summary>The player's helltime sounds, for everyone: start and loop when it's given, stop when it ends.</summary>
-	[Rpc.Broadcast]
+	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void BroadcastHelltime( bool on )
 	{
 		if ( Application.IsDedicatedServer || Game is not { } game )
