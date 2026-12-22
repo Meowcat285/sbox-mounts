@@ -6245,6 +6245,41 @@ Scope decided by the user during the package: do what the other mounts do, don't
 - `Doom3Vitals.Drain` catches up in a burst after healing, unlike the game (next drain = now + 5 s); only its comment was corrected.
 - While a mount is unmounted under an open map (not during a normal remount), weapons and map scripts log null references.
 
+### Visible defects V1: what scripts bind moves everywhere (review findings 6, 7, 8) (2026-12-21; committed)
+
+**Changed**
+- One path for script binds: `Doom3Entity.Bind` and `Unbind`/`LetGo`, used by `bind`, `bindPosition`, `bindToJoint`, `unbind` and by a save's restore (its own copy of Unbind is gone).
+- Lights: a light gets a `Doom3LightRecord` that follows it just before it is first moved (`Doom3Light.Follow`: bind, setOrigin, setWorldOrigin, setAngles, restorePosition, a save's restore, a client told to move it). `Doom3LightCull` takes the light's place on its object from that record. Fog and blend lights needed nothing: they are drawn from where they are each frame.
+- Rotaters: one that a script binds is sent from then on, its master and place only. Every machine still turns its own.
+- Rigid bodies stand still while bound, by a script or by the map's `bind` key.
+- A network prop that is bound (barrels the alphalabs3 crane picks up): the host takes it back from a client that owned it, stops the engine's transform sync and sends its place in its master (record 1). Clients can't reparent it, so they place it in its master each frame with its rigidbody off. Letting go undoes all of it.
+
+**The original** (dhewm3 traces)
+- alphalabs3: the held barrel is at rest with no contacts and keeps its place in the crane. It swings only because the crane does. Damage while held explodes it; it stays bound, hidden. Let go, it falls at once.
+- delta2b: a moveable bound by its map key doesn't move for an explosion's impulse. admin's bound barrel stays at rest.
+- hell1: rocks 13 to 20 go up 5000 with the mover and keep turning.
+
+**Affected maps**
+- Base, 12 lights: alphalabs3, commoutside, enpro (6), mc_underground, recycling2 (3). enpro's `rod_redlight1` already had a record because of its image matrix.
+- RoE: erebus6's `heartlight` only. erebus1, 3, 4 and 6 bind other things too, which the normal sync already moved. No shipped map script moves a light by setOrigin or the like.
+- Rotaters: hell1 only.
+
+**Verified** (packaged build, sbox-public checkout, host and up to 2 clients)
+- All three reproduced first: enpro's tunnel lights had no following record, hell1's rocks stayed at their old height on the client, and a held barrel was at (8, 8, -312) on a client.
+- enpro: the tunnel light follows on host and a client that joined while it turned; the lit crate matches a dhewm3 shot at the same angle. recycling2: both warning lights match dhewm3 shots at two angles; the lift light is at the lift.
+- hell1: rocks end at z 3464, 3688, 4984, 6888 on host, client and late joiner, as in dhewm3, turning.
+- Crane by its buttons (alphalabs3): barrel carried and dropped at the same place on host and both clients. Fall 111 to 251 below in 34 frames; dhewm3 111 to 260 in 32. Joiners while held at rest, while moving, and after release. A client-owned barrel. Two players pressing transfer at once: the crane finished.
+- Save and load mid-carry (barrel) and mid-move (hell1): bound and following on host and clients.
+- Damage while held: hidden, still bound, on host and client. delta2b's bound box doesn't move for an impulse.
+- Cost: enpro has 18 following records without script-bound lights and 23 with them, of 567 lights. hell1's unbound rotater stays out of the sync; bound ones aren't being played back on the client once bound.
+
+**Not verified**
+- The last two edits (ownership taken back at bind; held props also placed when nothing else is played back) came after most runs. On the final build only the crane was run again: pick-up, a joiner with it held at rest, transfer, on three machines.
+- commoutside and mc_underground weren't run. A client's picture wasn't compared, only its positions and records.
+- A rotater bound to a master that is itself turned (none shipped): its angles are taken as in the new master. A bobber or pendulum bound by a script (none shipped) still isn't sent.
+- The crane doesn't swing in the mount, so neither does the barrel, and a released barrel has no sideways speed (17.7 units a second in the trace).
+- Host migration while something is held.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

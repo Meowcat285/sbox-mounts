@@ -469,12 +469,15 @@ public sealed partial class Doom3SaveState
 			sync.SpawnTimeSet( world );
 			spawner.Next = next;
 
-			// All loose first, as two can have changed places.
+			// Before anything moves (see Doom3Light.Follow), those that were let go again too.
+			foreach ( var (go, _, _) in placed )
+				Doom3Light.Of( go.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) )?.Follow();
+			// All loose first, as two can have changed places. RestoreEntity sees to their Doom3BindPosition.
 			foreach ( var (entity, _) in bound )
-				Unbind( entity.GameObject );
+				entity.LetGo();
 			foreach ( var (entity, master) in bound )
 				if ( master is not null )
-					entity.GameObject.SetParent( master.GameObject, true );
+					entity.Bind( master );
 			foreach ( var (go, position, rotation) in placed )
 				PlaceExactly( go, position, rotation );
 			// Nothing that stays is under what goes any more.
@@ -507,15 +510,6 @@ public sealed partial class Doom3SaveState
 			return;
 		go.LocalTransform = new Transform( position + Vector3.Up, rotation * Rotation.FromYaw( 90 ), go.LocalScale );
 		go.LocalTransform = new Transform( position, rotation, go.LocalScale );
-	}
-
-	static void Unbind( GameObject go )
-	{
-		// As Doom3Entity.Unbind does it, but for Doom3BindPosition, which RestoreEntity sees to.
-		if ( !Doom3EntitySync.IsNetworked( go ) )
-			go.NetworkMode = NetworkMode.Never;
-		go.Flags |= GameObjectFlags.NotSaved;
-		go.SetParent( Doom3EntitySync.MapParentOf( go ), true );
 	}
 
 	/// <summary>An entity as its record has it; what the record doesn't name is as the map was built, or at its default in a component.</summary>

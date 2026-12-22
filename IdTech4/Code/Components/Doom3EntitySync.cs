@@ -162,11 +162,26 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		/// <summary>What it's under when it's bound to nothing: the map's parent.</summary>
 		public GameObject MapParent;
 
-		/// <summary>Never moved here (static, a rotater, a bobber or a pendulum).</summary>
+		/// <summary>Never moved here (static, a rotater that a script never bound, a bobber or a pendulum).</summary>
 		public bool Excluded;
+
+		/// <summary>On the host: a script (or a save with it) bound it to something.</summary>
+		public bool Rebound;
+
+		/// <summary>A rotater, which every machine turns itself: only where it is, and in what, is sent.</summary>
+		public bool Turns;
 
 		/// <summary>Whether it was, or was in, a network object when it spawned, which the engine moves and removes.</summary>
 		public bool Networked;
+
+		/// <summary>
+		/// A network object that's bound to something (see <see cref="Rebinding"/>). On the host until clients were told that
+		/// it's let go, on a client until it is.
+		/// </summary>
+		public bool Held;
+
+		/// <summary>On the host: whether clients are told where it is.</summary>
+		public bool IsSent => !Excluded && (!Networked || Held);
 
 		public bool HasSpawn;
 		public int SpawnMaster;
@@ -411,7 +426,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		var go = entity.GameObject;
 		// Its own flag, which the map gives what never moves: IsStatic is also true under a static parent, and a
 		// MapInstance's object may be static.
-		t.Excluded = go.Flags.Contains( GameObjectFlags.Static ) || entity.Components.Get<Doom3Rotating>() is not null || entity.Components.Get<Doom3Mover>() is { RunsEverywhere: true };
+		t.Turns = entity.Components.Get<Doom3Rotating>() is not null;
+		t.Excluded = go.Flags.Contains( GameObjectFlags.Static ) || t.Turns && !t.Rebound || entity.Components.Get<Doom3Mover>() is { RunsEverywhere: true };
 		t.Mover = entity.Components.Get<Doom3Mover>() is { RunsEverywhere: false } mover ? mover : entity.Components.Get<Doom3Door>();
 		if ( !t.HasSpawn )
 		{
@@ -454,6 +470,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			return;
 		t.Entity = null;
 		StopMoving( t );
+		held.Remove( t );
 	}
 
 	/// <summary>
@@ -526,6 +543,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		queuedStates.Clear();
 		queuedKeys.Clear();
 		moving.Clear();
+		held.Clear();
 		waiting.Clear();
 	}
 
@@ -748,7 +766,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	(int Master, Vector3 Position, Rotation Rotation) PlacementAt( Tracked t, float? gameTime )
 	{
 		if ( t.Mover is not Component { IsValid: true } || t.Mover is not { } mover || gameTime is not { } time || mover.LocalAt( time ) is not { } local )
-			return Placement( t.Entity );
+		{
+			var placement = Placement( t.Entity );
+			return t.Turns ? (placement.Master, placement.Position, t.SpawnRotation) : placement;
+		}
 		return Placement( t.Entity, new Transform( local.Position, local.Rotation, t.Entity.LocalScale ) );
 	}
 
@@ -769,6 +790,39 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	}
 
 	// ---- On the host
+
+	/// <summary>
+	/// On the host: an entity is about to be bound to something, or was just let go. A rotater is sent from now on. A network
+	/// object (a barrel that alphalabs3's crane picks up) is sent as well while it's bound: the engine sends its place in its
+	/// parent, which isn't a network object, so clients don't find it and would take that for a place in the world. The
+	/// engine stops sending it meanwhile, and clients keep it in its master (see <see cref="Hold"/>).
+	/// </summary>
+	internal void Rebinding( Doom3Entity entity, bool bound )
+	{
+		if ( !IsAuthority || Scene.IsEditor || entity.Number < 0 )
+			return;
+		var t = Track( entity.Number );
+		t.Rebound = true;
+		if ( t.Turns )
+			t.Excluded = entity.GameObject.Flags.Contains( GameObjectFlags.Static );
+		if ( !t.Networked )
+			return;
+		var network = entity.GameObject.Network;
+		if ( bound )
+		{
+			t.Held = true;
+			// The host's meanwhile: the rigidbody of one that a client owns (it carried it before) puts it back here.
+			network.DropOwnership();
+			network.SetOwnerTransfer( OwnerTransfer.Fixed );
+			network.Flags |= NetworkFlags.NoTransformSync;
+		}
+		else
+		{
+			// As the map gives its props (MapBuilder.SetNetworkModes).
+			network.SetOwnerTransfer( OwnerTransfer.Takeover );
+			network.Flags &= ~NetworkFlags.NoTransformSync;
+		}
+	}
 
 	/// <summary>
 	/// Hides or shows an entity, and on the host keeps that for clients and sends it to them. A door hides and shows its
@@ -1112,9 +1166,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			using ( ScopeTransforms.Start() )
 			foreach ( var t in tracked.Values )
 			{
-				if ( t.Entity is not { } entity || !entity.IsValid() || t.Excluded || t.Networked )
+				if ( t.Entity is not { } entity || !entity.IsValid() || !t.IsSent )
 					continue;
 				var (master, position, rotation) = PlacementAt( t, gameTime );
+				// Told this once that it's let go, and the engine sends it again.
+				if ( t.Networked && master < 0 )
+					t.Held = false;
 				if ( !t.HasSent )
 				{
 					t.HasSent = true;
@@ -1237,9 +1294,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 				}
 				if ( t.Entity is not { } entity || !entity.IsValid() )
 					continue;
-				if ( !t.Excluded && !t.Networked )
+				if ( t.IsSent )
 				{
-					var (master, position, rotation) = Placement( entity );
+					var (master, position, rotation) = PlacementAt( t, null );
 					if ( master != t.SpawnMaster || position != t.SpawnPosition || rotation != t.SpawnRotation )
 						WriteTransform( ref stream, t.Number, master, position, rotation );
 				}
@@ -1834,8 +1891,15 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	/// </summary>
 	void MoveTo( Tracked t, bool snap, double hostTime = 0 )
 	{
-		if ( t.Entity is not { } entity || !entity.IsValid() || t.Networked )
+		if ( t.Entity is not { } entity || !entity.IsValid() )
 			return;
+		if ( t.Networked )
+		{
+			Hold( t );
+			return;
+		}
+		// Before it moves (see Doom3Light.Follow).
+		Doom3Light.Of( entity )?.Follow();
 		var go = entity.GameObject;
 		if ( (MasterOf( go )?.Number ?? -1) != t.Master )
 		{
@@ -1882,7 +1946,44 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 	}
 
-	/// <summary>Puts an entity somewhere in its master's space, or the world's.</summary>
+	/// <summary>On a client: the network objects that are bound to something, which are placed in it each frame and physics step.</summary>
+	readonly List<Tracked> held = [];
+
+	/// <summary>
+	/// On a client: a network object was bound to something or let go (see <see cref="Rebinding"/>). The engine doesn't let a
+	/// client put it under its master, so it's placed where it is in that instead. Its rigidbody is off meanwhile: while the
+	/// engine doesn't send its place it runs that here, and even one that stands still puts it back where the body was.
+	/// </summary>
+	void Hold( Tracked t )
+	{
+		if ( t.Master >= 0 && !(tracked.TryGetValue( t.Master, out var master ) && master.Entity.IsValid()) )
+		{
+			waiting.Add( t.Number );
+			return;
+		}
+		held.Remove( t );
+		t.Held = t.Master >= 0;
+		if ( t.Entity.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body )
+		{
+			body.Enabled = !t.Held;
+			// One that joined meanwhile was given the host's, which stood still.
+			if ( !t.Held )
+				body.MotionEnabled = true;
+		}
+		if ( !t.Held )
+			return;
+		held.Add( t );
+		Place( t, t.Position, t.Rotation );
+	}
+
+	void PlaceHeld()
+	{
+		foreach ( var t in held )
+			if ( t.Entity.IsValid() )
+				Place( t, t.Position, t.Rotation );
+	}
+
+	/// <summary>Puts an entity somewhere in its master's space, or the world's. A rotater turns itself.</summary>
 	void Place( Tracked t, Vector3 position, Rotation rotation )
 	{
 		var go = t.Entity.GameObject;
@@ -1892,17 +1993,20 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			if ( go.Parent == master )
 			{
 				go.LocalPosition = position;
-				go.LocalRotation = rotation;
+				if ( !t.Turns )
+					go.LocalRotation = rotation;
 			}
 			else
 			{
 				go.WorldPosition = master.WorldTransform.PointToWorld( position );
-				go.WorldRotation = master.WorldRotation * rotation;
+				if ( !t.Turns )
+					go.WorldRotation = master.WorldRotation * rotation;
 			}
 			return;
 		}
 		go.WorldPosition = position;
-		go.WorldRotation = rotation;
+		if ( !t.Turns )
+			go.WorldRotation = rotation;
 	}
 
 	/// <summary>
@@ -1926,7 +2030,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		appliedDelay += Math.Clamp( delay - appliedDelay, -slew, slew );
 		AdvancePlayback();
 		if ( moving.Count == 0 || !hasPlayback )
+		{
+			// Their masters may have been put somewhere at once (a joiner's whole state).
+			PlaceHeld();
 			return;
+		}
 		// Drawn as what stands on it is (see DrawPlayback).
 		double drawAt = DrawPlayback() ?? playback;
 		for ( int i = moving.Count - 1; i >= 0; i-- )
@@ -1964,6 +2072,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			float f = (float)((drawAt - from.Time) / (to.Time - from.Time));
 			Place( t, from.Position.LerpTo( to.Position, f ), Rotation.Slerp( from.Rotation, to.Rotation, f ) );
 		}
+		PlaceHeld();
 	}
 
 	/// <summary>
@@ -2147,5 +2256,6 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			float f = (float)((at - from.Time) / (to.Time - from.Time));
 			Place( t, from.Position.LerpTo( to.Position, f ), Rotation.Slerp( from.Rotation, to.Rotation, f ) );
 		}
+		PlaceHeld();
 	}
 }

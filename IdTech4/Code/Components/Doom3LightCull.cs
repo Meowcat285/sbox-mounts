@@ -245,7 +245,6 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 			{
 				e = new Entry { State = state, Engine = engine };
 				e.Taggable = engine.GameObject.Components.Get<Renderer>( FindMode.EverythingInSelf ) is null;
-				e.MayMove = engine.GameObject.Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is not null;
 			}
 			e.ShapeVersion = int.MinValue;
 			e.KeysVersion = int.MinValue;
@@ -340,11 +339,14 @@ public sealed class Doom3LightCull : GameObjectSystem<Doom3LightCull>, Doom3Area
 			return;
 		using var _ = ScopeKeys.Start();
 		var spawn = new MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
+		// One that something moves has a record, made while it was where its keys put it, which it may not be any more.
+		var record = go.Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf );
+		e.MayMove = record is not null;
 		if ( !e.LocalKnown )
 		{
 			var (origin, rotation) = MapBuilder.LightPlacement( spawn );
-			e.LocalOrigin = go.WorldTransform.PointToLocal( origin );
-			e.LocalTurn = go.WorldRotation.Inverse * rotation;
+			e.LocalOrigin = record?.Origin ?? go.WorldTransform.PointToLocal( origin );
+			e.LocalTurn = record?.Turn ?? go.WorldRotation.Inverse * rotation;
 			e.LocalKnown = true;
 		}
 		if ( e.State.IsProjected )

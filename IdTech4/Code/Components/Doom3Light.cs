@@ -1009,6 +1009,19 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 	/// <summary>The projected and falloff images of the record <see cref="ApplyRecord"/> last wrote.</summary>
 	readonly List<Resource> recordImages = [];
 
+	/// <summary>
+	/// It's about to be moved, by a script or what it's bound to: it gets a record that follows it. Those that the map binds
+	/// have theirs already, and one that nothing moves keeps the map's, which costs nothing. A volume light
+	/// (<see cref="IsVolume"/>) is drawn from where it is.
+	/// </summary>
+	internal void Follow()
+	{
+		if ( IsVolume || Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is not null )
+			return;
+		Initialize();
+		ApplyRecord();
+	}
+
 	/// <summary>A new radius or material, here: the engine light's size and the record the mount's shader lights by.</summary>
 	void ApplyRecord()
 	{

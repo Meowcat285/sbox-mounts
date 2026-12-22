@@ -95,11 +95,11 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	public bool IsHidden { get; internal set; }
 
 	/// <summary>
-	/// Whether its rigidbody simulates on this machine when it's shown: on the host, unless it's a pickup (which rides what
-	/// it's bound to, or is loose and simulates like a loose prop). Clients never simulate map props: a loose one is the host's network object, a bound one is moved by
+	/// Whether its rigidbody simulates on this machine when it's shown: on the host, unless it's bound (the game's rigid
+	/// bodies stand still in their master, see <see cref="Bind"/>) or a pickup that isn't loose. Clients never simulate map props: a loose one is the host's network object, a bound one is moved by
 	/// <see cref="Doom3EntitySync"/>. The same rule as <see cref="OnStart"/>'s.
 	/// </summary>
-	internal bool SimulatesHere => Doom3EntitySync.IsAuthority
+	internal bool SimulatesHere => Doom3EntitySync.IsAuthority && Doom3EntitySync.MasterOf( GameObject ) is null
 		&& (Doom3EntitySync.IsNetworked( GameObject ) || Components.Get<BaseInventoryItem>() is null && Components.Get<Doom3Ammo>() is null);
 
 	bool startHiddenDone;
@@ -227,7 +227,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		// A loose prop that clients build themselves is moved by the host's copy (see Doom3EntitySync). A pickup that's a
 		// map entity is one bound to another, which it rides everywhere, as its class (idItem) isn't a moveable one. Here
 		// rather than in the map, as the scene it's saved to doesn't keep the flag on a prefab's copy.
-		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
+		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || Doom3EntitySync.MasterOf( GameObject ) is not null || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
 			body.MotionEnabled = false;
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
@@ -403,11 +403,33 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		}
 	}
 
+	/// <summary>
+	/// Moves with a master from now on, staying where it is. Its physics stands still meanwhile: in dhewm3 a barrel that
+	/// alphalabs3's crane holds is at rest with no contacts, at the same place in the crane all the way. Being hit still
+	/// hurts it (the held barrel exploded).
+	/// </summary>
+	internal void Bind( Doom3Entity master )
+	{
+		// Before it moves, as its light's place on it is read from where its keys put it.
+		Doom3Light.Of( this )?.Follow();
+		Doom3EntitySync.Get( Scene )?.Rebinding( this, true );
+		GameObject.SetParent( master.GameObject, true );
+		if ( Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body )
+			body.MotionEnabled = false;
+	}
+
 	/// <summary>Let go of its master, staying where it is (Unbind, 0x1001e100).</summary>
 	internal void Unbind()
 	{
+		Components.Get<Doom3BindPosition>()?.Destroy();
+		LetGo();
+	}
+
+	/// <summary><see cref="Unbind"/>, but for its <see cref="Doom3BindPosition"/>.</summary>
+	internal void LetGo()
+	{
 		var go = GameObject;
-		go.Components.Get<Doom3BindPosition>()?.Destroy();
+		bool wasBound = Doom3EntitySync.MasterOf( go ) is not null;
 		// Back under the map's own parent (the MapInstance's object, or the scene), and kept out of the network
 		// snapshot: as a root object of its own it would otherwise be sent to clients that join, which have their own
 		// copy of it already (mc_underground's bridge floor pieces, unbound by its script, were doubled on a late
@@ -419,6 +441,15 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( Number >= 0 )
 			go.Flags |= GameObjectFlags.NotSaved;
 		go.SetParent( Doom3EntitySync.MapParentOf( go ), true );
+		if ( !wasBound )
+			return;
+		Doom3EntitySync.Get( Scene )?.Rebinding( this, false );
+		// Its physics goes on: the crane's barrel falls at once.
+		if ( Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body && SimulatesHere && !IsHidden )
+		{
+			body.MotionEnabled = true;
+			body.Sleeping = false;
+		}
 	}
 
 	/// <summary>

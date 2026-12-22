@@ -93,6 +93,7 @@ static class Doom3EntityEvents
 				return true;
 			// 0x10022cc0 → SetOrigin 0x10022430: in its master's space when bound.
 			case "setOrigin":
+				Doom3Light.Of( entity )?.Follow();
 				go.LocalPosition = c.Vector( 0 );
 				return true;
 			// 0x1001caa0
@@ -101,6 +102,7 @@ static class Doom3EntityEvents
 				return true;
 			// 0x10022c90: made local to its master, then SetOrigin.
 			case "setWorldOrigin":
+				Doom3Light.Of( entity )?.Follow();
 				go.WorldPosition = c.Vector( 0 );
 				return true;
 			case "getAngles":
@@ -115,6 +117,7 @@ static class Doom3EntityEvents
 			{
 				// 0x10022d10: angles to an axis, SetAxis (in its master's space when bound).
 				var v = c.Vector( 0 );
+				Doom3Light.Of( entity )?.Follow();
 				go.LocalRotation = new Angles( v.x, v.y, v.z ).ToRotation();
 				go.Components.Get<Doom3BindPosition>()?.Keep();
 				return true;
@@ -161,7 +164,7 @@ static class Doom3EntityEvents
 			case "bindToJoint":
 				if ( c.Entity( 0 )?.Handler is Doom3Entity jointMaster && jointMaster.IsValid() && !IsBoundUnder( jointMaster.GameObject, go ) )
 				{
-					go.SetParent( jointMaster.GameObject, true );
+					entity.Bind( jointMaster );
 					if ( c.Float( 2 ) == 0 )
 						(go.Components.Get<Doom3BindPosition>() ?? go.AddComponent<Doom3BindPosition>()).Keep();
 					else
@@ -248,7 +251,7 @@ static class Doom3EntityEvents
 				// Never into what's bound to it (the mount's own guard; the game's InitBind, 0x100219a0, wasn't decoded).
 				if ( c.Entity( 0 )?.Handler is Doom3Entity master && master.IsValid() && !IsBoundUnder( master.GameObject, go ) )
 				{
-					go.SetParent( master.GameObject, true );
+					entity.Bind( master );
 					if ( c.Name == "bindPosition" )
 						(go.Components.Get<Doom3BindPosition>() ?? go.AddComponent<Doom3BindPosition>()).Keep();
 					else
@@ -265,6 +268,7 @@ static class Doom3EntityEvents
 				// The game hands those to Teleport, which for a bound entity would be in its master; scripts unbind
 				// first, and the mount uses the world.
 				var spawn = new Formats.MapEntity( new Dictionary<string, string>( entity.Keys, StringComparer.OrdinalIgnoreCase ) );
+				Doom3Light.Of( entity )?.Follow();
 				go.WorldPosition = spawn.Origin;
 				go.WorldRotation = spawn.Get( "rotation" ) is not null ? spawn.Rotation : Rotation.FromYaw( spawn.Float( "angle" ) );
 				return true;
