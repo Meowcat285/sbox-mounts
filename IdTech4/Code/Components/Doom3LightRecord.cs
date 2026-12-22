@@ -16,9 +16,11 @@ namespace IdTech4;
 public sealed class Doom3LightRecord : Component
 {
 	// What a record is: its four planes, then its images, whether it's ambient, and a mark that it's one, then where it
-	// lights from, then its light stage's texture matrix (two rows, the first with how its image repeats). Keep in step with
-	// the mount's surface shader.
+	// lights from, then its light stage's texture matrix (two rows, the first with how its image repeats, the second with
+	// whether another stage lights with it). That stage follows if there is one: its colour and image, and its matrix. Keep in
+	// step with the mount's surface shader.
 	public const int Texels = 8;
+	const int AllTexels = Texels + 3;
 
 	/// <summary>How far out a parallel light lights from (Doom3.exe 0x4cb56b).</summary>
 	public const float ParallelDistance = 100000;
@@ -65,6 +67,16 @@ public sealed class Doom3LightRecord : Component
 
 	/// <summary>How the image repeats: 0 wraps, 1 clamps, 2 clamps with its edge texels black (<c>zeroClamp</c>).</summary>
 	[Property] public int Repeat { get; set; }
+
+	/// <summary>
+	/// The other stage of its material that's on (the game lights with each that is, one added to the other: lights/twopass,
+	/// lights/rotate): its colour as the game has it with <c>r_lightScale</c> in it, and its image's index or -1; and its
+	/// matrix's rows with how it repeats. Only read if <see cref="HasSecond"/>.
+	/// </summary>
+	[Property] public bool HasSecond { get; set; }
+	[Property] public Vector4 SecondLight { get; set; }
+	[Property] public Vector4 SecondS { get; set; }
+	[Property] public Vector4 SecondT { get; set; }
 
 	Texture record;
 	Transform written;
@@ -120,14 +132,35 @@ public sealed class Doom3LightRecord : Component
 		_ => 1,
 	};
 
-	/// <summary>A new texture matrix, written to the record if it changed.</summary>
-	internal void SetMatrix( Vector3 s, Vector3 t )
+	/// <summary>A new texture matrix for a light with one stage, written to the record if it changed.</summary>
+	internal void SetMatrix( Vector3 s, Vector3 t ) => SetStages( s, t, default, default, default );
+
+	/// <summary>A new texture matrix, and the other stage's colour and matrix, written to the record if any changed.</summary>
+	internal void SetStages( Vector3 s, Vector3 t, Vector3 secondColor, Vector3 secondS, Vector3 secondT )
 	{
 		using var profile = ScopeSetMatrix.Start();
-		if ( s == MatrixS && t == MatrixT )
+		if ( s == MatrixS && t == MatrixT && (!HasSecond || SecondIs( secondColor, secondS, secondT )) )
 			return;
 		(MatrixS, MatrixT) = (s, t);
+		if ( HasSecond )
+			SetSecond( secondColor, secondS, secondT );
 		Rewrite();
+	}
+
+	bool SecondIs( Vector3 color, Vector3 s, Vector3 t ) => (Vector3)SecondLight == color * MapBuilder.LightScale && (Vector3)SecondS == s && (Vector3)SecondT == t;
+
+	void SetSecond( Vector3 color, Vector3 s, Vector3 t ) =>
+		(SecondLight, SecondS, SecondT) = (new Vector4( color * MapBuilder.LightScale, SecondLight.w ), new Vector4( s, SecondS.w ), new Vector4( t, 0 ));
+
+	/// <summary>Which stage lights beside the first, or none.</summary>
+	internal void SetSecond( MaterialStage stage, MaterialDecl material, Texture image, Vector3 color, Vector3 s, Vector3 t )
+	{
+		HasSecond = stage is not null;
+		if ( !HasSecond )
+			return;
+		SecondLight = new Vector4( 0, 0, 0, image?.Index ?? -1 );
+		SecondS = new Vector4( 0, 0, 0, RepeatOf( stage, material ) );
+		SetSecond( color, s, t );
 	}
 
 	/// <summary>
@@ -143,14 +176,22 @@ public sealed class Doom3LightRecord : Component
 	{
 		get
 		{
-			var data = new float[Texels * 4];
+			var data = new float[AllTexels * 4];
 			WriteWorld( data );
 			return data;
 		}
 	}
 
-	void WriteWorld( Span<float> into ) => Write( into, new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient,
-		Parallel.IsNearlyZero() ? WorldPosition : WorldOrigin + WorldRotation * Turn * Parallel * ParallelDistance, MatrixS, MatrixT, Repeat );
+	void WriteWorld( Span<float> into )
+	{
+		Write( into, new LightPlanes( S, T, Q, Falloff ).ToWorld( WorldRotation * Turn, WorldOrigin ), Image, FalloffImage, Ambient,
+			Parallel.IsNearlyZero() ? WorldPosition : WorldOrigin + WorldRotation * Turn * Parallel * ParallelDistance, MatrixS, MatrixT, Repeat );
+		into[Texels * 4 - 1] = HasSecond ? 1 : 0;
+		var second = into[(Texels * 4)..];
+		(second[0], second[1], second[2], second[3]) = (SecondLight.x, SecondLight.y, SecondLight.z, SecondLight.w);
+		(second[4], second[5], second[6], second[7]) = (SecondS.x, SecondS.y, SecondS.z, SecondS.w);
+		(second[8], second[9], second[10], second[11]) = (SecondT.x, SecondT.y, SecondT.z, SecondT.w);
+	}
 
 	protected override void OnEnabled()
 	{
@@ -160,7 +201,7 @@ public sealed class Doom3LightRecord : Component
 			Rewrite();
 		else
 		{
-			record = Texture.Create( Texels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
+			record = Texture.Create( AllTexels, 1, ImageFormat.RGBA32323232F ).WithName( $"{GameObject.Name} record" )
 				.WithData( WorldData ).Finish();
 			written = WorldTransform;
 		}
@@ -193,7 +234,7 @@ public sealed class Doom3LightRecord : Component
 		using var profile = ScopeRewrite.Start();
 		written = WorldTransform;
 		// Into one buffer kept with the record: a moving light writes every frame it moves.
-		WriteWorld( scratch ??= new float[Texels * 4] );
+		WriteWorld( scratch ??= new float[AllTexels * 4] );
 		record.Update<float>( scratch );
 	}
 }

@@ -443,7 +443,7 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 		{
 			// Smoke's particles each keep the place they were let go from (in the world, the entity being none)
 			// Turned with the emitter's axes, so as far as the box reaches every way
-			float reach = MathF.Max( localBounds.Mins.Length, localBounds.Maxs.Length );
+			float reach = Vector3.Max( localBounds.Mins.Abs(), localBounds.Maxs.Abs() ).Length;
 			var last = particles[0].Origin;
 			var box = BBox.FromPositionAndSize( last, reach * 2 );
 			for ( int i = 1; i < count; i++ )
@@ -455,6 +455,8 @@ internal sealed class Doom3ParticleMesh : SceneCustomObject
 				box = box.AddBBox( BBox.FromPositionAndSize( origin, reach * 2 ) );
 			}
 			var bounds = Transformed( box, transform );
+			float fall = ParticleSim.Fall( stage );
+			bounds = new BBox( bounds.Mins + Vector3.Up * MathF.Min( fall, 0 ), bounds.Maxs + Vector3.Up * MathF.Max( fall, 0 ) );
 			// The quads are drawn moved toward the camera by the depth hack (as far as the box of what's drawn for it goes)
 			if ( hack > 0 && camera is not null )
 			{

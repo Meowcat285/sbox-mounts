@@ -308,6 +308,7 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 			Log.Warning( $"Doom 3: setModel on {entity.EntityName}: no model \"{name}\"" );
 			return;
 		}
+		made.RenderType = MapBuilder.ShadowsOf( mount, made, Doom3EntityEvents.Value( entity, "noshadows" ), false );
 		made.Enabled = !entity.IsHidden;
 	}
 

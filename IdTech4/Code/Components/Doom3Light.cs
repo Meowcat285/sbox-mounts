@@ -9,7 +9,7 @@ namespace IdTech4;
 /// what being activated, hidden, shown or broken does. Facts from base gamex86.dll (idLight's event table 0x101e2ce8,
 /// vtable 0x101b5c6c); the address of each is with it.
 /// <para>
-/// What it lights with is its material's first stage that has an image (as the map took for its record): the stage's
+/// What it lights with is each of its material's stages that's on (<see cref="StagesOn"/>), most often its only one: the stage's
 /// colour expressions, worked out with the light's parms and the game time, give the engine light's colour (the game's
 /// light colour is that stage colour, times <c>r_lightScale</c> 2). Most light materials are <c>colored</c>, so it's parms 0
 /// to 2, which are the light's colour times its level; those whose expressions read the time (flicker tables) are worked
@@ -69,19 +69,22 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 	internal bool Changed { get; private set; }
 
 	MaterialDecl material;
-	MaterialStage stage;
+
+	/// <summary>Its material's stages with an image, and those of them that are on: the first, and another or null.</summary>
+	MaterialStage[] stages = [];
+	MaterialStage stage, second;
 	bool readsTime;
 
-	/// <summary>Whether its stage reads a global parm, so it's worked out again whenever one changes.</summary>
+	/// <summary>Whether any stage reads a global parm, so it's worked out again whenever one changes.</summary>
 	bool readsGlobals;
 
 	/// <summary>
-	/// Whether its stage's texture matrix reads the time (or sound), so its image moves every frame: the record is written
+	/// Whether a stage's texture matrix reads the time (or sound), so its image moves every frame: the record is written
 	/// again each frame it changes (Mars City 1: the two cloudscroll2 lights and the two fanblade3 fans).
 	/// </summary>
 	bool movesImage;
 
-	/// <summary>Whether its stage reads <c>sound</c>, the amplitude of what its entity plays.</summary>
+	/// <summary>Whether any stage reads <c>sound</c>, the amplitude of what its entity plays.</summary>
 	bool readsSound;
 
 	bool soundSourceFound;
@@ -182,15 +185,13 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 	{
 		var mount = Entity?.Game;
 		material = mount?.Decls.FindDeclaredMaterial( shaderOverride ?? Shader ?? "" );
-		stage = LightStage( material );
+		stages = LightStages( material, keepSound: true );
+		(stage, second) = StagesOn( stages, Seen * 0.001f, ParmsAt( Seen ), System( Scene )?.GlobalParms );
 		// A stage that reads sound follows its emitter's amplitude (see Doom3SoundEmitter.Amplitude), every frame.
-		var withSound = LightStage( material, keepSound: true );
-		readsSound = withSound is not null && (withSound.Color.Take( 3 ).Any( x => x.HasSound ) || withSound.Condition.HasSound);
-		if ( readsSound )
-			stage = withSound;
-		readsTime = ReadsTime( stage ) || readsSound;
-		movesImage = stage is not null && !stage.Matrix.IsIdentity && stage.Matrix.Rows.Any( x => x.HasTime || x.HasSound );
-		readsGlobals = stage is not null && (stage.Color.Take( 3 ).Any( x => x.HasGlobals ) || stage.Condition.HasGlobals || stage.Matrix.Rows.Any( x => x.HasGlobals ));
+		readsSound = stages.Any( x => x.Color.Take( 3 ).Any( y => y.HasSound ) || x.Condition.HasSound );
+		readsTime = stages.Any( ReadsTime ) || readsSound;
+		movesImage = stages.Any( x => !x.Matrix.IsIdentity && x.Matrix.Rows.Any( y => y.HasTime || y.HasSound ) );
+		readsGlobals = stages.Any( x => x.Color.Take( 3 ).Any( y => y.HasGlobals ) || x.Condition.HasGlobals || x.Matrix.Rows.Any( y => y.HasGlobals ) );
 		if ( started )
 			System( Scene )?.WatchGlobals( this, readsGlobals );
 	}
@@ -669,7 +670,10 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 			return;
 		foreach ( var renderer in Doom3ShaderParms.Renderers( entity.GameObject, entity.GameObject ) )
 			if ( renderer is not SkinnedModelRenderer && renderer.GameObject == entity.GameObject )
+			{
 				renderer.Model = model;
+				renderer.RenderType = MapBuilder.ShadowsOf( mount, renderer, entity.Key( "noshadows" ), true );
+			}
 	}
 
 	/// <summary>
@@ -813,20 +817,37 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 		var p = DrawParmsAt( time );
 		// The game's time register is the game time in seconds (Doom3.exe 0x485ae0 copies view->floatTime).
 		float sound = readsSound ? SoundSource()?.Amplitude( time ) ?? 0 : 1;
-		var color = StageColor( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
+		var globals = System( Scene )?.GlobalParms;
+		float seconds = time * 0.001f;
+		var (first, other) = StagesOn( stages, seconds, p, globals, sound );
+		// The map's build took those that were on at time 0, so a second one may still not be in the record (lights/tw_scan_1's
+		// comes on after a second).
+		if ( first != stage || other != second || other is not null && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is not { HasSecond: true } )
+		{
+			// Most that switch between two (lights/squarelight_breakable, by parm 7) only do it for the colour.
+			bool isSameImage = other is null && second is null && first.Image == stage.Image && first.Repeat == stage.Repeat && first.Matrix.IsIdentity && stage.Matrix.IsIdentity;
+			(stage, second) = (first, other);
+			if ( !isSameImage )
+				ApplyRecord();
+		}
+		var color = StageColor( stage, seconds, p, globals, sound );
+		var secondColor = second is null ? Vector3.Zero : StageColor( second, seconds, p, globals, sound );
 		light.LightColor = new Color( MapBuilder.Linear( color.x ), MapBuilder.Linear( color.y ), MapBuilder.Linear( color.z ) );
 		// Its image moved by its stage's texture matrix, with the same time and parms (the map's build gave lights with one a
 		// record that follows them).
-		// Only while it can light what the camera sees: it's worked out every frame it's animated, so it's up to date the frame
-		// it comes into view (hell1 has 78 such lights, which would otherwise each be written every frame).
-		if ( stage is not null && !stage.Matrix.IsIdentity && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is { } record && MayBeSeen( light ) )
+		// One that's animated is only written while it can light what the camera sees: it's worked out every frame, so it's up to
+		// date the frame it comes into view (hell1 has 78 such lights, which would otherwise each be written every frame).
+		if ( stage is not null && (second is not null || !stage.Matrix.IsIdentity) && Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf ) is { } record
+			&& (!(fading || readsTime || movesImage) || MayBeSeen( light )) )
 		{
-			var (s, t) = Doom3LightRecord.MatrixOf( stage, time * 0.001f, p, System( Scene )?.GlobalParms, sound );
-			record.SetMatrix( s, t );
+			var (s, t) = Doom3LightRecord.MatrixOf( stage, seconds, p, globals, sound );
+			var (secondS, secondT) = Doom3LightRecord.MatrixOf( second, seconds, p, globals, sound );
+			record.SetStages( s, t, secondColor, secondS, secondT );
 		}
 		// A light that's off (or faded to black) is turned off in the engine too. One whose material reads the time stays on
 		// while its own colour isn't black, even when its tables dip to black, so that a flicker doesn't turn the engine
 		// light (and its shadows) on and off every few frames.
+		color = Vector3.Max( color, secondColor );
 		bool lit = color.x > 0 || color.y > 0 || color.z > 0;
 		light.Enabled = lit || readsTime && (p[0] > 0 || p[1] > 0 || p[2] > 0);
 	}
@@ -976,25 +997,43 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 	}
 
 	/// <summary>
-	/// The stage a light lights with: its material's first with an image, as the map's record takes. Its colour and condition
+	/// A light material's first stage with an image, which is the only one of every fx's, projectile's and weapon's. Its colour and condition
 	/// are taken with <c>sound</c> at 1 (what the map's build and the editor's view show), unless <paramref name="keepSound"/>:
 	/// the game's sound-driven lights (<c>_snd</c> materials, <c>red sound * parm0</c>; 1,476 campaign lights, 54 materials)
 	/// follow the amplitude of what their entity plays (<see cref="Doom3SoundEmitter.Amplitude"/>), which a light in play
 	/// reads every frame.
 	/// </summary>
-	internal static MaterialStage LightStage( MaterialDecl material, bool keepSound = false )
+	internal static MaterialStage LightStage( MaterialDecl material, bool keepSound = false ) => LightStages( material, keepSound ).FirstOrDefault();
+
+	/// <summary>All of a light material's stages with an image, as <see cref="LightStage"/> gives its first.</summary>
+	internal static MaterialStage[] LightStages( MaterialDecl material, bool keepSound = false ) => material is null ? [] : material.Stages.Where( x => x.Image is not null ).Select( x => new MaterialStage
 	{
-		var stage = material?.Stages.FirstOrDefault( x => x.Image is not null );
-		if ( stage is null )
-			return null;
-		return new MaterialStage
+		Image = x.Image,
+		Color = keepSound ? x.Color.ToArray() : x.Color.Select( y => y.WithSound( 1 ) ).ToArray(),
+		Condition = keepSound ? x.Condition : x.Condition.WithSound( 1 ),
+		Matrix = x.Matrix,
+		Repeat = x.Repeat,
+	} ).ToArray();
+
+	/// <summary>
+	/// The stages a light lights with now, those whose <c>if</c> isn't 0 (dhewm3's light dump: with parm 7 at 1 the first of
+	/// lights/squarelight_breakable's two is off and the second on; both of lights/twopass's are). No light material of the
+	/// games has more than two on at once. With none on it's the first, which is black (<see cref="StageColor"/>).
+	/// </summary>
+	internal static (MaterialStage First, MaterialStage Second) StagesOn( MaterialStage[] stages, float seconds, IReadOnlyList<float> p, IReadOnlyList<float> globals = null, float sound = 1 )
+	{
+		if ( stages.Length <= 1 )
+			return (stages.Length == 0 ? null : stages[0], null);
+		MaterialStage first = null;
+		foreach ( var x in stages )
 		{
-			Image = stage.Image,
-			Color = keepSound ? stage.Color.ToArray() : stage.Color.Select( x => x.WithSound( 1 ) ).ToArray(),
-			Condition = keepSound ? stage.Condition : stage.Condition.WithSound( 1 ),
-			Matrix = stage.Matrix,
-			Repeat = stage.Repeat,
-		};
+			if ( x.Condition.Evaluate( seconds, p, globals, sound ) == 0 )
+				continue;
+			if ( first is not null )
+				return (first, x);
+			first = x;
+		}
+		return (first ?? stages[0], null);
 	}
 
 	/// <summary>
@@ -1047,7 +1086,8 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 		// The record holds only the images' bindless indices, and the mount keeps its textures weakly: the light holds the
 		// ones it draws with until its material changes again (what the map built is held by the map's list).
 		recordImages.Clear();
-		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shaderOverride ?? Shader ?? "" ), IsProjected, recordImages );
+		var (image, falloff) = MapBuilder.RecordImages( mount, mount.Decls.FindMaterial( shaderOverride ?? Shader ?? "" ), IsProjected, recordImages, stage );
+		var secondImage = MapBuilder.LightImage( mount, second?.Image, recordImages );
 		var record = Components.Get<Doom3LightRecord>( FindMode.EverythingInSelf );
 		bool made = record is null;
 		if ( made )
@@ -1065,7 +1105,11 @@ public sealed class Doom3Light : Component, IDoom3Animated, IDoom3Saved
 		record.FalloffImage = falloff?.Index ?? -1;
 		record.Ambient = material?.LightKind == LightKind.Ambient;
 		record.Repeat = Doom3LightRecord.RepeatOf( stage, material );
-		(record.MatrixS, record.MatrixT) = Doom3LightRecord.MatrixOf( stage, Seen * 0.001f, ParmsAt( Seen ), System( Scene )?.GlobalParms );
+		var p = ParmsAt( Seen );
+		var globals = System( Scene )?.GlobalParms;
+		(record.MatrixS, record.MatrixT) = Doom3LightRecord.MatrixOf( stage, Seen * 0.001f, p, globals );
+		var (secondS, secondT) = Doom3LightRecord.MatrixOf( second, Seen * 0.001f, p, globals );
+		record.SetSecond( second, material, secondImage, second is null ? Vector3.Zero : StageColor( second, Seen * 0.001f, p, globals ), secondS, secondT );
 		if ( made )
 			record.Enabled = true;
 		else

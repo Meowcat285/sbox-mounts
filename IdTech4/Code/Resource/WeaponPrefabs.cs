@@ -55,6 +55,7 @@ abstract class ItemPrefabLoader : ResourceLoader<IdTech4Mount>
 				// Without muzzle flashes and the like, which the game shows only for a moment.
 				if ( Doom3Weapon.HasGroup( model, MeshBuilder.GroupWithoutLast( null ) ) )
 					renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( null );
+				renderer.RenderType = MapBuilder.ShadowsOf( Host, renderer, null, false );
 				var box = root.AddComponent<BoxCollider>();
 				box.Center = model.Bounds.Center;
 				box.Scale = Vector3.Max( model.Bounds.Size, MinSize );

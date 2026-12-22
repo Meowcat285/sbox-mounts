@@ -43,6 +43,9 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	string builtFor;
 	readonly List<Doom3ParticleDraw> draws = [];
 	BBox localBounds;
+
+	/// <summary>How far down (0 or less) and up the world's gravity takes its particles.</summary>
+	float fallsDown, fallsUp;
 	float[] spawnParms;
 
 	/// <summary>Parms 0 to 11 of a system that isn't a map entity, from its properties (kept, not made every frame).</summary>
@@ -84,12 +87,15 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		if ( decl is null )
 			return false;
 		localBounds = default;
+		fallsDown = fallsUp = 0;
 		bool first = true;
 		foreach ( var stage in decl.Stages )
 		{
 			var b = Doom3ParticleDraw.BoundsOf( stage );
 			localBounds = first ? b : localBounds.AddBBox( b );
 			first = false;
+			float fall = ParticleSim.Fall( stage );
+			(fallsDown, fallsUp) = (MathF.Min( fallsDown, fall ), MathF.Max( fallsUp, fall ));
 		}
 		return true;
 	}
@@ -156,8 +162,12 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// <summary>Where it can draw, in the world.</summary>
 	internal BBox WorldBounds
 	{
-		// The box around the transformed corners, without BBox.Corners' iterator (which allocates every frame).
-		get => localBounds.Transform( WorldTransform );
+		get
+		{
+			// The box around the transformed corners, without BBox.Corners' iterator (which allocates every frame).
+			var box = localBounds.Transform( WorldTransform );
+			return new BBox( box.Mins + Vector3.Up * fallsDown, box.Maxs + Vector3.Up * fallsUp );
+		}
 	}
 
 	/// <summary>The scene time at which its object is destroyed (a detonation's effect), or below 0 for never.</summary>

@@ -182,7 +182,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	readonly Dictionary<(string, bool), (float Sideways, float Along)> lightShapes = [];
 
 	/// <summary>The game multiplies every light by this (<c>r_lightScale</c>, 2 by default in <c>Doom3.exe</c>).</summary>
-	const float LightScale = 2;
+	internal const float LightScale = 2;
 
 	int lightCount;
 
@@ -464,10 +464,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var go = new GameObject( world, true, $"area {area}" );
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
-			bool casts = rest.Any( x => CastsShadows( x.Material ) );
 			// From one face or both, once the lights are known (Build).
-			renderer.RenderType = ShadowsOf( casts, false );
-			if ( !casts )
+			renderer.RenderType = ShadowsOf( mount, renderer, null, false );
+			if ( renderer.RenderType == ModelRenderer.ShadowRenderType.Off )
 				continue;
 			int caster = shadowFaces.AddOwner();
 			foreach ( var surface in rest )
@@ -695,10 +694,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>
-	/// Whether a surface's material casts shadows. One with neither a declaration nor an image is drawn invisible
-	/// (MeshBuilder takes the mount's invisible material for it), so it casts none; throwing for it would fail the whole map.
+	/// How a renderer casts shadows: if any material it's drawn with does, as the engine takes a model whole (the game asks each
+	/// surface), and never with a <c>noshadows</c> key (gamex86.dll 0x10020bbc for a model; idLight reads the same key for its
+	/// light). What's drawn invisible (a material with neither a declaration nor an image) casts none.
 	/// </summary>
-	bool CastsShadows( string material ) => Decls.FindMaterial( material ) is { CastsShadows: true };
+	internal static ModelRenderer.ShadowRenderType ShadowsOf( IdTech4Mount mount, ModelRenderer renderer, string noShadows, bool twoSided ) =>
+		ShadowsOf( Doom3EntityEvents.LeadingNumber( noShadows, true ) == 0
+			&& Doom3ShaderParms.MaterialsOf( renderer ).Any( x => x != mount.Invisible && Doom3ShaderParms.DeclOf( mount, x ) is not { CastsShadows: false } ), twoSided );
 
 	/// <summary>Whether players are stopped by what's made of a material.</summary>
 	/// <remarks>
@@ -1414,11 +1416,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// </remarks>
 	void BakeParms( MapEntity entity, GameObject go, ModelRenderer renderer )
 	{
-		if ( renderer.Model is not { } model || ParmsOf( entity ).Select( ( x, i ) => x == Expression.DefaultParm( i ) ).All( x => x ) )
+		if ( renderer.Model is null || ParmsOf( entity ).Select( ( x, i ) => x == Expression.DefaultParm( i ) ).All( x => x ) )
 			return;
-		var group = renderer.MaterialGroup;
-		var materials = string.IsNullOrEmpty( group ) || model.GetMaterialGroupIndex( group ) < 0 ? model.Materials.ToArray() : model.GetMaterials( group ).ToArray();
-		if ( materials.Any( x => Doom3ShaderParms.DeclOf( mount, x ) is { HasParms: true } ) && go.Components.Get<Doom3ShaderParms>() is null )
+		if ( Doom3ShaderParms.MaterialsOf( renderer ).Any( x => Doom3ShaderParms.DeclOf( mount, x ) is { HasParms: true } ) && go.Components.Get<Doom3ShaderParms>() is null )
 			go.AddComponent<Doom3ShaderParms>();
 	}
 
@@ -1454,12 +1454,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			// face, a light inside it lights both sides: fx/teleporter's lights/squareblast at func_door_161's origin (Alpha
 			// Labs 1; that door is a model, see AddModelEntity) lit the whole room in front of the shut door, which dhewm3
 			// leaves dark there.
-			if ( !isStatic && surfaces.Any( x => CastsShadows( x.Material ) ) )
-				renderer.RenderType = ShadowsOf( true, true );
+			renderer.RenderType = ShadowsOf( mount, renderer, entity.Get( "noshadows" ), !isStatic );
 		}
 		// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
 		if ( lastModel is not null )
-			AddLastChild( go, lastModel, last, null );
+			AddLastChild( go, lastModel, entity.Get( "noshadows" ), null );
 		if ( model?.Physics is not null )
 		{
 			bool isStaticCollider = !CollidesMoving( entity, spawnClass );
@@ -1544,7 +1543,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// What's animated is followed bone by bone: every such surface in the game's skinned meshes is moved by one joint.
 	/// Gives whether the model's own renderer has to leave those surfaces out (<see cref="MeshBuilder.GroupWithoutLast"/>).
 	/// </summary>
-	bool AddLast( GameObject go, ModelRenderer renderer, string path, bool isSkinned )
+	bool AddLast( GameObject go, ModelRenderer renderer, string path, bool isSkinned, string noShadows )
 	{
 		if ( !isSkinned )
 		{
@@ -1556,7 +1555,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				brushModels[name] = model = BuildModel( $"{prefix}/{name}", last, null, MapBatches.Everywhere );
 			if ( model is null )
 				return false;
-			AddLastChild( go, model, last, null );
+			AddLastChild( go, model, noShadows, null );
 			return true;
 		}
 
@@ -1592,7 +1591,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 			if ( model is null )
 				continue;
-			var child = AddLastChild( go, model, group, go.WorldTransform.ToWorld( joint.Pose ) );
+			var child = AddLastChild( go, model, noShadows, go.WorldTransform.ToWorld( joint.Pose ) );
 			var follower = child.AddComponent<Doom3BoneFollower>();
 			follower.Source = skinned;
 			follower.Bone = joint.Name;
@@ -1614,7 +1613,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		: ModelRenderer.ShadowRenderType.On;
 
 	/// <summary>An object that draws a model of what's drawn last, under what it's part of.</summary>
-	GameObject AddLastChild( GameObject parent, Model model, IEnumerable<Surface3D> surfaces, Transform? world )
+	GameObject AddLastChild( GameObject parent, Model model, string noShadows, Transform? world )
 	{
 		var child = new GameObject( parent, true, "post process" );
 		child.Tags.Add( Doom3FogLights.DrawnLastTag );
@@ -1622,8 +1621,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			child.WorldTransform = transform;
 		var renderer = child.AddComponent<ModelRenderer>();
 		renderer.Model = model;
-		if ( !surfaces.Any( x => CastsShadows( x.Material ) ) )
-			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		renderer.RenderType = ShadowsOf( mount, renderer, noShadows, false );
 		return child;
 	}
 
@@ -1746,7 +1744,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			if ( !brushModels.TryGetValue( restName, out var restModel ) )
 				brushModels[restName] = restModel = BuildModel( $"{prefix}/{restName}", rest, null );
 			if ( restModel is not null )
-				go.AddComponent<ModelRenderer>().Model = restModel;
+			{
+				var drawn = go.AddComponent<ModelRenderer>();
+				drawn.Model = restModel;
+				drawn.RenderType = ShadowsOf( mount, drawn, value( "noshadows" ), false );
+			}
 		}
 		else if ( found.IsSkinned )
 		{
@@ -1768,15 +1770,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var group = DeclName.Normalize( skin );
 			renderer.MaterialGroup = group.StartsWith( "skins/" ) ? group["skins/".Length..] : group;
 		}
-		if ( renderer is not null && AddLast( go, renderer, found.Path, found.IsSkinned ) )
+		if ( renderer is not null && AddLast( go, renderer, found.Path, found.IsSkinned, value( "noshadows" ) ) )
 			renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( renderer.MaterialGroup );
 		if ( renderer is not null )
 			BakeParms( entity, go, renderer );
 		// A model that moves casts from both faces, as a moving brush entity does (see AddBrushEntity): func_door_161 is
 		// models/mapobjects/doors/jumbodoor/jumbodoortop.lwo, and fx/teleporter's light at its origin lit the room in front.
 		// Not props that roll around, nor characters.
-		if ( renderer is not null && !isStatic && !isPhysics && !found.IsSkinned && renderer.RenderType == ModelRenderer.ShadowRenderType.On )
-			renderer.RenderType = ShadowsOf( true, true );
+		if ( renderer is not null )
+			renderer.RenderType = ShadowsOf( mount, renderer, value( "noshadows" ), !isStatic && !isPhysics && !found.IsSkinned );
 
 		// Characters and items don't collide with players in a way that the engine's models could.
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) )
@@ -1891,19 +1893,20 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// Its colour as Doom3Light works it out in play (the light stage's colour with the light's parms), so that the
 		// editor's view and play agree (a flicker shows as it is at time 0 until play works it out each frame).
 		var spawnParms = Doom3Light.SpawnParms( entity.Get );
-		var lightStage = Doom3Light.LightStage( Decls.FindDeclaredMaterial( material?.Name ?? "" ) );
+		var (lightStage, secondStage) = Doom3Light.StagesOn( Doom3Light.LightStages( Decls.FindDeclaredMaterial( material?.Name ?? "" ) ), 0, spawnParms );
 		var color = Doom3Light.StageColor( lightStage, 0, spawnParms );
 		light.LightColor = new Color( Linear( color.x ), Linear( color.y ), Linear( color.z ) );
 		// Ambient lights cast none in the game, as fog and blend lights don't.
 		light.Shadows = kind == LightKind.Normal && !entity.Bool( "noshadows" );
 		// Soft shadows, the engine's default, by choice: the game's stencil shadows are sharp-edged, and hard ones came closer to
 		// its pictures (11 of 13 compared).
-		var (image, falloff) = RecordImages( material, isProjected );
+		var (image, falloff) = RecordImages( mount, material, isProjected, kept, lightStage );
 		var (matrixS, matrixT) = Doom3LightRecord.MatrixOf( lightStage, 0, spawnParms );
 		int repeat = Doom3LightRecord.RepeatOf( lightStage, material );
 		// What it's bound to may move it, and a light stage's texture matrix may move its image (lights/fanblade3's turns with
-		// the time and parms 3 and 4), so those have a record that follows them.
-		if ( MasterOf( entity ) is not null || lightStage is not null && !lightStage.Matrix.IsIdentity )
+		// the time and parms 3 and 4), so those have a record that follows them, as do those that light with two stages, whose
+		// second colour is in the record.
+		if ( MasterOf( entity ) is not null || secondStage is not null || lightStage is not null && !lightStage.Matrix.IsIdentity )
 		{
 			var record = go.AddComponent<Doom3LightRecord>();
 			(record.S, record.T, record.Q, record.Falloff) = (planes.S, planes.T, planes.Q, planes.Falloff);
@@ -1914,6 +1917,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			record.Origin = go.WorldTransform.PointToLocal( lightOrigin );
 			record.Parallel = parallel;
 			(record.MatrixS, record.MatrixT, record.Repeat) = (matrixS, matrixT, repeat);
+			var (secondS, secondT) = Doom3LightRecord.MatrixOf( secondStage, 0, spawnParms );
+			record.SetSecond( secondStage, material, LightImage( mount, secondStage?.Image, kept ), secondStage is null ? Vector3.Zero : Doom3Light.StageColor( secondStage, 0, spawnParms ), secondS, secondT );
 		}
 		else
 		{
@@ -1999,16 +2004,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>A light's color as the engine takes it, which the game doubles by default (<c>r_lightScale 2</c>).</summary>
 	internal static float Linear( float value ) => MathF.Pow( Math.Max( value, 0 ) * LightScale, Gamma );
 
-	/// <summary>A light's projected and falloff images, kept for as long as the map is.</summary>
-	(Texture Image, Texture Falloff) RecordImages( MaterialDecl material, bool isProjected ) => RecordImages( mount, material, isProjected, kept );
-
 	/// <summary>
 	/// A light's projected and falloff images, added to <paramref name="kept"/> if that's given: when the map is built, and
-	/// when a light's material changes at run time (<see cref="Doom3Light"/>).
+	/// when a light's material changes at run time (<see cref="Doom3Light"/>). The projected one is the material's first
+	/// unless <paramref name="stage"/> says which.
 	/// </summary>
-	internal static (Texture Image, Texture Falloff) RecordImages( IdTech4Mount mount, MaterialDecl material, bool isProjected, List<Resource> kept )
+	internal static (Texture Image, Texture Falloff) RecordImages( IdTech4Mount mount, MaterialDecl material, bool isProjected, List<Resource> kept, MaterialStage stage = null )
 	{
-		var image = LightImage( mount, material?.Stages.FirstOrDefault( x => x.Image is not null )?.Image, kept );
+		var image = LightImage( mount, (stage ?? material?.Stages.FirstOrDefault( x => x.Image is not null ))?.Image, kept );
 		// What has none falls off as the default light of its kind does.
 		var falloffProgram = material?.FalloffImage
 			?? mount.Decls.FindMaterial( isProjected ? "lights/defaultprojectedlight" : "lights/defaultpointlight" )?.FalloffImage;
@@ -2031,7 +2034,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>The texture of a light's image, kept for as long as the map is, or null to light as if it were white.</summary>
-	static Texture LightImage( IdTech4Mount mount, ImageProgram program, List<Resource> kept )
+	internal static Texture LightImage( IdTech4Mount mount, ImageProgram program, List<Resource> kept )
 	{
 		if ( program is null )
 			return null;

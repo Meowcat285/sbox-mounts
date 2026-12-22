@@ -638,6 +638,9 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 		float3 diffuseColor = light.IsDiffuseEnabled() ? 1.0 : 0.0;
 		float3 specularColor = light.IsSpecularEnabled() ? 1.0 : 0.0;
 		float3 lit;
+		// What a second stage of the light's material lights with, drawn and clamped on its own as the first is
+		bool hasSecond = false;
+		float3 litSecond = 0;
 		float3 toLightTs;
 
 		int record;
@@ -681,6 +684,17 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 			float3 falloff = LightImage( (int)images.y, float2( f, 0.5 ), float2( dot( vPositionDdx, planeFalloff.xyz ), 0 ), float2( dot( vPositionDdy, planeFalloff.xyz ), 0 ), 1 );
 
 			lit = projected * falloff * LightToGamma( light.Color );
+			hasSecond = matrixT.w > 0.5;
+			if ( hasSecond )
+			{
+				float4 second = data.Load( int3( 8, 0, 0 ) );
+				float4 secondS = data.Load( int3( 9, 0, 0 ) );
+				float4 secondT = data.Load( int3( 10, 0, 0 ) );
+				float2 secondUv = float2( dot( secondS.xyz, float3( st, 1.0 ) ), dot( secondT.xyz, float3( st, 1.0 ) ) );
+				float2 secondDdx = float2( dot( secondS.xy, stDdx ), dot( secondT.xy, stDdx ) );
+				float2 secondDdy = float2( dot( secondS.xy, stDdy ), dot( secondT.xy, stDdy ) );
+				litSecond = LightImage( (int)second.w, secondUv, secondDdx, secondDdy, (int)secondS.w ) * falloff * second.rgb;
+			}
 			// Ambient lights bind a cube of one colour where the light's direction would be (Doom3.exe's _ambient)
 			if ( images.z > 0.5 ) toLightTs = float3( 0.5, 0.115, 0.8925 ) * 2.0 - 1.0;
 			else toLightTs = normalize( float3( dot( vTangentUWs, vToLightWs ), dot( vTangentVWs, vToLightWs ), dot( vNormalWs, vToLightWs ) ) );
@@ -705,11 +719,17 @@ float3 LightLayers( float3 vPositionWs, float4 vPositionSs, float3 vNormalWs, fl
 		float3 sum = Interact( layer0, toLightTs, halfTs, lit, diffuseColor, specularColor );
 		if ( twoLayers )
 			sum += Interact( layer1, toLightTs, halfTs, lit, diffuseColor, specularColor );
+		if ( hasSecond )
+		{
+			sum += Interact( layer0, toLightTs, halfTs, litSecond, diffuseColor, specularColor );
+			if ( twoLayers )
+				sum += Interact( layer1, toLightTs, halfTs, litSecond, diffuseColor, specularColor );
+		}
 
 		float visibility = LightShadow::Visibility( light, vPositionWs, vReceiverNormalWs, vPositionSs.xy, 1.0 );
 		total += sum * visibility;
 		if ( ToolsVis::WantsToolsVis() )
-			AddToolsLight( layer0, toLightTs, halfTs, lit, diffuseColor, specularColor, visibility, diffuseLight, specularLight );
+			AddToolsLight( layer0, toLightTs, halfTs, lit + litSecond, diffuseColor, specularColor, visibility, diffuseLight, specularLight );
 	}
 
 	// The engine's sun, which the game hasn't got, lit the same way

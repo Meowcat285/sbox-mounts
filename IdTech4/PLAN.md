@@ -6316,6 +6316,34 @@ Scope decided by the user during the package: do what the other mounts do, don't
 - An NPC with other weapons (pistol, chaingun, plasma gun, rocket launcher).
 - Berserk that a base weapon was made to give isn't kept by a save: only a held RoE artifact brings powers back. Unchanged.
 
+### Visible defects V3: light stages, noShadows models, decls in def files, unclosed decls, particle boxes (review findings 9, 11, 17, 18, 22) (2026-12-22; committed)
+
+**Changed**
+- Light stages (`Doom3Light.StagesOn`): a light lights with the stages whose `if` is on, at most two at once, worked out again whenever the light is drawn again. A second stage goes in three more texels of the light's record (8 to 11). The shader reads them only when the record's spare value says so and adds that stage as an interaction of its own, clamped by itself. Fx, projectile, flashlight and muzzle flash lights keep the first stage: none of their materials has two.
+- Shadows (`MapBuilder.ShadowsOf`): one rule, by the materials a renderer is really drawn with and the `noshadows` key. Used for areas, brush and model entities, what's drawn last, `setModel`, broken lights and weapon prefabs. The batches keep their split by material.
+- Decls: one table of folder, extension and default type in the game's order. Every file may declare every type; the first definition of a name wins. A decl still open at the end of its file is kept.
+- Particle boxes (`ParticleSim.Bounds`): each sampled particle with its own reach, quad corners and trail included. World gravity is added in the world (`ParticleSim.Fall`), so a turned emitter's box goes the right way.
+
+**The original**
+- dhewm3 light dumps: both stages of lights/twopass, rotate and fanlightgrate are enabled; with parm 7 at 1, squarelight_breakable's first is off and its second on. A light that breaks stops its sound, and a sound-driven stage goes black.
+- Shadows are decided per surface. `noshadows` is read for the model (gamex86.dll 0x10020bbc) and the light (0x1004dcbb).
+- Doom3.exe 0x435180 reads any type in any folder, first definition wins, and ignores a missing last brace. dhewm3 lists the four asteroid fx, berneche_audio_1, erebus5_gibson_email_3 and fx/hellportal1.
+- **The original's particle boxes are too small as well** (0x43ba20-0x43bc74: no trail, no quad corners, gravity as if the emitter weren't turned). dhewm3 doesn't draw e6_dustfall (erebus6) or commo2_falldust (commoutside) from views where 43 to 67% of their particles would be on screen, and draws them once the old box is in view. The mount now draws them there.
+
+**Verified**
+- Decls old against new, both games: nothing lost or changed. Added: base 1 audio, 1 particle, 19 sounds; RoE 1 audio, 1 email, 5 fx, 1 particle, 19 sounds. Parse time, three alternated runs: base 228-263 before, 220-258 ms after; RoE 269-311 and 262-280.
+- Boxes against 4000 simulated particles a stage: too small base 853 of 1338 before, 2 of 1339 after; RoE 1209 of 1840 and 6 of 1841. Mean edge 498 to 563 and 491 to 565 units.
+- Renderers that cast though no material does, or despite the key: alphalabs2 201 and 8, admin 129 and 16, hell 66 and 0; after, 0 in all three and in erebus2.
+- Pictures at dhewm3's cameras, mean difference before and after: light_4704 3.2 to 2.3; light_2899 8.0 to 2.9-5.7 (it flickers; black before); cage light_4632 1.46 to 1.41 (its cage no longer shades the wall). light_555 mixed: closer in two views, further in one.
+- Host, client and late joiner: a broken light's stage and model, RoE's asteroids.
+- Frame time, alternated: alphalabs1 CPU 5.5 and 10.5 ms with, 7.1 and 10.8 without; hell 3.5 and 3.6 with, 3.7 and 3.8 without, GPU 1.4 against 1.3. The PC was in use.
+
+**Not verified**
+- Found, not fixed: a cage light's glass is white where dhewm3 tints it with the light's colour (light_4632, light_3771), before and after.
+- lights/tw_scan_1 (13 RoE multiplayer lights): the second stage is in the record, but no picture shows the light. That fix came after the multiplayer and frame time runs.
+- Saves with a two-stage or broken light; `setModel`'s shadows in play; the sounds the def files add.
+- Mixed models: the engine takes a model whole, so one with a casting material casts with all of them.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

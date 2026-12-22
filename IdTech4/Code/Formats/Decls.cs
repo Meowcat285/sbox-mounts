@@ -392,112 +392,66 @@ public sealed class Decls
 	/// <summary>How many were declared more than once.</summary>
 	public int Duplicates { get; private set; }
 
+	/// <summary>
+	/// The folders decls are in and what those that don't name their type are, in the order the game reads them: Doom3.exe's own
+	/// (0x436ad0), then those gamex86.dll adds (0x1003dabd). A file may declare any type by naming it, so each is read for all of
+	/// them, and the first definition of a name is the one that's kept (0x435180, "previously defined at").
+	/// </summary>
+	static readonly (string Folder, string Extension, string Type)[] sources =
+	[
+		("materials", ".mtr", "material"),
+		("skins", ".skin", "skin"),
+		("sound", ".sndshd", "sound"),
+		("def", ".def", "entitydef"),
+		("fx", ".fx", "fx"),
+		("particles", ".prt", "particle"),
+		("af", ".af", "articulatedfigure"),
+		("newpdas", ".pda", "pda"),
+	];
+
 	public Decls( GameFiles files )
 	{
 		this.files = files;
 
-		// Those in other files can be used before they're declared.
-		foreach ( var path in files.In( "materials", ".mtr" ) )
-			ReadFile( path, "material", ( type, name, lexer ) =>
-			{
-				if ( type == "table" && !tables.ContainsKey( name ) ) tables[name] = Table.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.In( "materials", ".mtr" ) )
-			ReadFile( path, "material", ( type, name, lexer ) =>
-			{
-				if ( type == "material" && !Has( materials, name ) )
-				{
-					var material = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
-					AddMaterial( material );
-					materialSources[material.Name] = path;
-				}
-				else if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		// Particle files declare materials and tables of their own (particles/weapons.prt's muzzleSmokePuff), besides the
-		// particle systems. The game reads every decl file for every type; the .mtr ones are kept first here.
-		foreach ( var path in files.In( "particles", ".prt" ) )
-			ReadFile( path, "particle", ( type, name, lexer ) =>
-			{
-				if ( type == "table" && !tables.ContainsKey( name ) ) tables[name] = Table.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.In( "particles", ".prt" ) )
-			ReadFile( path, "particle", ( type, name, lexer ) =>
-			{
-				if ( type == "material" && !Has( materials, name ) )
-				{
-					var material = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
-					AddMaterial( material );
-					materialSources[material.Name] = path;
-				}
-				else if ( type == "particle" && !Has( particles, name ) )
-				{
-					particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
-					particleSources[name] = path;
-				}
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.In( "skins", ".skin" ) )
-			ReadFile( path, "skin", ( type, name, lexer ) =>
-			{
-				if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.In( "def", ".def" ) )
-			ReadFile( path, "entitydef", ( type, name, lexer ) =>
-			{
-				if ( type == "model" && !Has( models, name ) ) { models[name] = ModelDecl.Parse( name, lexer ); modelSources[name] = path; }
-				else if ( type == "entitydef" && !Has( entities, name ) ) { entities[name] = EntityDecl.Parse( name, lexer ); entitySources[name] = path; }
-				else if ( type == "mapdef" && !Has( maps, name ) ) maps[name] = EntityDecl.Parse( name, lexer );
-				// Particle systems in def files, after those of particles/: def/weapon_plasmagun.def's plasmaimpact (the plasma
-				// gun's model_detonate, which dhewm3 draws where a bolt hits) and def/johnc.def's particleSurfaceParticle
-				else if ( type == "particle" && !Has( particles, name ) ) { particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ); particleSources[name] = path; }
-				// Materials in def files, after those of materials/ and particles/: def/weapon_flashlight.def alone declares the
-				// flashlight's light (lights/flashlight5, `rgb bathroomtable[ time * .05 ] * parm3`, falloff lights/flashoff,
-				// which dhewm3's light dump shows on the flashlight) and its view model's beam, bulb and flares
-				else if ( type == "material" && !Has( materials, name ) )
-				{
-					var material = MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
-					AddMaterial( material );
-					materialSources[material.Name] = path;
-				}
-				// Skins in def files, after those of materials/ and skins/: the flashlight's skin_on/skin_off (its script's
-				// setSkin, which hides the beam, bulb and flares while it's off), the hand grenade's nade.skin, RoE's
-				// artifact_normal.skin, and the maps' and monsters' (about 80 in all, two also declared elsewhere)
-				else if ( type == "skin" && !Has( skins, name ) ) skins[name] = SkinDecl.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.In( "sound", ".sndshd" ) )
-			ReadFile( path, "sound", ( type, name, lexer ) =>
-			{
-				if ( type == "sound" && !Has( sounds, name ) ) { sounds[name] = SoundShaderDecl.Parse( name, lexer ); soundSources[name] = path; }
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.InTree( "fx", ".fx" ) )
-			ReadFile( path, "fx", ( type, name, lexer ) =>
-			{
-				var key = DeclName.Normalize( name );
-				if ( type == "fx" && !Has( fxs, key ) ) fxs[key] = FxDecl.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		foreach ( var path in files.In( "af", ".af" ) )
-			ReadFile( path, "articulatedfigure", ( type, name, lexer ) =>
-			{
-				if ( type == "articulatedfigure" && !Has( figures, name ) ) figures[name] = ArticulatedFigure.Parse( name, lexer );
-				else Skip( lexer );
-			} );
-		// The PDA screen's contents: the base game declares them in newpdas/*.pda.
-		foreach ( var path in files.In( "newpdas", ".pda" ) )
-			ReadFile( path, "pda", ( type, name, lexer ) =>
-			{
-				if ( type == "pda" && !Has( pdas, name ) ) pdas[name] = PdaDecls.ParsePda( name, lexer );
-				else if ( type == "email" && !Has( emails, name ) ) emails[name] = PdaDecls.ParseEmail( name, lexer );
-				else if ( type == "audio" && !Has( audios, name ) ) audios[name] = PdaDecls.ParseAudio( name, lexer );
-				else if ( type == "video" && !Has( videos, name ) ) videos[name] = PdaDecls.ParseVideo( name, lexer );
-				else Skip( lexer );
-			} );
+		var declared = new List<(string Path, string Type, string Name, string Body)>();
+		foreach ( var (folder, extension, type) in sources )
+			foreach ( var path in files.In( folder, extension ) )
+				ReadFile( path, type, declared );
+
+		// What reads a table can come before it.
+		foreach ( var (path, type, name, body) in declared )
+			if ( type == "table" )
+				Read( path, name, () => tables.TryAdd( DeclName.Normalize( name ), Table.Parse( DeclName.Normalize( name ), new Lexer( body ) ) ) );
+		foreach ( var (path, type, name, body) in declared )
+			if ( type != "table" )
+				Read( path, name, () => Declare( path, type, name, new Lexer( body ) ) );
+	}
+
+	void Declare( string path, string type, string name, Lexer lexer )
+	{
+		name = type is "material" or "skin" ? DeclName.Normalize( name ) : name.ToLowerInvariant();
+		switch ( type )
+		{
+			case "material" when !Has( materials, name ):
+				AddMaterial( MaterialDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) ) );
+				materialSources[name] = path;
+				break;
+			case "skin" when !Has( skins, name ): skins[name] = SkinDecl.Parse( name, lexer ); break;
+			case "sound" when !Has( sounds, name ): sounds[name] = SoundShaderDecl.Parse( name, lexer ); soundSources[name] = path; break;
+			case "model" when !Has( models, name ): models[name] = ModelDecl.Parse( name, lexer ); modelSources[name] = path; break;
+			case "entitydef" when !Has( entities, name ): entities[name] = EntityDecl.Parse( name, lexer ); entitySources[name] = path; break;
+			case "mapdef" when !Has( maps, name ): maps[name] = EntityDecl.Parse( name, lexer ); break;
+			case "fx" when !Has( fxs, DeclName.Normalize( name ) ): fxs[DeclName.Normalize( name )] = FxDecl.Parse( name, lexer ); break;
+			case "particle" when !Has( particles, name ):
+				particles[name] = ParticleDecl.Parse( name, lexer, x => tables.GetValueOrDefault( x ) );
+				particleSources[name] = path;
+				break;
+			case "articulatedfigure" when !Has( figures, name ): figures[name] = ArticulatedFigure.Parse( name, lexer ); break;
+			case "pda" when !Has( pdas, name ): pdas[name] = PdaDecls.ParsePda( name, lexer ); break;
+			case "email" when !Has( emails, name ): emails[name] = PdaDecls.ParseEmail( name, lexer ); break;
+			case "audio" when !Has( audios, name ): audios[name] = PdaDecls.ParseAudio( name, lexer ); break;
+			case "video" when !Has( videos, name ): videos[name] = PdaDecls.ParseVideo( name, lexer ); break;
+		}
 	}
 
 	readonly Dictionary<string, PdaDecl> pdas = [];
@@ -519,50 +473,37 @@ public sealed class Decls
 		return true;
 	}
 
-	static void Skip( Lexer lexer )
+	/// <summary>The declarations of a file. Those that don't say what they are have the file's own type.</summary>
+	void ReadFile( string path, string defaultType, List<(string Path, string Type, string Name, string Body)> declared ) => Read( path, null, () =>
 	{
-		lexer.Expect( "{" );
-		lexer.SkipBlock();
-	}
+		foreach ( var (header, body) in SplitDecls( files.ReadText( path ).TrimEnd( '\0' ) ) )
+			if ( header.Length > 0 )
+				declared.Add( (path, header.Length > 1 ? header[0].ToLowerInvariant() : defaultType, header[^1], body) );
+	} );
 
-	/// <summary>Read the declarations of a file. Those that don't say what they are have the file's own type.</summary>
 	/// <remarks>
 	/// Whatever one declaration (or one file) throws is put in <see cref="Errors"/> and the rest are read: any exception, not
 	/// only the parse errors the readers throw on purpose, since one unexpected one (a number that doesn't parse, a key
 	/// missing) would otherwise abort the whole mount.
 	/// </remarks>
-	void ReadFile( string path, string defaultType, Action<string, string, Lexer> read )
+	void Read( string path, string name, Action read )
 	{
-		string text;
-		List<(string[] Header, string Body)> decls;
 		try
 		{
-			text = files.ReadText( path ).TrimEnd( '\0' );
-			decls = SplitDecls( text ).ToList();
+			read();
 		}
 		catch ( Exception ex )
 		{
-			errors.Add( $"{path}: {ex.Message}" );
-			return;
-		}
-		foreach ( var (header, body) in decls )
-		{
-			var type = header.Length > 1 ? header[0].ToLowerInvariant() : defaultType;
-			if ( header.Length == 0 )
-				continue;
-			var name = header[^1];
-			try
-			{
-				read( type, type is "material" or "table" or "skin" ? DeclName.Normalize( name ) : name.ToLowerInvariant(), new Lexer( body ) );
-			}
-			catch ( Exception ex )
-			{
-				errors.Add( ex is InvalidDataException or IndexOutOfRangeException ? $"{path}: {name}: {ex.Message}" : $"{path}: {name}: {ex.GetType().Name}: {ex.Message}" );
-			}
+			var where = name is null ? path : $"{path}: {name}";
+			errors.Add( ex is InvalidDataException or IndexOutOfRangeException ? $"{where}: {ex.Message}" : $"{where}: {ex.GetType().Name}: {ex.Message}" );
 		}
 	}
 
-	/// <summary>Splits text up by its outermost braces, so that those that can't be read only affect themselves.</summary>
+	/// <summary>
+	/// Splits text up by its outermost braces, so that those that can't be read only affect themselves. One that's still open
+	/// at the end of the text goes up to there, as in the game, and gets the braces it lacks (dhewm3 lists and reads the three
+	/// there are: mc1_berneche.pda's audio log, erebus5_gibson.pda's last email and hellportal.fx).
+	/// </summary>
 	static IEnumerable<(string[] Header, string Body)> SplitDecls( string text )
 	{
 		int headerStart = 0, bodyStart = 0, depth = 0;
@@ -588,12 +529,19 @@ public sealed class Decls
 			}
 			else if ( c == '}' && depth > 0 && --depth == 0 )
 			{
-				var header = new Lexer( text[headerStart..bodyStart] );
-				var words = new List<string>();
-				while ( !header.AtEnd ) words.Add( header.Next().Text );
-				yield return (words.ToArray(), text[bodyStart..(i + 1)]);
+				yield return (Words( text[headerStart..bodyStart] ), text[bodyStart..(i + 1)]);
 				headerStart = i + 1;
 			}
+		}
+		if ( depth > 0 )
+			yield return (Words( text[headerStart..bodyStart] ), $"{text[bodyStart..]}\n{new string( '}', depth )}");
+
+		static string[] Words( string text )
+		{
+			var header = new Lexer( text );
+			var words = new List<string>();
+			while ( !header.AtEnd ) words.Add( header.Next().Text );
+			return words.ToArray();
 		}
 	}
 

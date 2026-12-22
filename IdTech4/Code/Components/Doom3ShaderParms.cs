@@ -449,9 +449,8 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 		if ( model is null )
 			return;
 		// A skin's materials are the group's, index for index.
-		var group = renderer.MaterialGroup;
-		var materials = string.IsNullOrEmpty( group ) || model.GetMaterialGroupIndex( group ) < 0 ? model.Materials.ToArray() : model.GetMaterials( group ).ToArray();
-		for ( int i = 0; i < materials.Length && i < entry.Materials.Length; i++ )
+		var materials = MaterialsOf( renderer );
+		for ( int i = 0; i < materials.Count && i < entry.Materials.Length; i++ )
 		{
 			if ( DeclOf( mount, materials[i] ) is not { HasParms: true } declared )
 				continue;
@@ -465,6 +464,15 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 			else if ( current.Update( mount, declared, values, offset ) )
 				renderer.Materials.SetOverride( i, current.Material );
 		}
+	}
+
+	/// <summary>The materials a renderer's model is drawn with: those of its material group, if it has one that the model knows.</summary>
+	internal static IReadOnlyList<Material> MaterialsOf( ModelRenderer renderer )
+	{
+		if ( renderer.Model is not { } model )
+			return [];
+		var group = renderer.MaterialGroup;
+		return string.IsNullOrEmpty( group ) || model.GetMaterialGroupIndex( group ) < 0 ? model.Materials.ToArray() : model.GetMaterials( group ).ToArray();
 	}
 
 	/// <summary>
