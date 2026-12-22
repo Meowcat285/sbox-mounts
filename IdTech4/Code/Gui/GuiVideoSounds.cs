@@ -56,6 +56,8 @@ public sealed class GuiVideoSounds
 			{
 				handle.Position = position;
 				handle.Volume = volume;
+				// None in the game (see SoundShaderLoader), and it would run out of step with the picture.
+				handle.DopplerScale = 0;
 			}
 		}
 

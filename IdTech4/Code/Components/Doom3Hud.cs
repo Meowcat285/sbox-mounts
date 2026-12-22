@@ -123,7 +123,9 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		if ( scripts.FirstWorld is null && gui is null && !failed )
 			return;
 		using var _ = ScopeUpdate.Start();
-		if ( Ready() is not { } resources )
+		var resources = Ready();
+		UpdateFade();
+		if ( resources is null )
 			return;
 
 		int now = scripts.GameTime;
@@ -219,6 +221,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		tipHideAt = -1;
 		waitingTips.Clear();
 		StopRadio();
+		EndFade();
 	}
 
 	// ---- Drawing
@@ -265,6 +268,8 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	{
 		if ( gui is null )
 			return;
+		// It rests here while nothing is up, where the game draws it every frame: what the event starts begins now.
+		gui.Tick( Time.Now * 1000 );
 		gui.NamedEvent( name );
 		changed = true;
 		// Long enough for every timeline these start (animObjDown waits for objdone, then runs 600 ms).
@@ -276,6 +281,74 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	{
 		if ( mount is not null && command.Name == "localsound" && command.Arguments.FirstOrDefault() is { } shader && mount.FindSound( shader ) is { } sound )
 			Doom3Pda.PlayLocal( sound );
+	}
+
+	// ---- Fades
+
+	/// <summary>The screen over which a fade is drawn, while there's one.</summary>
+	GameObject fadeScreen;
+	Panel fadePanel;
+	Vector4 fadeFrom, fadeTo;
+	float fadeStart, fadeSeconds;
+
+	/// <summary>
+	/// A map script fading the screen (sys.fadeOut and sys.fadeIn), over everything: the view, the HUD and the PDA. From
+	/// dhewm3's captures: the colour and how much of it there is go straight from what's on the screen to
+	/// <paramref name="color"/> and <paramref name="alpha"/>; with nothing on it, from black that's as far from there as can
+	/// be, so a fade in starts out black though nothing had faded out. That's also what a player gets who joined or loaded
+	/// after the fade out: they see the view until the fade in.
+	/// </summary>
+	void Fade( Vector3 color, float alpha, float seconds )
+	{
+		if ( Ready() is null )
+			return;
+		var now = FadeNow;
+		fadeFrom = fadeScreen.IsValid() && now.w > 0 ? now : new Vector4( 0, 0, 0, 1 - alpha );
+		fadeTo = new Vector4( color.x, color.y, color.z, alpha );
+		fadeStart = Time.Now;
+		fadeSeconds = seconds;
+		UpdateFade();
+	}
+
+	Vector4 FadeNow => fadeSeconds <= 0 ? fadeTo : Vector4.Lerp( fadeFrom, fadeTo, Math.Clamp( (Time.Now - fadeStart) / fadeSeconds, 0, 1 ) );
+
+	void UpdateFade()
+	{
+		if ( fadeScreen is null && fadeTo.w <= 0 && fadeFrom.w <= 0 )
+			return;
+		var now = FadeNow;
+		if ( now.w <= 0 && fadeTo.w <= 0 )
+		{
+			EndFade();
+			return;
+		}
+		if ( !fadeScreen.IsValid() )
+		{
+			fadeScreen = new GameObject( true, "Doom 3 fade" );
+			fadeScreen.Flags |= GameObjectFlags.NotNetworked | GameObjectFlags.NotSaved | GameObjectFlags.Hidden;
+			var screenPanel = fadeScreen.AddComponent<ScreenPanel>();
+			// Over the PDA's screen (10000).
+			screenPanel.ZIndex = 11000;
+			fadePanel = new Panel();
+			fadePanel.Style.Position = PositionMode.Absolute;
+			fadePanel.Style.Left = fadePanel.Style.Top = 0;
+			fadePanel.Style.Width = fadePanel.Style.Height = Length.Percent( 100 );
+			fadePanel.Style.PointerEvents = PointerEvents.None;
+			screenPanel.GetPanel().AddChild( fadePanel );
+		}
+		// The game mixes what's on the screen as it's displayed, the UI in linear light. What alpha leaves as much of the view
+		// depends on how bright it is, as sRGB isn't a plain power: 1.8 is right for a level of 60 of 255, and Doom 3's views
+		// are dark. The games' scripts only fade to and from black; another colour would look stronger than there.
+		fadePanel.Style.BackgroundColor = new Color( now.x, now.y, now.z, 1 - MathF.Pow( 1 - Math.Clamp( now.w, 0, 1 ), 1.8f ) );
+	}
+
+	void EndFade()
+	{
+		if ( fadeScreen.IsValid() )
+			fadeScreen.Destroy();
+		fadeScreen = null;
+		fadePanel = null;
+		fadeFrom = fadeTo = default;
 	}
 
 	// ---- Air
@@ -493,6 +566,10 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	internal static void BroadcastObjective( bool complete, string title, string text, string shot ) =>
 		Here?.Objective( complete, title ?? "", text ?? "", shot ?? "" );
+
+	/// <summary>A map script's fade, for everyone's screen (see <see cref="Fade"/>).</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void BroadcastFade( Vector3 color, float alpha, float seconds ) => Here?.Fade( color, alpha, seconds );
 
 	/// <summary>A map's tip, for everyone's HUD.</summary>
 	[Rpc.Broadcast( NetFlags.HostOnly )]

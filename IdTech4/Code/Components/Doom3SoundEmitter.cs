@@ -568,6 +568,8 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 		// EAX, off by default (s_useEAXReverb 0).
 		handle.OcclusionEnabled = false;
 		handle.ReverbEnabled = false;
+		// As SoundShaderLoader's. It would also run the sound faster or slower than the game's clock, which it's kept to.
+		handle.DopplerScale = 0;
 		handle.Time = offset;
 		return handle;
 	}

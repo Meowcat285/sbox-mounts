@@ -6344,6 +6344,45 @@ Scope decided by the user during the package: do what the other mounts do, don't
 - Saves with a two-stage or broken light; `setModel`'s shadows in play; the sounds the def files add.
 - Mixed models: the engine takes a model whole, so one with a casting material casts with all of them.
 
+### Package V4: screen fades, generators, timeline commands, opening animations, Doppler, shared ammo, a game that is switched off (2026-12-22; committed)
+
+**Changed**
+- `sys.fadeOut` and `sys.fadeIn` (`Doom3Hud.Fade`): one host RPC, drawn by each player on a screen panel of its own over the view, HUD and PDA. `Doom3PowerScreen` only covers the view. A player who joins or loads after a fade out sees the view until the fade in, which starts from black.
+- RoE's `setAnimation` (`Doom3Entity.SetAnimation`): plays once and stays at the end. The name is the entity's `anim` key, so clients, late joiners and saves get it from the key sync. `MapLoader` poses an idAnimated whose `anim` is a single frame (11 power cell generators, one hellhole brick).
+- GUI events (`GuiInstance.Run`): one entry runs the GUI up to now, runs the event and gives every command. The host sends an empty one each frame while a player has the GUI focused (`Doom3Gui.RunFocused`), in its own view or not. Activate and Trigger set the time. The HUD ticks before a named event.
+- Doppler is off for sound shaders, emitters, pickup and air sounds, GUI videos.
+- `SharedAmmo` looks Doom 3's ammo up by path, which makes the engine read Doom 3 first.
+- `FindSound`, `FindSoundShader`, `FindSoundFile`, `FindProjectile`, `Doom3Holds.For` and `Doom3Particles.Build` give nothing when the game isn't mounted.
+- `Doom3ShaderParms` waits for its entity's mount and draws on the refresh that brings it.
+
+**The original**
+- Fades are linear in colour and alpha from what's on the screen; with nothing there, from black at 1 minus the target. They cover the HUD and PDA. Monorail: black 50 ms after the crash, fade in 4.900 s after the fade out, 8 s long.
+- A timeline's commands run when they're due only while a player has the GUI focused. Otherwise they're lost, not kept (dhewm3 and Doom3.exe).
+- `setAnimation` only names the animation; the entity's next trigger plays it. Every script triggers it in the same frame, so the mount plays it at once.
+- Doom3.exe never gives OpenAL a velocity.
+
+**Verified** (packaged build)
+- monorail `thud_crash`: fade in 4.87 s after the fade out (4.921 in an earlier run), 8.0 s long, linear. Host and client alike. A late joiner saw the view, then the fade in from black. Full fade leaves at most 1 of 255 over HUD and PDA.
+- Half fade against the wanted 0.5: 0.45 to 0.53 for levels 30 to 110, 0.30 and 0.36 for 8 to 30, 0.55 to 0.57 above.
+- erebus1's generators: spawn poses, closing and opening on host and client, the end pose for a late joiner and after a save's load.
+- powerout panels on alphalabs1: the beep at 1.5 to 1.6 s and the disconnect at 4.7 to 4.8 s; before, neither ran. Nothing after unfocus. With a client at the panel and the host not drawing it, each sound started once on both.
+- Objective notice opens over 0.2 s on host and client (one step before). The PDA's opening runs from its first frame, twice.
+- Doppler: flying past an emitter at 750 units/s, 1.184 s of sound in 1.189 s; 1.249 in 1.185 before.
+- RoE's double shotgun made first, both games unread: Doom 3's shells (its own before).
+- A client with both games off, host firing 8 weapons of each: no exceptions (68 log lines with one before, Doom 3's weapons only).
+- Save and load on monorail, erebus1 and alphalabs1; level changes alphalabs1 to delta2b, erebus1 to erebus2 (with a client), alphalabs1 to alphalabs2 and to mars_city1: no exceptions but the test clients' closed connections.
+- Build: 0 errors, 79 warnings.
+
+**Not verified**
+- The `Doom3ShaderParms` exception itself: not seen again. The cause is read from the code; a component started without a mount no longer throws and gets its parms on a refresh.
+- Most runs used earlier builds of this package. After them came one null check in particles and the GUI video line, and after the Doppler, ammo, objective and first panel runs also the fade's alpha curve. Checked on the final build: alphalabs1, a save and load, one level change. No in-map video has sound, so that line wasn't heard.
+- The PDA skip before the fix, fades by their real triggers, the other generators, the generators' own panels, frame time.
+
+**Found, not fixed**
+- `trigger_fade` (about 44 in base maps, 38 in RoE's) isn't drawn. The fade can carry it, but most belong to cutscenes the mount doesn't have.
+- The rest of idAnimated (189 entities).
+- `setGui` on a focused GUI leaves the new one inactive.
+
 ### Multiplayer rules for single-player content (decided with the user, 2026-12-20)
 
 The campaigns were made for one player. These rules say what the mount does with several players, wherever the game's content assumes one. Scope: base Doom 3 and Resurrection of Evil only, no mods, so each question is settled by what their content needs. The user said they may still change their mind on any of this.

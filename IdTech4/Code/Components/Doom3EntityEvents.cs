@@ -24,6 +24,9 @@ static class Doom3EntityEvents
 		} );
 		// 0x10141350: the global shader parms (see Doom3ScriptSystem.GlobalParms). The game has no event that reads them.
 		runtime.SetSystemNative( "setShaderParm", ( ref ScriptCall c ) => system.SetGlobalParm( (int)c.Float( 0 ), c.Float( 1 ) ) );
+		// Every player's screen goes to a colour, or from it back to the view. No script of the games calls fadeTo.
+		runtime.SetSystemNative( "fadeOut", static ( ref ScriptCall c ) => Doom3Hud.BroadcastFade( c.Vector( 0 ), 1, c.Float( 1 ) ) );
+		runtime.SetSystemNative( "fadeIn", static ( ref ScriptCall c ) => Doom3Hud.BroadcastFade( c.Vector( 0 ), 0, c.Float( 1 ) ) );
 
 		// idThread::Event_SpawnEntity (0x101411a0): the calling thread's spawn args with "classname" set, spawned
 		// (idGameLocal::SpawnEntityDef, 0x10038020), then cleared whatever happened. An unknown classname warns and gives
@@ -236,6 +239,11 @@ static class Doom3EntityEvents
 			// 0x1001f880
 			case "getEntityKey":
 				c.Return( Doom3ScriptSystem.Get( entity.Scene )?.Find( Value( entity, c.String( 0 ) ), go )?.Script );
+				return true;
+			// RoE's.
+			case "setAnimation" when entity.SpawnClass == "idAnimated":
+				Doom3EntitySync.SetKey( entity, "anim", c.String( 0 ) );
+				entity.SetAnimation( true );
 				return true;
 			// 0x1001cc30: spawnArgs.Set and nothing else.
 			case "setKey":

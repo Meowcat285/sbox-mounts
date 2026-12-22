@@ -83,7 +83,7 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 		DisposeDraws();
 		builtFor = Particle;
 		var game = Game;
-		decl = game?.Decls.FindParticle( Particle );
+		decl = game?.Decls?.FindParticle( Particle );
 		if ( decl is null )
 			return false;
 		localBounds = default;

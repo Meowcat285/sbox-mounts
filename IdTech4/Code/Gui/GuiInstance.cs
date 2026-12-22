@@ -175,14 +175,39 @@ public sealed class GuiInstance
 	/// <summary>The time materials are drawn at, in milliseconds, which goes on every frame between ticks.</summary>
 	public float DrawTime { get; private set; }
 
-	/// <summary>Runs it at a time in milliseconds. Gives whether it ran, which is at most every 16 ms, as in the game.</summary>
+	/// <summary>
+	/// Runs it at a time in milliseconds, to be drawn. Gives whether it ran, which is at most every 16 ms, as in the game.
+	/// Commands its scripts give then are lost, as in the game, which only takes those of an event (<see cref="Run"/>):
+	/// in dhewm3 a panel's timeline that nobody has focused gives its commands to no one, then or later.
+	/// </summary>
 	public bool Tick( float time )
+	{
+		bool ran = Advance( time );
+		commands.Clear();
+		return ran;
+	}
+
+	bool Advance( float time )
 	{
 		DrawTime = time;
 		if ( !Desktop.WouldTick( time ) )
 			return false;
 		Time = time;
 		return Desktop.Tick( time );
+	}
+
+	/// <summary>
+	/// An event at a time in milliseconds, from HandleEvent (0x53ea60, 0x54f520): it runs up to then first, so the event
+	/// meets the windows as they are now and what it starts begins now. With nothing to do, it's the event the game sends
+	/// each frame to a GUI that a player has focused, which is how a timeline's commands are carried out when they're due.
+	/// Gives the commands of both, the timelines' and the event's.
+	/// </summary>
+	public string Run( float time, Action action = null )
+	{
+		commands.Clear();
+		Advance( time );
+		action?.Invoke();
+		return TakeCommands();
 	}
 
 	/// <summary>
@@ -284,7 +309,9 @@ public sealed class GuiInstance
 	/// under it hear of it. A move of -2000 on either axis, which the game sends to put the cursor in the corner before
 	/// moving it to where the player looks, only moves it. Gives the commands the windows' scripts gave.
 	/// </summary>
-	public string MoveMouse( float dx, float dy )
+	public string MoveMouse( float time, float dx, float dy ) => Run( time, () => Move( dx, dy ) );
+
+	void Move( float dx, float dy )
 	{
 		CursorX = MathF.Max( CursorX + dx, 0 );
 		CursorY = MathF.Max( CursorY + dy, 0 );
@@ -292,19 +319,17 @@ public sealed class GuiInstance
 			dragged.DragScroller( CursorY );
 		else if ( dx != -2000 && dy != -2000 && Desktop.Visible[0] != 0 && (Desktop.Get( "noevents" )?[0] ?? 0) == 0 )
 			Desktop.RouteMouse( CursorX, CursorY );
-		return TakeCommands();
 	}
 
 	/// <summary>Puts the cursor at a point, as the game does each frame it's looked at: into the corner, then there.</summary>
-	public string MoveCursorTo( float x, float y )
+	public string MoveCursorTo( float time, float x, float y ) => Run( time, () =>
 	{
-		var first = MoveMouse( -2000, -2000 );
-		var second = MoveMouse( x, y );
-		return first.Length == 0 ? second : second.Length == 0 ? first : first + " ; " + second;
-	}
+		Move( -2000, -2000 );
+		Move( x, y );
+	} );
 
 	/// <summary>The first mouse button went down or up at the cursor. Gives the commands the windows' scripts gave.</summary>
-	public string MouseButton( bool down )
+	public string MouseButton( float time, bool down ) => Run( time, () =>
 	{
 		bool ran = false;
 		Dragging = null;
@@ -312,8 +337,7 @@ public sealed class GuiInstance
 		Focused = null;
 		Desktop.MouseButton( down, CursorX, CursorY, ref ran );
 		Focused ??= focused;
-		return TakeCommands();
-	}
+	} );
 
 	/// <summary>
 	/// The second mouse button went down at the cursor: the scroll bar of a list or edit field under the cursor moves a
@@ -345,10 +369,11 @@ public sealed class GuiInstance
 	/// 0x540dd0). <paramref name="ctrl"/>: a Ctrl key is held. Gives whether a window took it and the commands their
 	/// scripts gave.
 	/// </summary>
-	public (bool Taken, string Commands) Key( GuiKey key, bool ctrl = false )
+	public (bool Taken, string Commands) Key( float time, GuiKey key, bool ctrl = false )
 	{
-		bool taken = Focused is { } focused && focused.Visible[0] != 0 && focused.Key( key, ctrl );
-		return (taken, TakeCommands());
+		bool taken = false;
+		var given = Run( time, () => taken = Focused is { } focused && focused.Visible[0] != 0 && focused.Key( key, ctrl ) );
+		return (taken, given);
 	}
 
 	/// <summary>
@@ -359,10 +384,12 @@ public sealed class GuiInstance
 
 	/// <summary>
 	/// It gained or lost focus, from Activate (0x53f2d0): <c>onActivate</c> or <c>onDeactivate</c> runs in every window.
+	/// The game sets the GUI's time first but doesn't run it, so what they start begins at <paramref name="time"/>.
 	/// Gives the commands their scripts gave.
 	/// </summary>
-	public string Activate( bool active )
+	public string Activate( float time, bool active )
 	{
+		Time = time;
 		IsActive = active;
 		Desktop.Activate( active );
 		return TakeCommands();
@@ -370,15 +397,20 @@ public sealed class GuiInstance
 
 	/// <summary>
 	/// Its entity was triggered, from Trigger (0x53eba0): <c>onTrigger</c> runs in every window. The game doesn't carry out
-	/// commands given then, so they're dropped.
+	/// commands given then, so they're dropped. It sets the time as <see cref="Activate"/> does.
 	/// </summary>
-	public void Trigger()
+	public void Trigger( float time )
 	{
+		Time = time;
 		Desktop.Trigger();
 		TakeCommands();
 	}
 
-	/// <summary>A named event (<c>onNamedEvent</c>) for every window that has it. Gives the commands their scripts gave.</summary>
+	/// <summary>
+	/// A named event (<c>onNamedEvent</c>) for every window that has it. Gives the commands their scripts gave. The game
+	/// gives it no time (0x53eb80), so what it starts begins when the GUI last ran: one that's drawn every frame there but
+	/// rests here has to be ticked first.
+	/// </summary>
 	public string NamedEvent( string name )
 	{
 		Desktop.RunNamedEvent( name );

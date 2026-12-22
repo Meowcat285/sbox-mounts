@@ -194,6 +194,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 
 	protected override void OnUpdate()
 	{
+		RunFocused();
 		if ( failed || !Build() )
 			return;
 
@@ -235,6 +236,22 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 			else
 				sounds.Stop();
 		}
+	}
+
+	/// <summary>
+	/// On the host, each frame while a player has it focused, in the host's view or not: the event the game sends then, which
+	/// has a timeline's commands carried out when they're due (see <see cref="GuiInstance.Run"/>). Other machines' copies
+	/// run their timelines as they're drawn, and their commands go nowhere.
+	/// </summary>
+	void RunFocused()
+	{
+		if ( focusedBy.Count == 0 || !EnsureGui() )
+			return;
+		float before = Gui.Time;
+		var commands = Gui.Run( Now );
+		changed |= Gui.Time != before;
+		if ( !string.IsNullOrWhiteSpace( commands ) )
+			RunCommands( commands, focusedBy.First() );
 	}
 
 	/// <summary>
@@ -833,7 +850,7 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 				continue;
 			if ( kind == Doom3GuiEvent.Button )
 				gui.Apply( Doom3GuiEvent.Cursor, x, y, false, "", "", Guid.Empty );
-			gui.Apply( kind, x, y, on, name, "", Guid.Empty );
+			gui.Apply( kind, x, y, on, name, "", Guid.Empty, replayed: true );
 		}
 	}
 
@@ -860,8 +877,12 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 				OnHost( Doom3GuiEvent.State, 0, 0, false, key, value, by );
 	}
 
-	/// <summary>Runs an event on this machine's GUI. Gives the commands its scripts gave, which only the host carries out.</summary>
-	string Apply( Doom3GuiEvent kind, float x, float y, bool on, string name, string value, Guid by )
+	/// <summary>
+	/// Runs an event on this machine's GUI. Gives the commands its scripts gave, which only the host carries out. One that's
+	/// <paramref name="replayed"/> for a client that joined is long over: what an activation or a trigger starts begins when the
+	/// GUI last ran rather than now, so it's at its end by the next event.
+	/// </summary>
+	string Apply( Doom3GuiEvent kind, float x, float y, bool on, string name, string value, Guid by, bool replayed = false )
 	{
 		if ( kind == Doom3GuiEvent.File )
 		{
@@ -872,24 +893,19 @@ public sealed class Doom3Gui : Component, Component.ExecuteInEditor, IDoom3Saved
 			return "";
 		changed = true;
 		hearsLocalSounds = by == LocalConnection;
-		// A player who points at a GUI sees it, so on their machine it has run up to now (its onEvent, transitions and
-		// timeline), and their cursor and clicks meet the windows as they are. Another machine's copy only runs while it's in
-		// view there: the host's copy of comm1's lift screen still had its first button rects (set by onEvent from
-		// movestate), and a client's click missed. So it's run up to now first wherever it isn't being drawn.
-		if ( kind is Doom3GuiEvent.Cursor or Doom3GuiEvent.Button && !isShown )
-			Gui.Tick( Now );
+		float time = replayed ? Gui.Time : Now;
 		try
 		{
 			switch ( kind )
 			{
 				case Doom3GuiEvent.Cursor:
-					return Gui.MoveCursorTo( x, y );
+					return Gui.MoveCursorTo( Now, x, y );
 				case Doom3GuiEvent.Button:
-					return Gui.MouseButton( on );
+					return Gui.MouseButton( Now, on );
 				case Doom3GuiEvent.Activate:
-					return Gui.Activate( on );
+					return Gui.Activate( time, on );
 				case Doom3GuiEvent.Trigger:
-					Gui.Trigger();
+					Gui.Trigger( time );
 					return "";
 				case Doom3GuiEvent.Named:
 					return Gui.NamedEvent( name );

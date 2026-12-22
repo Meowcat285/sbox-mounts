@@ -34,8 +34,13 @@ public sealed class ResurrectionOfEvilMount : IdTech4Mount
 	/// belt 600), adding only <c>ammo_bloodstone</c>. So every name Doom 3 has is Doom 3's resource, and the two mounts' weapons
 	/// draw on one pool; only when Doom 3 isn't mounted are this mount's own used.
 	/// </summary>
+	/// <remarks>
+	/// The engine reads a mount that's on only when something of it is first asked for, so Doom 3 may not have been read when
+	/// a weapon of this one is made: looking its ammo up by path has it read then.
+	/// </remarks>
 	protected override BaseAmmoResource SharedAmmo( string type ) =>
-		Sandbox.Mounting.Directory.Get( "doom3" ) is IdTech4Mount { IsMounted: true } doom3 && doom3 != this ? doom3.FindAmmo( type ) : null;
+		Sandbox.Mounting.Directory.Get( "doom3" ) is IdTech4Mount { IsMounted: true } doom3 && doom3 != this
+			&& doom3.GetByPath( $"mount://{doom3.Ident}/{AmmoPath( type )}" ) is not null ? doom3.FindAmmo( type ) : null;
 
 	/// <summary>A tie of slots with a Doom 3 weapon goes to the Doom 3 one (see <see cref="IdTech4Mount.SlotOrderTieBreak"/>).</summary>
 	internal override int SlotOrderTieBreak => 1;

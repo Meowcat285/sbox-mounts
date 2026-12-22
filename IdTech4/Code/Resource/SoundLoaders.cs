@@ -83,6 +83,8 @@ sealed class SoundShaderLoader( SoundShaderDecl shader ) : ResourceLoader<IdTech
 		sound.MinDistance = MathF.Min( shader.MinDistance, shader.MaxDistance ) * UnitsPerMeter;
 		sound.Falloff = Doom3SoundEmitter.Falloff( shader.MinDistance, shader.MaxDistance );
 		sound.FalloffMode = SoundFalloffMode.Curve;
+		// Doom3.exe never gives OpenAL a velocity, a source's or the listener's, so nothing is shifted by how it moves.
+		sound.Doppler = false;
 		return sound;
 	}
 }

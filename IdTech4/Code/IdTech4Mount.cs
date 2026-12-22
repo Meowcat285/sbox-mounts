@@ -325,6 +325,8 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// </summary>
 	string FindSoundPath( string path )
 	{
+		if ( Files is null )
+			return null;
 		if ( Files.Has( path ) )
 			return path;
 		var ogg = $"{GameFiles.WithoutExtension( path )}.ogg";
@@ -346,11 +348,11 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// A sound shader by name, as the game looks one up for an entity (the decl manager call at gamex86.dll 0x10022c40, asked to
 	/// make what's missing): the declared one; for a name that's a sound file, one generated from it with the parser's
 	/// defaults (Doom3.exe 0x773b68); for anything else, the default sound, which the game plays as a beep while
-	/// s_playDefaultSound is 1 (its default, Doom3.exe 0x7daaa0). Null for an empty name.
+	/// s_playDefaultSound is 1 (its default, Doom3.exe 0x7daaa0). Null for an empty name, or if the game isn't mounted here.
 	/// </summary>
 	internal SoundShaderDecl FindSoundShader( string name )
 	{
-		if ( string.IsNullOrWhiteSpace( name ) )
+		if ( string.IsNullOrWhiteSpace( name ) || Decls is null )
 			return null;
 		name = name.Trim();
 		if ( Decls.Sounds.TryGetValue( name.ToLowerInvariant(), out var shader ) )
@@ -451,9 +453,9 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// </summary>
 	internal SoundFile SoundFileFor( string path, bool loop ) => string.IsNullOrEmpty( path ) ? null : FindSoundFile( path, loop ) ?? FindSoundFile( DefaultSoundFile, loop );
 
-	/// <summary>A sound shader as a sound event, or null if there's no such shader.</summary>
+	/// <summary>A sound shader as a sound event, or null if there's no such shader, or the game isn't mounted here.</summary>
 	internal SoundEvent FindSound( string shader ) =>
-		!string.IsNullOrWhiteSpace( shader ) && Decls.Sounds.ContainsKey( shader.Trim().ToLowerInvariant() )
+		!string.IsNullOrWhiteSpace( shader ) && Decls is not null && Decls.Sounds.ContainsKey( shader.Trim().ToLowerInvariant() )
 			? GameResource.Load<SoundEvent>( $"mount://{Ident}/{SoundPath( shader.Trim() )}" )
 			: null;
 
@@ -607,10 +609,10 @@ public abstract class IdTech4Mount : BaseGameMount
 		return found;
 	} );
 
-	/// <summary>A projectile by its entityDef, or null if there's none.</summary>
+	/// <summary>A projectile by its entityDef, or null if there's none, or the game isn't mounted here.</summary>
 	internal ProjectileDescription FindProjectile( string name )
 	{
-		if ( string.IsNullOrWhiteSpace( name ) )
+		if ( string.IsNullOrWhiteSpace( name ) || Decls is null )
 			return null;
 		if ( !projectiles.TryGetValue( name, out var projectile ) )
 			projectiles[name] = projectile = WeaponDecls.ReadProjectile( Decls, name );

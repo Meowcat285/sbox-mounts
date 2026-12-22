@@ -352,6 +352,9 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 		// materials made there would be saved as overrides (see Doom3Light).
 		if ( !this.IsValid() || !started )
 			return;
+		// Nor on a client's copy of a network prop before it has its keys, which its parms come from (Doom3Entity.OnRefresh).
+		if ( Entity?.Game is null )
+			return;
 		Draw( System( Scene )?.GameTime ?? 0 );
 		if ( KeepsChanging )
 			System( Scene )?.Animate( this );
@@ -515,6 +518,8 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 		started = true;
 		Apply();
 	}
+
+	protected override void OnRefresh() => Apply();
 
 	/// <summary>Takes a renderer's live materials out of use: its overrides are cleared first, then their textures are freed soon.</summary>
 	static void Release( ModelRenderer renderer, LiveMaterial[] materials )

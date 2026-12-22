@@ -1597,7 +1597,11 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						var value = stream.Read<string>() ?? "";
 						(t.SetKeys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
 						if ( t.Entity.IsValid() )
+						{
 							(t.Entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
+							if ( key.Equals( "anim", StringComparison.OrdinalIgnoreCase ) )
+								t.Entity.SetAnimation( !full );
+						}
 						break;
 					}
 					default:
@@ -1741,6 +1745,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( t.SetKeys is not null )
 			foreach ( var (key, value) in t.SetKeys )
 				(t.Entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
+		if ( t.SetKeys?.ContainsKey( "anim" ) == true )
+			t.Entity.SetAnimation( false );
 		if ( t.HasTarget )
 			MoveTo( t, true );
 		if ( t.Hidden >= 0 )

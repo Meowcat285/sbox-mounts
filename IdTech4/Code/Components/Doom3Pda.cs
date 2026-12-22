@@ -93,10 +93,13 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 	/// <summary>The actions the player's other code mustn't see while it's open; the slot actions are the wheel's by default.</summary>
 	static readonly string[] Blocked = ["attack1", "attack2", "reload", "use", "jump", "duck", "run", "walk", "SlotNext", "SlotPrev"];
 
+	/// <summary>The GUI's time, in milliseconds.</summary>
+	static float Now => Time.Now * 1000;
+
 	/// <summary>A key to the GUI, and the commands its scripts give run. Gives whether a window took it.</summary>
 	bool SendKey( GuiKey key, bool ctrl )
 	{
-		var (taken, commands) = gui.Key( key, ctrl );
+		var (taken, commands) = gui.Key( Now, key, ctrl );
 		RunCommands( commands );
 		return taken;
 	}
@@ -164,7 +167,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		state.Set( "listPDAAudio_sel_0", savedAudio );
 		UpdateInfo( false );
 		UpdateObjectives();
-		RunCommands( gui.Activate( true ) );
+		RunCommands( gui.Activate( Now, true ) );
 		changed = true;
 	}
 
@@ -181,7 +184,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			savedVideo = state.Get( "listPDAVideo_sel_0" );
 			savedAudio = state.Get( "listPDAAudio_sel_0" );
 			savedEmail = state.Get( "listPDAEmail_sel_0" );
-			RunCommands( gui.Activate( false ) );
+			RunCommands( gui.Activate( Now, false ) );
 		}
 		videoSounds.Stop();
 		if ( screen.IsValid() )
@@ -232,13 +235,13 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 		if ( delta != Vector2.Zero )
 		{
 			float x = Math.Clamp( gui.CursorX + delta.x / pixels, 0, Width ), y = Math.Clamp( gui.CursorY + delta.y / pixels, 0, Height );
-			RunCommands( gui.MoveMouse( x - gui.CursorX, y - gui.CursorY ) );
+			RunCommands( gui.MoveMouse( Now, x - gui.CursorX, y - gui.CursorY ) );
 			changed = true;
 		}
 		bool down = Input.Down( "attack1" ) || Input.Down( "use", false );
 		if ( down != buttonDown )
 		{
-			RunCommands( gui.MouseButton( down ) );
+			RunCommands( gui.MouseButton( Now, down ) );
 			changed = true;
 		}
 		buttonDown = down;
@@ -349,7 +352,7 @@ public sealed class Doom3Pda : GameObjectSystem<Doom3Pda>
 			return;
 		bool ticked;
 		using ( ScopeTick.Start() )
-			ticked = gui.Tick( Time.Now * 1000 );
+			ticked = gui.Tick( Now );
 		if ( ticked || changed )
 		{
 			changed = false;

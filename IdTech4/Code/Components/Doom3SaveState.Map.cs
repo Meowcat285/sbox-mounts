@@ -523,6 +523,8 @@ public sealed partial class Doom3SaveState
 			keepsTurn?.Destroy();
 		foreach ( var (key, value) in KeysOf( record["keys"] ) )
 			Doom3EntitySync.SetKey( entity, key, value );
+		if ( record["keys"]?["anim"] is not null )
+			entity.SetAnimation( false );
 		if ( (string)record["model"] is { } model )
 			spawner.SetModel( entity, model );
 		bool hidden = (bool?)record["hidden"] ?? entity.StartHidden;

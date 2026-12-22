@@ -96,10 +96,10 @@ public static class Doom3Holds
 	/// <summary>The weapon's prefix on the marine's animations: its entityDef's name without <c>weapon_</c>.</summary>
 	public static string Prefix( string weaponDef ) => weaponDef.StartsWith( "weapon_", StringComparison.OrdinalIgnoreCase ) ? weaponDef["weapon_".Length..] : weaponDef;
 
-	/// <summary>A weapon's holds, made the first time (null if the mount has no marine model or the weapon no animations).</summary>
+	/// <summary>A weapon's holds, made the first time (null if the game isn't mounted here, it has no marine model or the weapon no animations).</summary>
 	public static HoldSet For( IdTech4Mount game, string weaponDef )
 	{
-		if ( game is null || string.IsNullOrEmpty( weaponDef ) )
+		if ( game?.Decls is null || string.IsNullOrEmpty( weaponDef ) )
 			return null;
 		// Made again if its graph has gone (the engine freed it).
 		if ( sets.TryGetValue( (game, weaponDef), out var known ) && (known is null || known.Graph is { IsValid: true, IsError: false }) )

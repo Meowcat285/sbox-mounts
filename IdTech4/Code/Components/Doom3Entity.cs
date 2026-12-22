@@ -168,7 +168,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		runtime.Construct( Script, type, system.WorldOf( GameObject ) );
 	}
 
-	internal IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ) as IdTech4Mount;
+	/// <summary>Null as well for one that a client was sent and that doesn't have its properties yet (see <see cref="OnRefresh"/>).</summary>
+	internal IdTech4Mount Game => Sandbox.Mounting.Directory.Get( Mount ?? "" ) as IdTech4Mount;
 
 	public string Key( string key ) => Keys?.GetValueOrDefault( key );
 
@@ -527,6 +528,23 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		foreach ( var activatable in Components.GetAll<IDoom3Activatable>().ToArray() )
 			if ( activatable is not Component c || c.Components.GetInAncestorsOrSelf<Doom3Entity>() == this )
 				activatable.Activate( activator );
+	}
+
+	/// <summary>
+	/// RoE's <c>setAnimation</c>, by the <c>anim</c> key that it sets, on this machine: the animation plays once and stays at
+	/// its end. In the game the event only names it and the entity's next activation plays it (dhewm3, erebus1's generators);
+	/// every script that calls it activates the entity in the same frame, so here it plays at once.
+	/// </summary>
+	/// <param name="play">From its start, or else at its end, for a player who joins or a save that's loaded later.</param>
+	internal void SetAnimation( bool play )
+	{
+		if ( SpawnClass != "idAnimated" || Components.Get<SkinnedModelRenderer>( FindMode.EverythingInSelf ) is not { Model: { } model } renderer
+			|| model.AnimationNames.FirstOrDefault( x => x.Equals( Key( "anim" ), StringComparison.OrdinalIgnoreCase ) ) is not { } name )
+			return;
+		renderer.Sequence.Name = name;
+		renderer.Sequence.Looping = false;
+		if ( renderer.SceneModel.IsValid() )
+			renderer.Sequence.TimeNormalized = play ? 0 : 1;
 	}
 
 	/// <summary>Wakes its physics and gives it a velocity, for the posted event (see <see cref="Activate(GameObject)"/>).</summary>

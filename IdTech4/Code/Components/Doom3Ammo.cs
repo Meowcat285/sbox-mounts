@@ -119,6 +119,7 @@ public sealed class Doom3Ammo : Component
 		if ( !handle.IsValid() )
 			return;
 		handle.Position = position;
+		handle.DopplerScale = 0;
 		// The one who took it hears it as their own.
 		if ( Connection.Local is null || Connection.Local.Id == taker )
 			handle.SpacialBlend = 0;

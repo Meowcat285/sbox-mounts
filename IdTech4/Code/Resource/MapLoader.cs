@@ -1757,6 +1757,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			skinned.UseAnimGraph = false;
 			if ( model.AnimationNames.FirstOrDefault( x => x.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ) is { } idle )
 				skinned.Sequence.Name = idle;
+			else if ( spawnClass == "idAnimated" && value( "anim" ) is { Length: > 0 } pose && IsPose( value( "model" ), pose )
+				&& model.AnimationNames.FirstOrDefault( x => x.Equals( pose, StringComparison.OrdinalIgnoreCase ) ) is { } held )
+				skinned.Sequence.Name = held;
 			renderer = skinned;
 		}
 		else
@@ -1817,6 +1820,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			AddRicochet( go, ricochet, isStaticCollider );
 		return go;
 	}
+
+	/// <summary>
+	/// Whether a model's animation is a single frame, which is how RoE's power cell generators stand open or closed until a
+	/// script animates them (<see cref="Doom3Entity.SetAnimation"/>). Longer ones aren't played: when the game starts, repeats
+	/// and ends those of an idAnimated is its class's own logic, which the mount doesn't have.
+	/// </summary>
+	bool IsPose( string model, string animation ) =>
+		Decls.Models.GetValueOrDefault( model?.ToLowerInvariant() ?? "" ) is { } decl
+		&& Decls.Resolve( decl ).Animations.FirstOrDefault( x => x.Name.Equals( animation, StringComparison.OrdinalIgnoreCase ) ).Paths is { Count: 1 } paths
+		&& mount.AnimationLength( paths[0] ).Frames == 1;
 
 	/// <summary>A light, or null for those that aren't lights in the engine.</summary>
 	GameObject AddLight( MapEntity entity )

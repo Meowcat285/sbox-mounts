@@ -434,6 +434,7 @@ public sealed class Doom3Air : GameObjectSystem<Doom3Air>
 		if ( !handle.IsValid() )
 			return;
 		handle.Position = position;
+		handle.DopplerScale = 0;
 		if ( own )
 			handle.SpacialBlend = 0;
 		if ( loop )
