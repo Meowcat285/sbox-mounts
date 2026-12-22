@@ -780,6 +780,20 @@ public abstract class IdTech4Mount : BaseGameMount
 		return strings;
 	}
 
+	readonly List<string> mapScenes = [];
+
+	/// <summary>
+	/// Loads the scenes that the game's maps are opened by, though not the maps in them. Sandbox's save system only finds
+	/// a save's scene if it's loaded already, so without this a save made on a map opened by itself could be loaded from
+	/// that map alone. Those already loaded cost next to nothing.
+	/// </summary>
+	internal void LoadMapScenes()
+	{
+		using var profile = Sandbox.Diagnostics.ProfileScope.Open( "IdTech4Mount.LoadMapScenes" );
+		foreach ( var path in mapScenes )
+			SceneFile.Load( path );
+	}
+
 	void AddMaps( MountContext context )
 	{
 		foreach ( var path in Files.Paths.Where( x => x.StartsWith( "maps/" ) && x.EndsWith( ".proc" ) ) )
@@ -795,7 +809,8 @@ public abstract class IdTech4Mount : BaseGameMount
 			// (Resurrection of Evil's mount has base's maps), which that game's mount lists; they still
 			// load by path.
 			var flags = decl is null || Files.ArchiveOf( path ) < ownArchives ? ResourceFlags.DeveloperOnly : default;
-			context.Add( ResourceType.Scene, $"maps/{name}", new MapLoader( name, title ) { Flags = flags } );
+			context.Add( ResourceType.Scene, $"maps/{name}", new MapSceneLoader( name, title ) { Flags = flags } );
+			mapScenes.Add( $"mount://{Ident}/maps/{name}.scene" );
 		}
 	}
 
@@ -1099,6 +1114,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		Files = null;
 		Decls = null;
 		guis = null;
+		mapScenes.Clear();
 		textures.Clear();
 		materials.Clear();
 		hidden = new( StringComparer.OrdinalIgnoreCase );

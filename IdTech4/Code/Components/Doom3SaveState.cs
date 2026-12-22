@@ -161,6 +161,7 @@ public sealed partial class Doom3SaveState : Component
 		if ( world.Scene.IsEditor || world.Components.Get<MapInstance>( FindMode.EverythingInAncestors ) is not { } instance )
 			return null;
 		Doom3LevelChange.Get( world.Scene )?.ForgetLost();
+		world.Game?.LoadMapScenes();
 		var state = instance.GameObject.GetOrAddComponent<Doom3SaveState>();
 		// Only the host's: clients get what's in it as they get everything else of the game's.
 		state.Flags |= ComponentFlags.NotNetworked;

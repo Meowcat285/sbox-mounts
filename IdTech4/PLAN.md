@@ -6555,6 +6555,15 @@ The campaigns were made for one player. These rules say what the mount does with
 - **A first fix with new variables in `surface.shader` was dropped:** the GPU hung seconds after its first map appeared. It's the main suspect, not proven.
 - **Checked** in the packaged game with the shader unchanged: the tube through its fade (host and client) and the airlock lamp at three colours match dhewm3's images in colour. Not looked at: weapons, beams and particles that read parms, and fades on RoE's maps.
 
+### Directly opened maps (2026-12-22)
+
+- **Fault (user):** Sandbox saves of a map opened from the menu or with `map` held nothing of Doom 3. Saves, checkpoints and level changes need a `MapInstance`, which such a map didn't have.
+- **`maps/<name>.scene` is now a small scene** (`MapSceneLoader`) with a `MapInstance` that loads the map's own scene, `maps/<name>.scene/world.scene`, as GoldSrc does. Loaded by another scene's `MapInstance` (older scenes, saves and checkpoints), its `Doom3MapSource` makes the map's objects under that one.
+- **Saves from another Doom 3 map:** Sandbox only finds scenes that are loaded, so a starting map loads its game's outer scenes (`LoadMapScenes`, 25 ms and 27 MB once for RoE's 36). With no Doom 3 map opened since s&box started, Sandbox can't find the save's scene: open one first.
+- **Players who aren't in a save:** Sandbox spawns them before the `MapInstance` has the map, so at the world's origin. `Doom3LevelChange` notes them as the worldspawn starts and puts them at the map's start. They don't avoid a restored player who stands there; the engine pushes the two apart.
+- **Checked** in the packaged game: save and load on the same map, from another map, after a level change, after a new game, RoE's erebus1; checkpoints; a save with a `MapInstance` on the old path; copies of the user's two stateless saves load without errors; host, client and late joiner through loads and level changes.
+- **Not checked:** the editor, flatgrass with the mount idle, memory after many level changes.
+
 ## Phase 5: AI
 
 - **Host:** monsters become `BaseNpc` subclasses (as GoldSrc's `CreatureNpc` and the others), with the def's `scriptobject` running on the VM.

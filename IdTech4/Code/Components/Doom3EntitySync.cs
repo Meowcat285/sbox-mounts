@@ -67,10 +67,10 @@ namespace IdTech4;
 /// map (or load the same one again), and its worldspawn then asks for the whole state as when it joined. A client with no
 /// Doom 3 map yet (it joined while the host's MapInstance held another map or none) finds the MapInstance by the id in
 /// record 14. When the host's Doom 3 map goes, the clients' MapInstances are given what the host's loads now (nothing, or
-/// another map), so they drop theirs too. A client with no MapInstance (a mount scene played directly, see
-/// <see cref="Doom3MapSource"/>) can't follow; its host can't change maps without changing scenes either. On a level
-/// change each machine holds its own players while the maps change and then puts them at the new map's start, a client
-/// once its map is matched with the host's load; a client that joins after the change isn't moved.
+/// another map), so they drop theirs too. A map opened by itself has a MapInstance as well (see
+/// <see cref="MapSceneLoader"/>). On a level change each machine holds its own players while the maps change and then puts
+/// them at the new map's start, a client once its map is matched with the host's load; a client that joins after the
+/// change isn't moved.
 /// </para>
 /// </remarks>
 public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
@@ -560,12 +560,12 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		levelChangeNext = false;
 		hostWorld = world;
 		mapName = world.MapName ?? "";
-		// The path that this machine's MapInstance loaded it by, which a client's MapInstance can load too; else the scene
-		// that the map was built in. The MapInstance's object is in the scene the host sent, with the same id on clients, so a
-		// client that has no Doom 3 map (none to find its MapInstance by) loads it with that one.
+		// The path that this machine's MapInstance loaded it by, which a client's MapInstance can load too. The
+		// MapInstance's object is in the scene the host sent, with the same id on clients, so a client that has no Doom 3
+		// map (none to find its MapInstance by) loads it with that one.
 		var instance = world.Components.Get<MapInstance>( FindMode.EverythingInAncestors );
 		mapInstance = instance?.GameObject.Id ?? Guid.Empty;
-		mapPath = instance?.MapName ?? Scene.GetAllComponents<Doom3MapSource>().FirstOrDefault()?.Path ?? "";
+		mapPath = instance?.MapName ?? "";
 		Queue( MapChange() );
 	}
 

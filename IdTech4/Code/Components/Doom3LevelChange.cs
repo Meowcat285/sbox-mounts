@@ -121,6 +121,17 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 	/// <summary>On the host: a map that just started, which gets its spawn points at the next update.</summary>
 	Doom3Entity needsSpawnPoints;
 
+	/// <summary>
+	/// The map whose start players go to who have none yet, and until when it's looked for them. Loading a save, Sandbox spawns
+	/// those who aren't in it at once, before the map is there: with no spawn point yet, at the world's origin.
+	/// </summary>
+	Doom3Entity unplacedIn;
+	TimeUntil unplacedUntil;
+	const float UnplacedTime = 5;
+
+	/// <summary>Those seen there. They're noted as soon as they are, since the map's walls then push them off the spot.</summary>
+	readonly HashSet<PlayerController> unplaced = [];
+
 	/// <summary>How many places a single-player map has for Sandbox to spawn players at, its start included.</summary>
 	const int SpawnPlaces = 16;
 
@@ -280,7 +291,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 			return;
 		}
 		pendingInstance = instance;
-		pendingPath = $"mount://{world.Mount}/maps/{name}.scene";
+		pendingPath = MapSceneLoader.WorldPath( world.Mount, name );
 		pendingKeepsClips = game is ResurrectionOfEvilMount;
 		pendingCheckpoint = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "devmap" ) ?? "0", true ) == 0;
 		Log.Info( $"Doom 3: {entity.EntityName} ends {world.MapName}; going to {name}" );
@@ -375,6 +386,21 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 			if ( world.IsValid() )
 				AddSpawnPoints( world );
 		}
+		if ( unplacedIn is not null )
+		{
+			NoteUnplaced();
+			unplaced.RemoveWhere( x => !x.IsValid() );
+			if ( unplacedIn.IsValid() && !holding && unplaced.Count > 0 )
+			{
+				Place( unplacedIn, unplaced.ToList() );
+				unplaced.Clear();
+			}
+			if ( unplacedUntil || !unplacedIn.IsValid() )
+			{
+				unplacedIn = null;
+				unplaced.Clear();
+			}
+		}
 		// After those, which are the map's.
 		try
 		{
@@ -459,6 +485,24 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 	{
 		var players = LocalPlayers().ToList();
 		Release();
+		Place( world, players );
+	}
+
+	/// <summary>On every machine, as a map's worldspawn starts: its own players who have no place yet get one soon.</summary>
+	internal void WorldStarted( Doom3Entity world )
+	{
+		if ( Scene.IsEditor )
+			return;
+		unplacedIn = world;
+		unplacedUntil = UnplacedTime;
+		NoteUnplaced();
+	}
+
+	/// <summary>Notes this machine's players who are where Sandbox puts one without a spawn point, or have only fallen from there.</summary>
+	void NoteUnplaced() => unplaced.UnionWith( LocalPlayers().Where( x => x.WorldPosition.WithZ( 0 ).Length < 0.01f ) );
+
+	void Place( Doom3Entity world, List<PlayerController> players )
+	{
 		if ( players.Count == 0 || Start( world ) is not { } start )
 			return;
 		// Every machine numbers the players the same way, by their connections, so two machines never put theirs on one spot.

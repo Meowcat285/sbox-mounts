@@ -230,6 +230,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		// rather than in the map, as the scene it's saved to doesn't keep the flag on a prefab's copy.
 		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || Doom3EntitySync.MasterOf( GameObject ) is not null || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
 			body.MotionEnabled = false;
+		if ( IsWorld )
+			Doom3LevelChange.Get( Scene )?.WorldStarted( this );
 		if ( !Doom3EntitySync.IsAuthority )
 			return;
 		if ( IsWorld )
@@ -265,7 +267,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// the properties only when the batch ends, and the create message is written at once (sbox-public
 	/// MapInstance.LoadMapSceneGameObjects, GameObject.Deserialize, SceneNetworkSystem.NetworkSpawnBroadcast). Clients that
 	/// join later get them from the snapshot, which is right already. Only under a MapInstance, whose object holds nothing
-	/// but the map: a map played as the scene can't change while clients are connected.
+	/// but the map.
 	/// </remarks>
 	void RefreshNetworkObjects()
 	{

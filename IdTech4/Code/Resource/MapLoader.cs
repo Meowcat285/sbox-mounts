@@ -5,12 +5,60 @@ using System.Runtime.CompilerServices;
 namespace IdTech4;
 
 /// <summary>
+/// A map as it's listed and opened: a small scene whose MapInstance loads the map itself, a child of this one
+/// (<see cref="MapLoader"/>), as GoldSrc's campaign maps do. The MapInstance is what saves keep the game's state on
+/// (<see cref="Doom3SaveState"/>), what a level change gives the next map to, and what clients follow the host's map with.
+/// </summary>
+/// <remarks>
+/// Loaded by a MapInstance itself, as in scenes made for a map and the saves of them, its own MapInstance is left out by
+/// the engine, and <see cref="Doom3MapSource"/> brings the map in.
+/// </remarks>
+/// <param name="name">The map's path without <c>maps/</c> or an extension.</param>
+/// <param name="title">What the game calls it, if anything.</param>
+sealed class MapSceneLoader( string name, string title ) : SceneLoader<IdTech4Mount>
+{
+	const string World = "world.scene";
+
+	/// <summary>The path of the scene that holds a map's objects.</summary>
+	internal static string WorldPath( string ident, string name ) => $"mount://{ident}/maps/{name}.scene/{World}";
+
+	public override string Title => title;
+
+	protected override Texture GetThumbnail() =>
+		Host.CreateTexture( $"{Host.Ident}/maps/{name}/thumbnail", ImageProgram.Of( $"guis/assets/splash/{System.IO.Path.GetFileName( name )}" ) );
+
+	// Not listed by itself, as this scene is what opens it.
+	protected override ResourceLoader ResolveChild( string child, out ResourceType type )
+	{
+		type = ResourceType.Scene;
+		return child == World ? new MapLoader( name ) { Flags = ResourceFlags.DeveloperOnly } : null;
+	}
+
+	protected override void BuildScene()
+	{
+		var path = $"{Path}/{World}";
+		// Saves find the object and its component by their ids, so they're the same every time.
+		var map = new GameObject();
+		map.Deserialize( new() { ["__guid"] = $"{Path}#map".ToGuid(), ["Name"] = "Map", ["Enabled"] = true } );
+		var instance = map.AddComponent<MapInstance>();
+		instance.Deserialize( new() { ["__guid"] = path.ToGuid(), ["__version"] = instance.ComponentVersion } );
+		instance.MapName = path;
+
+		var go = new GameObject();
+		go.Deserialize( new() { ["__guid"] = $"{Path}#source".ToGuid(), ["Name"] = "Map Source", ["Enabled"] = true } );
+		go.NetworkMode = NetworkMode.Never;
+		var source = go.AddComponent<Doom3MapSource>();
+		source.Deserialize( new() { ["__guid"] = $"{path}#source".ToGuid(), ["__version"] = source.ComponentVersion } );
+		source.Path = path;
+	}
+}
+
+/// <summary>
 /// A map as a scene, out of the files that it's compiled to: what's drawn of it, what it collides with, and its
-/// entities.
+/// entities. Opened through <see cref="MapSceneLoader"/>.
 /// </summary>
 /// <param name="name">Its path without <c>maps/</c> or an extension.</param>
-/// <param name="title">What the game calls it, if anything.</param>
-sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
+sealed class MapLoader( string name ) : SceneLoader<IdTech4Mount>
 {
 	// The scene finds what's made for it by name, so it has to be kept for as long as the scene is.
 	readonly List<Resource> kept = [];
@@ -42,11 +90,6 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 	/// </summary>
 	double? unusedSince;
 
-	public override string Title => title;
-
-	protected override Texture GetThumbnail() =>
-		Host.CreateTexture( $"{Host.Ident}/maps/{name}/thumbnail", ImageProgram.Of( $"guis/assets/splash/{System.IO.Path.GetFileName( name )}" ) );
-
 	protected override void BuildScene()
 	{
 		using var profile = Sandbox.Diagnostics.ProfileScope.Open( "MapLoader.BuildScene" );
@@ -64,7 +107,7 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 				map.Entities[i] = Host.Localize( map.Entities[i] );
 		}
 		var builder = new MapBuilder( Host, $"{Host.Ident}/maps/{name}", proc, collision, map, kept );
-		builder.Build( Path );
+		builder.Build();
 		lightRecords = builder.LightRecords;
 		// What scripts may make or change at run time needs the brush models, so they're kept rather than read again.
 		Host.KeepBrushModels( name, proc, collision );
@@ -128,10 +171,9 @@ sealed class MapLoader( string name, string title ) : SceneLoader<IdTech4Mount>
 	/// </summary>
 	/// <remarks>
 	/// This is the engine's own teardown of a scene loader (SceneLoader.Shutdown): it destroys the scene file, which calls
-	/// <see cref="OnSceneUnloaded"/>, and the thumbnail, which is made again when it's next asked for. The loader itself stays
-	/// in use: only ResourceLoader.ShutdownInternal, which the mount's end calls, retires it. The engine keeps the destroyed
-	/// file until the map is loaded again (ResourceLoader's cached result), and with it the JSON of all the map's objects,
-	/// about 22 MB a map, so its objects are taken out.
+	/// <see cref="OnSceneUnloaded"/>. The loader itself stays in use: only ResourceLoader.ShutdownInternal, which the mount's
+	/// end calls, retires it. The engine keeps the destroyed file until the map is loaded again (ResourceLoader's cached
+	/// result), and with it the JSON of all the map's objects, about 22 MB a map, so its objects are taken out.
 	/// </remarks>
 	void Release()
 	{
@@ -292,8 +334,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return names;
 	}
 
-	/// <param name="scenePath">The map's scene in the mount, which clients that join build it from.</param>
-	public void Build( string scenePath )
+	public void Build()
 	{
 		shadowFaces = new ShadowFaces();
 		batches = new MapBatches( mount, prefix, kept ) { Shadows = shadowFaces };
@@ -350,8 +391,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			batches.BuildPostProcess();
 		}
 		SetNetworkModes( world.Scene );
-		// The one object of the map that the host sends to clients that join, which tells them what to build.
-		new GameObject( true, "map source" ).AddComponent<Doom3MapSource>().Path = scenePath;
 	}
 
 	/// <summary>

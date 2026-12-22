@@ -99,7 +99,7 @@ public static class Doom3Checkpoints
 		var state = instance?.Components.Get<Doom3SaveState>( FindMode.EverythingInSelf );
 		if ( state is null || state.HoldsMap || Doom3ScriptSystem.Get( scene ) is { InFrame: true } )
 			return;
-		var path = PathOf( instance.MapName );
+		var path = PathOf( world.MapName );
 		bool ok = false, logged = state.HasFailed;
 		try
 		{
@@ -140,7 +140,7 @@ public static class Doom3Checkpoints
 			return;
 		}
 		if ( string.IsNullOrWhiteSpace( map ) )
-			map = scene.GetAllComponents<Doom3SaveState>().Select( x => x.Components.Get<MapInstance>( FindMode.EverythingInSelf )?.MapName ).FirstOrDefault( x => x is not null );
+			map = scene.GetAllComponents<Doom3Entity>().FirstOrDefault( x => x.IsWorld && !string.IsNullOrEmpty( x.MapName ) )?.MapName;
 		if ( string.IsNullOrWhiteSpace( map ) )
 		{
 			Log.Warning( "Doom 3: no Doom 3 map is loaded; name the map whose checkpoint to load" );
