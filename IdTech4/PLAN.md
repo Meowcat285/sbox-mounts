@@ -398,7 +398,7 @@ The VM unblocks map progression, lets the weapons run their real scripts, and gi
 - Events are global names, so events on `self` can be called unqualified only inside methods ("Built-in functions cannot be called without an object" elsewhere).
 - RoE: see "Resurrection of Evil" above.
 
-**Assumptions still open:** `%` by zero behaves like `/`; string `==` is case-sensitive; `getFrameTime` (the runtime gives 1/60; doom_defs says 16 ms, dhewm3 17 ms); `VecToAngles` and `angTo*` follow the Quake convention; the order of a trigger's targets and `call`; door event semantics are from `doom_events.script` comments.
+**Assumptions still open:** `%` by zero behaves like `/`; string `==` is case-sensitive; `VecToAngles` and `angTo*` follow the Quake convention; the order of a trigger's targets and `call`; door event semantics are from `doom_events.script` comments.
 
 **Tools:** the offline harness (net10 console in the session scratchpad, not kept) compiles `Code/Script` and `Formats/GameFiles.cs` against `Sandbox.System.dll`; modes `compile` (everything, plus a per-file events report), `compileprobes <dirs>` (compares with the game's `compile.json`), `probe <script>` (runs a probe with a stand-in host and prints in the probe skill's format). A Doom 3 disassembler (Iced) did the dll work: `ops <va> <n>` dumps 7-dword tables.
 
@@ -6576,6 +6576,152 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5b: monsters notice, hear, find their way and walk (2026-12-23; committed)
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3).
+
+- **Whom it fights** 0x100b22b0: nothing hidden, no player in noclip or with notarget. **Sight**: eyes 0x1000fc30, field of view
+  0x1000fd40 (level; a `fov` of 0 sees all round), line of sight 0x10012ef0. `findEnemy` 0x100bfc20, `findEnemyAI` 0x100bfcc0,
+  `findEnemyInCombatNodes` 0x100bfe70. Nobody looks where no player could see (0x10036100).
+- **Hearing**: AlertAI 0x100388b0 remembers one noise for everybody, `heardSound` 0x100bffc0 asks how near it was. Being hurt by
+  a player alerts all (0x100be671), notarget or not: that path tests only another bit (0x100be667).
+- **What it knows of its enemy** each frame: 0x100b2bd0, 0x100b2890. An enemy within reach of hearing is known through walls (0x100b2cd6).
+- **Moves**: to the enemy 0x100b6f20, an entity 0x100b7180, a place 0x100b76e0, cover 0x100affd0, out of range 0x100b7450, attack
+  position 0x100afd10, slide 0x100b0200, wander 0x100b7880; next place 0x100b79e0, arrival 0x100af370, wander directions 0x100b07c0
+  (eighths of a turn, 48 units ahead, 0x100b03f0), stuck 0x100b0c00, obstacles 0x100b16a0 and 0x100c8610, kicking 0x100aedb0.
+- **The search for a goal** (0x100ac330) tests the place it starts from first and answers with that very place.
+- **Walking**: AnimMove 0x100baa30 goes as far as the animation. Physics: 0x101172e0, slide 0x101167b0, step 0x101169e0. Without
+  gravity it's still set down on a floor within a step (0x10116ae7).
+- **Triggers** are touched inside the monster's own think, after it has moved (0x100baf39). So `trigger_hurt` (0x1009ea50) sets
+  `AI_PAIN` and the end of the same think clears it: the monster cries out and never flinches.
+- **Doors**: what a monster opens, and a living one keeps from closing: see the addresses in `Doom3Door.cs`.
+- Run: a zombie and an imp in view, from behind by a shot, round a corner, losing sight; a `path_corner` route; a maggot down a wall;
+  three trites of alphalabs4.
+
+#### What was built
+
+- `Doom3Actor.Senses.cs`: enemies, sight, hearing, last known places, combat nodes, hidden targets and their natives.
+- `Doom3Actor.Move.cs`: all moves and their natives, ways, wandering, obstacles, kicking, sweeps, steps, gravity.
+- `Doom3Navigation.cs`: ways on the scene's navmesh, areas that block it (locked doors, `func_aas_obstacle`).
+- `BrushSweep.cs`: monster clip, which isn't in the physics for anybody else.
+- Root motion and turning from the animations. Shots, explosions and hurting a monster alert the others.
+- Monsters open doors, set off triggers, are hurt by `trigger_hurt`, ride lifts and wake by the flashlight.
+- Map state version 7: what a monster knows and where it's going. Versions 5 and 6 are still read.
+- `sys.getFrameTime` answers 17.47 ms. Its only use in the scripts asks whether no more than one frame has gone by. With 16 ms that
+  failed in most of the mount's frames, which last 16 or 17 ms (computed).
+- Nothing new is sent over the network: the host moves them, and 5a's channels carry the animation.
+
+**Where the game's rules were mapped onto s&box's:**
+- Enemies: the nearest player it sees (the game has one player), then the engine's NPCs that are hostile by their disposition; Doom 3's own by `team`.
+- `notarget` is the engine's `npc_notarget`.
+- Noise: Doom 3's weapons alert Doom 3's monsters as in the game, and send the engine's NPCs a gunshot. Sandbox's weapons are heard through their stimuli.
+- Navmesh: one size, radius 20 and height 82, for the game's 48-unit areas. Pinky, hell knight, mancubus, guardian, sabaoth, cyberdemon and Vagary may be
+  sent where they don't fit.
+- Doors: a shut door that opens for monsters doesn't block a way, a locked one does. In the base game monsters stand in front of locked doors.
+- What a player "could see" goes by joined areas, not by the game's PVS.
+- Obstacles: eight directions, not the game's search round everything near.
+- A map that brings a navmesh keeps its own. Without one they go straight for the target or wander, as the game does without areas.
+
+#### Defects found while testing, fixed
+
+- After a load, monsters never knew that they had arrived, and walked on through their corners. The flags' field numbers were looked
+  up before the scripts were back. `AI_PAIN` had this defect since 5a: a loaded monster never flinched.
+- A monster in `trigger_hurt` flinched, which the game's never does.
+- One that stood in a good place already said it couldn't get there (cover, out of range, attack position).
+- Whatever crossed a monster's box above its feet held it in the air. Alphalabs4's trites hung in webs and in a duct's ceiling. Going down, only
+  what's at its feet counts now.
+- `func_static` barriers for players only (`player_clip`, `cushion`: 19 in the base maps, 44 in RoE's) stopped monsters and shots. They have the tag of the
+  world's now. Those made of `clip` also stop monsters, so they were left as they are: shots still hit them.
+
+#### Changes in play
+
+- Monsters come for the player, and for hostile Sandbox NPCs, in Doom 3's maps and outside them. They don't attack yet. One that has reached somebody
+  stands there and wanders off again.
+- Shots go through the player-only barriers above.
+- Sandbox's NPCs hear Doom 3's weapons.
+
+#### Checked
+
+**On the final code** (1 host, packaged game from the sbox-public checkout):
+
+- Build `--no-incremental`: 0 errors, 79 warnings (all CS1573). No shader changed, none compiled.
+- Against dhewm3 on alphalabs1, zombie and imp: in view, from behind, round a corner, losing sight. States come within 0.1 s. A zombie loses sight and
+  gives up at 6.98 s (game 6.98), an imp at 6.57 (6.48). The imp then dies in the same `trigger_hurt` at 9.38 (9.07); the zombie got
+  there at 11.05 (9.47) after another random walk, and at 9.67 in the run before. "From behind" was an alert made by code here.
+- Crowds of up to 40 monsters woken for 35 s, and a player put near group after group, on mars_city2, alphalabs1, alphalabs4 and erebus1: 24, 37, 101 and
+  22 were on the move, 11, 16, 30 and 3 reached the player. Nobody ended up in a wall. The one hit of that test, the Vagary, walks about freely.
+  Two maggots on alphalabs4 went off ledges (see below). On erebus1 the flying ones stay where they are.
+- Doors (alphalabs1, 14 of the 40): those that open by touch were opened and walked through. `no_touch` ones stay shut.
+- A lift on alphalabs4: a zombie stands on it and goes along.
+- Saves on alphalabs1: version 7 with monsters on a route, at a door and chasing, all go on. Version 6 (made with 5a's build): idle ones now walk,
+  the dead stay dead. Version 5 loads, 78 of 78 monsters set up.
+- Flatgrass: a zombie and an imp notice the player on the ground and come. An imp and a hostile Sandbox NPC go for each other; the NPC kills it.
+- Without Doom 3 content, fresh game on flatgrass: nothing listed, no profiler scope, no log line, the scene's navmesh settings untouched.
+- Pain in combat, death, 11 body parts; the zombie's body gone after 30 s, the imp burnt away.
+- mars_city1 20 s after its start: 55 characters, two walking their routes, the others in place.
+- Multiplayer, host and 2 clients (alphalabs1): monsters go for a client's player. While they run, both clients have them within 7.8 units (mean 5 for the
+  imp, 1 for the zombie). At rest 80 actors, 0 differences. A joiner had two running monsters at old places in the first sample after it came in,
+  and was right in the next, about 4 s later.
+- mars_city2's `func_static_53015`: monsters' and shots' traces pass it, the player is stopped, also after being switched off and on.
+- Performance on alphalabs4 at rest, 5a's build and this one in turn: 4.2 and 4.3, then 6.0 and 6.1 ms of CPU work before; 5.0 to 5.6, then 4.4 after. The machine
+  varies more than the builds do.
+
+**On the code before the last two fixes** (webs and player-only barriers), not repeated:
+
+- With the first of the two fixes only: alphalabs4's trite 58 and `duffy_monster_demon_trite_13` against dhewm3. Both now do as there: the first lands at z -288 and
+  runs the same line, the second runs its path and fights at 2.97 s (game 3.00).
+- The `path_corner` route: corners at 5.40 and 15.88 s (game 5.33 and 15.80).
+- Real shots with the pistol and Sandbox's USP, `npc_notarget`, the flashlight's beam, triggers for anybody and for players only.
+- By themselves: `slideTo`, `moveOutOfRange`, `moveToAttackPosition`, `saveMove`, `restoreMove`, `testAnimMove`, `testAnimMoveTowardEnemy` (only without an enemy),
+  `testMoveToPosition`, `kickObstacles`, `canReachEntity`, `canReachPosition`. Not compared with dhewm3.
+- A player put inside, on top of and beside an imp gets away each time.
+- The other 26 doors of alphalabs1. One is out of reach in the original too; 6 have no mesh on both sides and weren't tried.
+- Multiplayer: a client's shot from behind makes the monster turn on that client; a save loaded and a level changed with both clients in; a kill and
+  its body; six pushed loose props within 0.02 units.
+- A Sandbox NPC as a saved enemy: no error. It's forgotten and noticed again.
+- Flatgrass with a wall built across: both walk round it.
+- Cost with 59 monsters awake on alphalabs4: 0.9 ms a game frame for all of them, of which moving 0.63 and knowing the enemy 0.15. At rest 0.03. Allocations 5 to 6 KiB
+  a frame before and after. The mesh is made in 0.12 s; its memory is lost in the noise. Loading takes 14 to 15 s before and after.
+- Pictures from mars_city2, alphalabs1 and alphalabs4: monsters stand on the floor in the right poses. Many are too dark to judge.
+- Only by the first agent, on still earlier code: maggots climbing down a wall, trite 31, navmesh against the `.aas48` files.
+
+#### Not checked, assumptions
+
+- No picture of a walking monster on erebus1. RoE's map wasn't compared with its `.aas48`.
+- A Sandbox map with a mesh of its own other than flatgrass: `construct` isn't there in this Sandbox.
+- `flashlight_trigger`: none found in the base maps, not run. Doors that need a shot, start open or are for players only: none tried.
+- Big monsters where they don't fit, `ambush`, several players in sight at once, cover against dhewm3.
+- Assumed: what a player could see (joined areas instead of the PVS), and that triggers are only touched after moving.
+
+#### Open defects
+
+- `Doom3Actor.Kick` also pushes the engine's NPCs that have a moving body, which it shouldn't (found in review; 5c fixes it).
+- **Wandering monsters can run off a ledge** (maggots on alphalabs4, 176 and 192 units down). They look 48 units ahead, pick another way, and
+  run on along their facing while they turn. dhewm3's maggot moves along its facing in turns too, but never came near that ledge in three runs, so whether
+  the original's falls isn't known.
+- Entities made of `clip` still stop shots (the original lets them through). Movers and doors of `player_clip` stop monsters and shots.
+- Soldiers crowd round the friendly sentry on mars_city2 and monsters stand before the player, until they can attack.
+- A guard on alphalabs1 waits behind a dormant one who stands in a gap.
+- erebus1: "missing 'teleport' animation" for flying forgottens. Not looked into.
+- `sys.influenceActive` always answers 0: the mount has no influences.
+- Host monsters move in 60 Hz steps, not smoothed.
+
+#### Decided in the review (2026-12-23, not by the user)
+
+- One navmesh size stays until 5d, which tests the big monsters and decides whether they need more.
+- Shots are to pass entities made of `clip`, as in the original: 5c.
+
+#### For later packages
+
+- 5c: attacks. 48 script calls of the base game's monsters have no answer yet (by name), first `testMeleeAttack`, `canHitEnemy`, `canHitEnemyFromAnim`, `attackBegin`/`attackEnd`,
+  `lookAt`, `lookAtEnemy`, `distanceTo`, `getJumpVelocity`. `moveToAttackPosition` starts at eye height, not where the animation launches from.
+- 5d: flying ones don't move.
+- Not built: heads and eyes that follow the enemy (the dll's rule wasn't read), the root-motion part of `offsetModel`, the noise of a Sandbox NPC's death.
+
+**Review by the main session:** read the whole diff of both agents and built it (0 errors, 79 warnings). It ran nothing in the game: all results above are the subagents'.
+
 ### Package 5a: monsters' bodies, animation, script states, damage, death (2026-12-22; committed)
 
 #### In the original
@@ -6731,7 +6877,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
 **Packages, in order:**
 
 1. **5a, bodies, animation and life (done 2026-12-22).** Every `idAI` entity of a map is a `Doom3Monster`: the def's size and health, hidden and shown, activated; animation channels with blends, frame commands and the animation natives; its script object constructed and its states run; hurt (damage zones, pain), killed, ragdoll, burn-away; dormancy. They stand where they are and never see anyone.
-2. **5b, senses and movement.** Finding enemies (sight, field of view, hearing, teams, the engine's dispositions), the navmesh, turning, root-motion walking, the `move*` natives, `idPathCorner` paths, `idCombatNode`, obstacles, monsters touching triggers and opening doors. Monsters come for the player and can't hurt them yet.
+2. **5b, senses and movement (done 2026-12-23).** Finding enemies (sight, field of view, hearing, teams, the engine's dispositions), the navmesh, turning, root-motion walking, the `move*` natives, `idPathCorner` paths, `idCombatNode`, obstacles, monsters touching triggers and opening doors. Monsters come for the player and can't hurt them yet.
 3. **5c, attacks, and the first complete classes.** Melee, missiles (`create_missile` / `launch_missile`), attack cones and jumps, damage and skill scaling, monsters fighting each other. Zombies, imps and security zombies complete and compared with dhewm3; spawn-menu prefabs that fight on Sandbox's maps. The stand-ins for monsters in the soul cube, BFG and grabber become real.
 4. **5d, the rest of base Doom 3's monsters.** Trites, maggots, pinkies, wraiths, commandos, revenants, mancubi, hell knights, archviles, flyers (cacodemon, lost soul, cherub), turrets.
 5. **5e, characters.** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.

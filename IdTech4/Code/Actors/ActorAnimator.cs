@@ -25,6 +25,25 @@ public sealed class ActorClip
 		Origins = origins;
 	}
 
+	/// <summary>How far the root joint has turned in each frame of one that turns, in degrees, and in those of its second file; null for others.</summary>
+	public float[] Turn { get; init; }
+	public float[] FarTurn { get; init; }
+
+	/// <summary>How far one that turns has turned who plays it, so long after its start (ms), with so much of the second file in it.</summary>
+	public float TurnAt( int elapsed, float far )
+	{
+		return At( Turn ) * (1 - far) + At( FarTurn ?? Turn ) * far;
+
+		float At( float[] turn )
+		{
+			if ( turn is not { Length: > 1 } || elapsed <= 0 )
+				return 0;
+			float at = MathF.Min( elapsed * Rate / 1000, turn.Length - 1 );
+			int frame = Math.Min( (int)at, turn.Length - 2 );
+			return turn[frame] + (turn[frame + 1] - turn[frame]) * (at - frame);
+		}
+	}
+
 	/// <summary>How far the root joint gets from the first frame to the last.</summary>
 	public Vector3 Movement => Origins.Count > 1 ? Origins[^1] - Origins[0] : Vector3.Zero;
 
@@ -287,6 +306,38 @@ public sealed class ActorAnimator
 				oldest = share;
 		}
 		return shown >= 0;
+	}
+
+	/// <summary>
+	/// How far the animations take who plays them between two times, in the model's space (GetMoveDelta, 0x100b1490 and
+	/// 0x100d1020): those of the whole body, then those of the channel with the root joint, each mixed into what's before it
+	/// by its share of the weight so far. So one that fades in alone takes it the whole way. A copy of another channel's
+	/// counts too: only its frames' commands are left to the other channel (0x100d2660 clears no more than that).
+	/// </summary>
+	public Vector3 MovementBetween( int from, int to, int rootChannel )
+	{
+		var by = Vector3.Zero;
+		float sum = 0;
+		Add( All, ref by, ref sum );
+		if ( rootChannel != All )
+			Add( rootChannel, ref by, ref sum );
+		return by;
+
+		void Add( int channel, ref Vector3 by, ref float sum )
+		{
+			for ( int i = 0; i < ActorChannel.Count; i++ )
+			{
+				var blend = Channels[channel][i];
+				if ( ClipOf( blend ) is not { } clip || blend.End > 0 && from >= blend.End )
+					continue;
+				float weight = blend.WeightAt( to );
+				if ( weight == 0 )
+					continue;
+				sum += weight;
+				bool cycles = blend.End < 0;
+				by = by.LerpTo( clip.OriginAt( to - blend.Start, cycles ) - clip.OriginAt( from - blend.Start, cycles ), weight / sum );
+			}
+		}
 	}
 
 	/// <summary>

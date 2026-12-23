@@ -20,6 +20,21 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 	/// <summary>Whether touching it does anything (the trigger contents).</summary>
 	[Property] public bool Touchable { get; set; } = true;
 
+	/// <summary>Its box in the world, worked out again where it has moved with what it's bound to; empty without brushes.</summary>
+	public BBox TouchedIn
+	{
+		get
+		{
+			if ( touchedAt == WorldTransform )
+				return touchedIn;
+			touchedAt = WorldTransform;
+			return touchedIn = Components.Get<BoxCollider>( FindMode.EverythingInSelf ) is { } box ? BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform ) : default;
+		}
+	}
+
+	Transform? touchedAt;
+	BBox touchedIn;
+
 	/// <summary>The game time now, in milliseconds (the game's gameLocal.time).</summary>
 	protected int Now => Doom3ScriptSystem.Get( Scene )?.EventTime ?? 0;
 
@@ -81,12 +96,13 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 /// on, or with a negative wait removes the trigger (posted for 0 ms).</item>
 /// </list>
 /// The items are the session's (<see cref="Doom3Progression.RequirementMet"/>), whoever found them. Touch is by players,
-/// and by <see cref="Doom3Activator"/>s as "other"; monsters and moveables don't touch triggers in the mount. In
+/// and by <see cref="Doom3Activator"/>s and monsters that move as "other". A <c>flashlight_trigger</c> is touched by the
+/// beams of Doom 3's flashlights and by nothing else (<see cref="Doom3Actors"/>). In
 /// multiplayer every player touches the host's copy, which alone goes off; what it does reaches clients through
 /// <see cref="Doom3EntitySync"/>.
 /// </summary>
 [Title( "Doom 3 Trigger" ), Category( "Doom 3" ), Icon( "sensors" )]
-public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener, IDoom3Activatable
+public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener, IDoom3Activatable, IDoom3TouchedByActors
 {
 	/// <summary>Seconds between firings, or negative to fire once and be removed.</summary>
 	[Property] public float Wait { get; set; } = 0.5f;
@@ -101,6 +117,9 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 
 	/// <summary>Whether anything else touching it sets it off (<c>anyTouch</c> or <c>noClient</c>).</summary>
 	[Property] public bool TouchOther { get; set; }
+
+	/// <summary>Whether it's a <c>flashlight_trigger</c>, which only a flashlight's beam touches (its contents are 0x8000 rather than a trigger's 0x1000).</summary>
+	[Property] public bool TouchFlashlight { get; set; }
 
 	/// <summary>Has to be activated once before it does anything.</summary>
 	[Property] public bool TriggerFirst { get; set; }
@@ -152,11 +171,32 @@ public sealed class Doom3Trigger : Doom3TriggerBase, Component.ITriggerListener,
 
 	void ITriggerListener.OnTriggerExit( GameObject other ) => touching.Exit( other );
 
+	protected override void OnEnabled() => Doom3Actors.Get( Scene )?.Add( this );
+
+	protected override void OnDisabled() => Doom3Actors.Get( Scene )?.Remove( this );
+
+	void IDoom3TouchedByActors.TouchedBy( Doom3Actor actor )
+	{
+		if ( !Touchable || TouchFlashlight || !GoesOff )
+			return;
+		Doom3Signal.Raise( Entity, Doom3Signal.Touch );
+		Touch( actor.GameObject, false );
+	}
+
+	/// <summary>A player's flashlight is on it (0x100a4dc0), in a game frame of the host.</summary>
+	internal void FlashedBy( GameObject player )
+	{
+		if ( !Touchable || !GoesOff )
+			return;
+		Doom3Signal.Raise( Entity, Doom3Signal.Touch );
+		Touch( player, true );
+	}
+
 	protected override void OnFixedUpdate()
 	{
 		// Only the host's triggers go off; what they do reaches clients from there. The game touches it for every entity
 		// in it each frame; all but the first are then before its next trigger time.
-		if ( !Touchable || touching.IsEmpty || !GoesOff )
+		if ( !Touchable || TouchFlashlight || touching.IsEmpty || !GoesOff )
 			return;
 		// From a copy, as a touch can change the set (a player leaving through a teleport).
 		foreach ( var player in touching.Now() )
@@ -467,7 +507,7 @@ public sealed class Doom3TouchTrigger : Doom3TriggerBase, IDoom3Activatable
 /// the touch is handled (idEntity::TouchTriggers, 0x1001f323).
 /// </summary>
 [Title( "Doom 3 Hurt Trigger" ), Category( "Doom 3" ), Icon( "healing" )]
-public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListener, IDoom3Activatable, IDoom3Physics
+public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListener, IDoom3Activatable, IDoom3Physics, IDoom3TouchedByActors
 {
 	[Property] public bool On { get; set; } = true;
 	[Property] public float Delay { get; set; } = 1;
@@ -488,14 +528,22 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 
 	readonly List<PlayerController> hurt = [];
 
-	/// <summary>The NPCs and marked Doom 3 entities in it (see <see cref="Victim"/>): by the object that came in, the damageable it belongs to.</summary>
-	readonly Dictionary<GameObject, IDamageable> others = [];
+	/// <summary>The engine's NPCs in it (see <see cref="Victim"/>), by the object that came in.</summary>
+	readonly Dictionary<GameObject, Sandbox.Npcs.BaseNpc> others = [];
 
-	readonly List<IDamageable> hurtOthers = [];
+	readonly List<Sandbox.Npcs.BaseNpc> hurtOthers = [];
 
-	protected override void OnEnabled() => Scripts?.AddPhysics( this );
+	protected override void OnEnabled()
+	{
+		Scripts?.AddPhysics( this );
+		Doom3Actors.Get( Scene )?.Add( this );
+	}
 
-	protected override void OnDisabled() => Scripts?.RemovePhysics( this );
+	protected override void OnDisabled()
+	{
+		Scripts?.RemovePhysics( this );
+		Doom3Actors.Get( Scene )?.Remove( this );
+	}
 
 	bool IDoom3Physics.RunsEverywhere => false;
 
@@ -518,8 +566,8 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	{
 		if ( touching.Enter( other ) || Doom3Entity.PlayerOf( other ) is not null || !Doom3EntitySync.IsAuthority )
 			return;
-		if ( Victim( other ) is { } damageable )
-			others[other] = damageable;
+		if ( Victim( other ) is { } npc )
+			others[other] = npc;
 	}
 
 	void ITriggerListener.OnTriggerExit( GameObject other )
@@ -529,21 +577,50 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	}
 
 	/// <summary>
-	/// What else than a player a hurt trigger hurts when it's in its box. In the game only what calls TouchTriggers
+	/// What else than a player a hurt trigger hurts for being in its box. In the game only what calls TouchTriggers
 	/// (base 0x1001f1e0) touches triggers: players (think, 0x10083c49), monsters (idAI's movement, 0x100baf39, 0x100bb761,
-	/// 0x100bbccc) and func_activator (0x1004fda3); moveables and ragdolls never do. So of the map's own entities only those
-	/// marked <see cref="IDoom3TouchesTriggers"/> are hurt, in the frames they touch triggers. Of what isn't the map's, only
-	/// s&amp;box's NPCs (<see cref="Sandbox.Npcs.BaseNpc"/>, which Sandbox's scientist, combat and driver NPCs derive from) are
-	/// hurt, as the game's monsters would be: props with health and other damageables aren't.
+	/// 0x100bbccc) and func_activator (0x1004fda3); moveables and ragdolls never do. The mount's monsters touch it
+	/// themselves (<see cref="IDoom3TouchedByActors"/>). Of what isn't the map's, only s&amp;box's NPCs
+	/// (<see cref="Sandbox.Npcs.BaseNpc"/>, which Sandbox's scientist, combat and driver NPCs derive from) are hurt, as the
+	/// game's monsters would be: props with health and other damageables aren't.
 	/// </summary>
-	static IDamageable Victim( GameObject other )
+	static Sandbox.Npcs.BaseNpc Victim( GameObject other ) =>
+		other.Components.Get<Sandbox.Npcs.BaseNpc>( FindMode.EnabledInSelf | FindMode.InAncestors ) is { } npc and not Doom3Monster ? npc : null;
+
+	/// <summary>
+	/// A monster has moved in it. This is in the monster's own frame, at whose end its script's <c>AI_PAIN</c> is cleared: so
+	/// it cries out but never flinches (dhewm3: an imp hit by alphalabs1's trigger_hurt_1 runs on).
+	/// </summary>
+	void IDoom3TouchedByActors.TouchedBy( Doom3Actor actor )
 	{
-		if ( other.Components.Get<Sandbox.Npcs.BaseNpc>( FindMode.EnabledInSelf | FindMode.InAncestors ) is { } npc )
-			return npc;
-		if ( other.Components.Get<IDoom3TouchesTriggers>( FindMode.EverythingInSelfAndAncestors ) is Component marked
-			&& marked.Components.Get<IDamageable>( FindMode.EnabledInSelf | FindMode.InAncestors | FindMode.InDescendants ) is { } damageable )
-			return damageable;
-		return null;
+		if ( !Touchable || PlayerOnly || !GoesOff )
+			return;
+		Doom3Signal.Raise( Entity, Doom3Signal.Touch );
+		if ( !On || Now < nextTime || Entity?.Game is not { } game )
+			return;
+		HurtOther( actor.Components.Get<Doom3Monster>(), Formats.WeaponDecls.ReadDamage( game.Decls, DamageDef ) );
+		nextTime = Now + Milliseconds( Delay );
+	}
+
+	/// <summary>
+	/// As the game's idEntity::Damage takes it: the def's damage, no skill, armour or protection (those are idPlayer's: the
+	/// skill scales at 0x101BB08C..94 are only read in its damage points, 0x10074c15..3f). Then what it sets off.
+	/// </summary>
+	void HurtOther( Sandbox.Npcs.BaseNpc npc, Formats.DamageDescription damage )
+	{
+		if ( !npc.IsValid() )
+			return;
+		if ( damage is not null && Doom3Vitals.Amount( npc.GameObject, damage, 1, true, false ) is > 0 and var amount )
+		{
+			var info = new DamageInfo( amount, null, null ) { Origin = WorldPosition, Position = npc.WorldPosition };
+			info.Tags.Add( "doom3_trigger_hurt" );
+			((IDamageable)npc).OnDamage( info );
+		}
+		if ( Entity is { } entity && npc.IsValid() )
+		{
+			entity.ActivateTargets( npc.GameObject );
+			entity.CallScript();
+		}
 	}
 
 	/// <summary>A game frame on the host: what's in it touches it.</summary>
@@ -557,13 +634,13 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 		hurtOthers.Clear();
 		if ( !PlayerOnly && others.Count > 0 )
 		{
-			foreach ( var (go, damageable) in others )
+			foreach ( var (go, npc) in others )
 			{
 				// Removing while going through is allowed for a Dictionary.
-				if ( !go.IsValid() || damageable is not Component { IsValid: true, Active: true } )
+				if ( !go.IsValid() || npc is not { IsValid: true, Active: true } )
 					others.Remove( go );
-				else if ( !hurtOthers.Contains( damageable ) && go.Components.Get<IDoom3TouchesTriggers>( FindMode.EverythingInSelfAndAncestors ) is not { TouchesTriggers: false } )
-					hurtOthers.Add( damageable );
+				else if ( !hurtOthers.Contains( npc ) )
+					hurtOthers.Add( npc );
 			}
 		}
 		if ( hurt.Count == 0 && hurtOthers.Count == 0 )
@@ -586,26 +663,11 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 			}
 		}
 		hurt.Clear();
-		// The rest as the game's idEntity::Damage takes it: the def's damage, no skill, armour or protection (those are
-		// idPlayer's: the skill scales at 0x101BB08C..94 are only read in its damage points, 0x10074c15..3f).
-		foreach ( var damageable in hurtOthers )
+		foreach ( var npc in hurtOthers )
 		{
-			if ( damageable is not Component { IsValid: true } component )
-				continue;
 			Doom3Signal.Raise( Entity, Doom3Signal.Touch );
-			if ( !goesOff )
-				continue;
-			if ( damage is not null && Doom3Vitals.Amount( component.GameObject, damage, 1, true, false ) is > 0 and var amount )
-			{
-				var info = new DamageInfo( amount, null, null ) { Origin = WorldPosition, Position = component.WorldPosition };
-				info.Tags.Add( "doom3_trigger_hurt" );
-				damageable.OnDamage( info );
-			}
-			if ( Entity is { } entity && component.IsValid() )
-			{
-				entity.ActivateTargets( component.GameObject );
-				entity.CallScript();
-			}
+			if ( goesOff )
+				HurtOther( npc, damage );
 		}
 		hurtOthers.Clear();
 		if ( goesOff )
@@ -623,17 +685,6 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 		info.Tags.Add( "doom3_trigger_hurt" );
 		damageable.OnDamage( info );
 	}
-}
-
-/// <summary>
-/// On a Doom 3 entity whose game class touches triggers as players do (idAI's monsters, func_activator): hurt triggers hurt
-/// its <see cref="Component.IDamageable"/>. Other map entities (moveables, ragdolls) never touch triggers in the game, so
-/// they aren't hurt without it.
-/// </summary>
-public interface IDoom3TouchesTriggers
-{
-	/// <summary>Whether it touches them in this frame: a monster does when it has moved.</summary>
-	bool TouchesTriggers => true;
 }
 
 /// <summary>

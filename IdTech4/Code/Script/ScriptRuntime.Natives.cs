@@ -38,7 +38,9 @@ public sealed partial class ScriptRuntime
 		// float to ms / 1000. The pistol's next_attack (getTime + 0.4) at 4816 ms is 5.2160006, which 5216 ms (5.216) doesn't
 		// reach, so it fired a frame later than "4.816 + 0.4" would have it (dhewm3 weapon trace: tic 313, not 312).
 		SetSystemNative( "getTime", static ( ref ScriptCall c ) => c.Return( (float)(c.Runtime.TimeMs * (double)0.001f) ) );
-		SetSystemNative( "getFrameTime", static ( ref ScriptCall c ) => c.Return( (float)c.Runtime.FrameTime ) );
+		// A little more than any frame, whose length goes between 16 and 17 ms here and is always the same in the game: its only
+		// use (monster_base_lost_combat) is to tell whether no more than one frame has gone by.
+		SetSystemNative( "getFrameTime", static ( ref ScriptCall c ) => c.Return( (float)(c.Runtime.FrameTime + 0.0008) ) );
 		SetSystemNative( "getTicsPerSecond", static ( ref ScriptCall c ) => c.Return( (float)Math.Round( 1.0 / c.Runtime.FrameTime ) ) );
 
 		// Every entity can make the calling thread wait too.

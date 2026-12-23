@@ -101,18 +101,14 @@ public sealed partial class Doom3Actor
 		if ( attacker.IsValid() && attacker != GameObject )
 		{
 			SetFlag( specialDamageField, IsSpecial( e.DamageInfo ) );
-			if ( Doom3Entity.PlayerOf( attacker )?.GameObject is { } player )
-				Provoked( Scripts.Players.EntityOf( player ) );
-			else if ( attacker.Components.GetInAncestorsOrSelf<Doom3Actor>() is { } other )
-				Provoked( other.Entity.Script );
+			if ( Doom3Actors.Get( Scene )?.EntityOf( attacker ) is { } by && by != enemy && IsHostileTo( by ) )
+			{
+				// 0x100be671: that gives them away to everybody.
+				Doom3Actors.Get( Scene ).Alert( by );
+				SetEnemy( by );
+			}
 		}
 		Publish();
-
-		void Provoked( ScriptEntity by )
-		{
-			if ( by != enemy && IsHostileTo( by ) )
-				SetEnemy( by );
-		}
 	}
 
 	/// <summary>The <c>special_damage</c> of the projectile that hit it (0x100be5ca), the only kind that some bosses flinch at.</summary>
@@ -169,6 +165,9 @@ public sealed partial class Doom3Actor
 			Construct();
 		health = Math.Min( health, 0 );
 		SetFlag( specialDamageField, IsSpecial( e.DamageInfo ) );
+		// 0x100bc844
+		if ( e.Instigator.IsValid() && e.Instigator != GameObject && Doom3Actors.Get( Scene )?.EntityOf( e.Instigator ) is { } killer )
+			Doom3Actors.Get( Scene ).Alert( killer );
 		if ( IsDormant )
 			IsDormant = false;
 		var sounds = Entity.Components.Get<Doom3SoundEmitter>();

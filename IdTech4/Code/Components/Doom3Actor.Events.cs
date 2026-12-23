@@ -17,8 +17,11 @@ public sealed partial class Doom3Actor
 	/// <summary>Whether it falls and collides (<c>animate_z</c> and the gravity and clip events).</summary>
 	bool hasGravity = true, clips = true;
 
-	/// <summary>A move that <c>saveMove</c> put away.</summary>
-	(Facing Facing, ScriptEntity Faced, MoveStatus Status) savedMove;
+	/// <summary>Whether <c>waitMove</c> waits on.</summary>
+	bool IDoom3ScriptEvents.IsScriptBusy => move.Command != MoveCommand.None;
+
+	/// <summary>Only that: nothing waits for an actor by <c>sys.waitFor</c>.</summary>
+	bool IDoom3ScriptEvents.StartScriptWait() => false;
 
 	bool IDoom3ScriptEvents.OnScriptEvent( ref ScriptCall c )
 	{
@@ -26,7 +29,7 @@ public sealed partial class Doom3Actor
 			return false;
 		// Outside of its own thinking the animations it's given start with the frame being run.
 		script.Now = Scripts.EventTime;
-		bool answered = script.TryCall( ref c ) || TryCall( ref c );
+		bool answered = script.TryCall( ref c ) || TryCall( ref c ) || TryCallSenses( ref c ) || TryCallMove( ref c );
 		// While it thinks this is done once, at the end.
 		if ( answered && lastThink != script.Now )
 			Publish();
@@ -37,14 +40,7 @@ public sealed partial class Doom3Actor
 	{
 		switch ( c.Name )
 		{
-			// ---- Who it sees: nobody, until it has senses.
-			case "findEnemy":
-			case "findEnemyAI":
-			case "findEnemyInCombatNodes":
-			case "heardSound":
-			case "closestReachableEnemyOfEntity":
-				c.Return( (ScriptEntity)null );
-				return true;
+			// ---- Its enemy
 			case "getEnemy":
 				c.Return( enemy );
 				return true;
@@ -66,50 +62,17 @@ public sealed partial class Doom3Actor
 			// 0x100c24b0
 			case "locateEnemy":
 				if ( EnemyObject is { } located )
-					enemyAt = located.WorldPosition;
+				{
+					enemyReachableAt = FloorUnder( located ) ?? enemyReachableAt;
+					KnowEnemy( located );
+				}
 				return true;
 			// 0x10012090: whether anyone has it for an enemy.
 			case "hasEnemies":
 				c.Return( Doom3Actors.Get( Scene )?.HasEnemies( Entity.Script ) == true );
 				return true;
 
-			// ---- Where it goes: nowhere, which it's told as when there's no way there.
-			case "moveStatus":
-				c.Return( (float)moveStatus );
-				return true;
-			case "stopMove":
-				StopMove( MoveStatus.Done );
-				return true;
-			// 0x100c0620, 0x100bf1d0, 0x100bf1f0, 0x100bf210, 0x100c05d0
-			case "moveToEnemy":
-			case "moveToEnemyHeight":
-			case "moveOutOfRange":
-			case "moveToAttackPosition":
-			case "moveToCover":
-				CannotMove( c.Name is "moveOutOfRange" or "moveToAttackPosition" ? c.Entity( 0 ) : enemy );
-				return true;
-			case "moveToEntity":
-				CannotMove( c.Entity( 0 ) );
-				return true;
-			case "moveToPosition":
-			case "slideTo":
-			case "wander":
-				CannotMove( Entity.Script );
-				return true;
-			// 0x100bf330: only waits while there's a move.
-			case "waitMove":
-				return true;
-			// 0x100c1b80
-			case "saveMove":
-				savedMove = (facing, faced, moveStatus);
-				return true;
-			// 0x100c1ba0
-			case "restoreMove":
-				if ( savedMove.Facing == Facing.Nothing )
-					StopMove( savedMove.Status );
-				else
-					Face( savedMove.Facing, savedMove.Faced );
-				return true;
+			// ---- Where it could go
 			// 0x100512c0: any of the path_corners it targets.
 			case "randomPath":
 				c.Return( Doom3EntityEvents.AnyTarget( Entity, x => x.SpawnClass == "idPathCorner" ) );
@@ -121,17 +84,13 @@ public sealed partial class Doom3Actor
 				c.Return( Doom3EntityEvents.AnyTarget( Entity, x => type.Equals( x.Key( "classname" ), StringComparison.OrdinalIgnoreCase ) ) );
 				return true;
 			}
-			// 0x100c1e10
-			case "getClosestHiddenTarget" when enemy is null:
-				c.Return( (ScriptEntity)null );
-				return true;
 
 			// ---- Where it faces
 			case "faceEnemy":
-				c.Return( Face( Facing.Enemy, null ) );
+				c.Return( Face( MoveCommand.FaceEnemy, null ) );
 				return true;
 			case "faceEntity":
-				c.Return( Face( Facing.Entity, c.Entity( 0 ) ) );
+				c.Return( Face( MoveCommand.FaceEntity, c.Entity( 0 ) ) );
 				return true;
 			case "facingIdeal":
 				c.Return( IsFacingIdeal() );
@@ -283,29 +242,18 @@ public sealed partial class Doom3Actor
 
 	GameObject EnemyObject => enemy is null ? null : Doom3EntityEvents.ObjectOf( enemy ) is { IsValid: true } go ? go : null;
 
-	/// <summary>A move to somebody that can't be made: to nobody (StopMove( 3 )), or no way there (0x100b732e, 0x100b6fae).</summary>
-	void CannotMove( ScriptEntity to )
-	{
-		StopMove( to is null ? MoveStatus.DestinationNotFound : MoveStatus.DestinationUnreachable );
-		SetFlag( "AI_DEST_UNREACHABLE", to is not null );
-	}
-
 	/// <summary>faceEnemy (0x100b6d30) and faceEntity (0x100b6e20): it turns to them until told otherwise.</summary>
-	bool Face( Facing what, ScriptEntity whom )
+	bool Face( MoveCommand what, ScriptEntity whom )
 	{
-		var go = what == Facing.Enemy ? EnemyObject : whom is null ? null : Doom3EntityEvents.ObjectOf( whom );
+		var go = what == MoveCommand.FaceEnemy ? EnemyObject : Doom3EntityEvents.ObjectOf( whom );
 		if ( !go.IsValid() )
-		{
-			StopMove( MoveStatus.DestinationNotFound );
-			return false;
-		}
-		TurnToward( what == Facing.Enemy ? enemyAt : go.WorldPosition );
-		facing = what;
-		faced = what == Facing.Entity ? whom : null;
-		moveStatus = MoveStatus.Waiting;
-		SetFlag( "AI_MOVE_DONE", true );
-		SetFlag( "AI_FORWARD", false );
-		SetFlag( "AI_DEST_UNREACHABLE", false );
+			return NotFound();
+		TurnToward( what == MoveCommand.FaceEnemy ? enemyAt : go.WorldPosition );
+		(move.Command, move.Goal, move.Status) = (what, what == MoveCommand.FaceEntity ? whom : enemy, MoveStatus.Waiting);
+		move.Destination = WorldPosition;
+		SetFlag( moveDoneField, true );
+		SetFlag( forwardField, false );
+		SetFlag( unreachableField, false );
 		return true;
 	}
 
@@ -334,8 +282,7 @@ public sealed partial class Doom3Actor
 	// ---- The commands of animations' frames
 
 	/// <summary>
-	/// What the animations' frames between two times do (0x100cf861). Those of attacks, jumps and walking on slopes do nothing:
-	/// nothing starts such an animation yet.
+	/// What the animations' frames between two times do (0x100cf861). Those of attacks and jumps do nothing.
 	/// </summary>
 	void RunCommands( int from, int to )
 	{

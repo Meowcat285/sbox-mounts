@@ -178,6 +178,9 @@ public sealed class MaterialDecl
 
 	/// <summary>Whether players collide with it, even if nothing else does.</summary>
 	public bool IsPlayerClip { get; private set; }
+
+	/// <summary>It stops monsters.</summary>
+	public bool IsMonsterClip { get; private set; }
 	public bool IsDecal { get; private set; }
 	public bool HasPolygonOffset { get; private set; }
 	public bool HasUnsmoothedTangents { get; private set; }
@@ -305,7 +308,7 @@ public sealed class MaterialDecl
 		{
 			DeclaredCoverage = DeclaredCoverage, IsTwoSided = IsTwoSided, IsBackSided = IsBackSided,
 			IsNonSolid = IsNonSolid, IsCollisionOnly = IsCollisionOnly, IsGui = IsGui, GuiSurf = GuiSurf, IsLight = IsLight, LightKind = LightKind,
-			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
+			FalloffImage = FalloffImage, IsPlayerClip = IsPlayerClip, IsMonsterClip = IsMonsterClip, IsDecal = IsDecal, HasPolygonOffset = HasPolygonOffset,
 			HasUnsmoothedTangents = HasUnsmoothedTangents, HasRenderBump = HasRenderBump, declaresShadows = declaresShadows, HasForceShadows = HasForceShadows, Repeat = Repeat, Deform = Deform,
 			SurfaceType = SurfaceType, Sort = Sort, EditorImage = EditorImage, Spectrum = Spectrum,
 		};
@@ -400,6 +403,7 @@ public sealed class MaterialDecl
 			case "blendlight": IsLight = true; LightKind = LightKind.Blend; break;
 			case "ambientlight": IsLight = true; LightKind = LightKind.Ambient; break;
 			case "playerclip": IsPlayerClip = true; break;
+			case "monsterclip": IsMonsterClip = true; break;
 			case "guisurf":
 				IsGui = true;
 				GuiSurf = lexer.IsSameLine && !lexer.Peek.Is( "{" ) && !lexer.Peek.Is( "}" ) ? lexer.Next().Text.ToLowerInvariant() : "entity";

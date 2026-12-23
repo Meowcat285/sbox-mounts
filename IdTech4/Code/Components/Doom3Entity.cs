@@ -384,6 +384,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( !Doom3EntitySync.IsAuthority || !this.IsValid() )
 			return;
 		EndInMap( Scene, Doom3ScriptSystem.Get( Scene )?.WorldOf( GameObject ) );
+		Doom3Navigation.Get( Scene )?.Changed( GameObject );
 		GameObject.Destroy();
 	}
 

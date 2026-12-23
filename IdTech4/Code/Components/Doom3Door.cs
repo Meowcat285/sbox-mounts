@@ -67,7 +67,41 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 	[Property] public bool ShootToOpen { get; set; }
 
 	/// <summary>0 unlocked, 1 opens when unlocked, 2 only unlocks when activated.</summary>
-	[Property] public int Locked { get; set; }
+	[Property]
+	public int Locked
+	{
+		get;
+		set
+		{
+			field = value;
+			UpdateWay();
+		}
+	}
+
+	Sandbox.NavMeshArea noWay;
+
+	/// <summary>
+	/// Actors find no way through it while it's locked. In base Doom 3 they do, and stand in front of it (nothing in its
+	/// dll tells the areas of a door); Resurrection of Evil's shuts those of its <see cref="PlayerOnly"/> doors, which here
+	/// they're only stopped by.
+	/// </summary>
+	void UpdateWay()
+	{
+		if ( Scene is not { IsEditor: false } || !Active || !Doom3EntitySync.IsAuthority )
+			return;
+		bool stops = IsLocked && !StartOpen;
+		if ( !noWay.IsValid() )
+		{
+			if ( !stops )
+				return;
+			// Down to the floor it stands on, and up to where a monster would reach.
+			var go = new GameObject( true, $"{GameObject.Name} no way" ) { NetworkMode = NetworkMode.Never };
+			go.Flags |= GameObjectFlags.NotSaved;
+			noWay = Doom3MapNavigation.Block( go, new BBox( Bounds.Mins - Vector3.Up * 16, Bounds.Maxs ) );
+		}
+		if ( noWay.Enabled != stops )
+			noWay.Enabled = stops;
+	}
 
 	/// <summary>
 	/// The item that whoever opens it has to carry (<c>requires</c>, its <c>inv_name</c>), which is used up with
@@ -135,7 +169,11 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	protected override void OnStart() => Init();
 
-	protected override void OnEnabled() => Scripts( Scene )?.AddPhysics( this );
+	protected override void OnEnabled()
+	{
+		Scripts( Scene )?.AddPhysics( this );
+		UpdateWay();
+	}
 
 	protected override void OnDisabled() => Scripts( Scene )?.RemovePhysics( this );
 
@@ -263,6 +301,8 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 			trigger.Destroy();
 		if ( soundTrigger.IsValid() )
 			soundTrigger.Destroy();
+		if ( noWay.IsValid() )
+			noWay.GameObject.Destroy();
 	}
 
 	IEnumerable<Doom3Door> TeamMembers() => string.IsNullOrEmpty( Team )
@@ -295,9 +335,11 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		var collider = made.AddComponent<BoxCollider>();
 		collider.Scale = box.Size;
 		collider.IsTrigger = true;
-		var listener = made.AddComponent<Doom3DoorTrigger>();
+		var listener = made.AddComponent<Doom3DoorTrigger>( false );
 		listener.Door = this;
 		listener.ForSound = forSound;
+		listener.TouchedIn = box;
+		listener.Enabled = true;
 		return made;
 	}
 
@@ -310,8 +352,7 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 		Doom3Signal.Raise( Components.Get<Doom3Entity>(), Doom3Signal.Touch );
 		if ( NoTouch || !UseEnabled || IsLocked || state == State.Opening || !Doom3EntitySync.IsAuthority )
 			return;
-		// Only players touch the mount's door triggers (Doom3DoorTrigger) so far; the check is for when that changes. A
-		// player is anything with a PlayerController (idPlayer and its subclasses in the game).
+		// A player is anything with a PlayerController (idPlayer and its subclasses in the game).
 		if ( PlayerOnly && activator?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is null )
 			return;
 		Use( activator );
@@ -569,18 +610,36 @@ public sealed class Doom3Door : Component, IDoom3Activatable, IDoom3ScriptEvents
 
 	bool IDoom3ScriptEvents.IsScriptBusy => state is State.Opening or State.Closing;
 
-	/// <summary>Whether a player who has arrived in the map is in the way of it closing. What's bound to it isn't checked.</summary>
+	/// <summary>Whether a player who has arrived in the map, or a living actor, is in the way of it closing. What's bound to it isn't checked.</summary>
 	bool IsBlocked()
 	{
 		var box = Bounds.Translate( WorldPosition - placed ).Grow( 1 );
-		return Scene.FindInPhysics( box ).Any( x => x.Components.GetInAncestorsOrSelf<PlayerController>() is { } player && !Doom3LevelChange.IsComing( player ) );
+		return Scene.FindInPhysics( box ).Any( x => x.Components.GetInAncestorsOrSelf<PlayerController>() is { } player && !Doom3LevelChange.IsComing( player )
+			|| x.Components.GetInAncestorsOrSelf<Doom3Actor>() is { IsDead: false } );
 	}
 }
 
-/// <summary>The trigger that a door's team spawns on the host, which opens it when a player touches it.</summary>
+/// <summary>The trigger that a door's team spawns on the host, which opens it when a player or a monster touches it.</summary>
 [Title( "Doom 3 Door Trigger" ), Category( "Doom 3" ), Icon( "sensor_door" )]
-public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener
+public sealed class Doom3DoorTrigger : Component, Component.ITriggerListener, IDoom3TouchedByActors
 {
+	/// <summary>Its box in the world.</summary>
+	[Property] public BBox TouchedIn { get; set; }
+
+	void IDoom3TouchedByActors.TouchedBy( Doom3Actor actor )
+	{
+		if ( Door.IsValid() )
+			Door.Touched( actor.GameObject );
+	}
+
+	protected override void OnEnabled()
+	{
+		if ( !ForSound )
+			Doom3Actors.Get( Scene )?.Add( this );
+	}
+
+	protected override void OnDisabled() => Doom3Actors.Get( Scene )?.Remove( this );
+
 	[Property] public Doom3Door Door { get; set; }
 
 	/// <summary>It's the team's sound trigger, which plays the locked sound rather than opening the door.</summary>

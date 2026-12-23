@@ -12,11 +12,11 @@ namespace IdTech4;
 /// <remarks>
 /// <para>From base gamex86.dll, each rule with its address where it's done here. dhewm3's traces of zombies and imps (idle,
 /// hit, killed, triggered) gave the order within a frame: the script's thread, the torso's, the legs', then frame commands.</para>
-/// <para>It doesn't look for enemies or go anywhere: what its script asks of its senses and legs is answered as the game
-/// answers when there's nobody and no way (Doom3Actor.Events.cs).</para>
+/// <para>Whom it sees is in Doom3Actor.Senses.cs and where it goes in Doom3Actor.Move.cs. It doesn't attack: what its script
+/// asks about that isn't answered.</para>
 /// </remarks>
 [Title( "Doom 3 Actor" ), Category( "Doom 3" ), Icon( "accessibility_new" )]
-public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Animated, IDoom3Saved, IDoom3TouchesTriggers
+public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Animated, IDoom3Saved
 {
 	/// <summary>The spawn classes that are actors with a mind of their own.</summary>
 	internal static bool IsActorClass( string spawnClass ) => spawnClass is "idAI" or "idAI_Vagary";
@@ -33,9 +33,6 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 
 	/// <summary>How its last move went (doom_defs.script's MOVE_STATUS_*, +0xF78).</summary>
 	enum MoveStatus { Done, Moving, Waiting, DestinationNotFound, DestinationUnreachable, BlockedByWall, BlockedByObject, BlockedByEnemy, BlockedByMonster }
-
-	/// <summary>What it turns to while a move is on (its moveCommand, +0xF74, of those that don't take it anywhere).</summary>
-	enum Facing { Nothing, Enemy, Entity }
 
 	/// <summary>What the model is of its body, and of a head that's a model of its own.</summary>
 	[Property] public SkinnedModelRenderer Renderer { get; set; }
@@ -58,24 +55,17 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 
 	/// <summary>The fields of its script object that change every frame, by where they are in it; -1 for one that it hasn't got.</summary>
 	int painField = -1, specialDamageField = -1, pushedField = -1, hitEnemyField = -1;
+	int enemyVisibleField = -1, enemyInViewField = -1, moveDoneField = -1, onGroundField = -1, forwardField = -1, blockedField = -1, obstacleField = -1, unreachableField = -1;
 
 	int lastThink = -1;
 	bool stopped, allowsHiddenMovement, neverDormant;
 	MoveType moveType = MoveType.Animation;
-	MoveStatus moveStatus = MoveStatus.Done;
-	Facing facing;
-	ScriptEntity faced;
 	ScriptEntity enemy;
 
 	/// <summary>Which way it faces and is to face (degrees), how fast it's turning and how fast it may (<c>turn_rate</c>).</summary>
 	float yaw, idealYaw, turnSpeed, turnRate = 360;
 
 	int nextBlink, scenes, scene;
-
-	/// <summary>Whether the last frame moved it, which is when it touches triggers (0x100baf39).</summary>
-	bool moved;
-
-	bool IDoom3TouchesTriggers.TouchesTriggers => moved && !IsDead && !(Entity?.IsHidden ?? true);
 
 	int? team;
 
@@ -97,7 +87,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 
 	/// <summary>What it says of itself for traces: the animations on its channels, where it faces, its health and enemy.</summary>
 	internal (ActorAnimator Body, ActorAnimator Head, float Yaw, float IdealYaw, int Health, ScriptEntity Enemy, int MoveStatus, int MoveType) Traced =>
-		(bodyAnimator, headAnimator, yaw, idealYaw, health, enemy, (int)moveStatus, (int)moveType);
+		(bodyAnimator, headAnimator, yaw, idealYaw, health, enemy, (int)move.Status, (int)moveType);
 
 	void SetFlag( string name, bool value )
 	{
@@ -145,6 +135,8 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		scenes = Whole( "num_cinematics" );
 		neverDormant = Whole( "neverdormant" ) != 0;
 		SetUpDamage();
+		SetUpSenses();
+		SetUpMove();
 		// hide, teleport and trigger_anim have it wait to be triggered, unseen (0x100be1a0)
 		if ( scenes == 0 && !IsDead )
 		{
@@ -165,10 +157,9 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	/// </summary>
 	void Construct()
 	{
-		var name = Key( "scriptobject" );
-		if ( string.IsNullOrWhiteSpace( name ) || Scripts.RuntimeFor( Entity ).Program.FindObject( name ) is not { } type )
+		if ( ScriptObject is not { } type )
 		{
-			Log.Warning( $"Script object '{name}' not found on entity '{Entity.EntityName}'." );
+			Log.Warning( $"Script object '{Key( "scriptobject" )}' not found on entity '{Entity.EntityName}'." );
 			stopped = true;
 			return;
 		}
@@ -178,13 +169,25 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		SetFlag( "AI_MOVE_DONE", true );
 	}
 
+	ScriptObjectType ScriptObject => Key( "scriptobject" ) is { } name && !string.IsNullOrWhiteSpace( name ) ? Scripts.RuntimeFor( Entity ).Program.FindObject( name ) : null;
+
+	/// <summary>Where its flags are in its script object, by the type: a save's state is read before the object is there again.</summary>
 	void FindFields()
 	{
-		int At( string name ) => script.Entity.FindField( name )?.Index ?? -1;
+		var type = ScriptObject;
+		int At( string name ) => type?.FindField( name )?.Index ?? -1;
 		painField = At( "AI_PAIN" );
 		specialDamageField = At( "AI_SPECIAL_DAMAGE" );
 		pushedField = At( "AI_PUSHED" );
 		hitEnemyField = At( "AI_HIT_ENEMY" );
+		enemyVisibleField = At( "AI_ENEMY_VISIBLE" );
+		enemyInViewField = At( "AI_ENEMY_IN_FOV" );
+		moveDoneField = At( "AI_MOVE_DONE" );
+		onGroundField = At( "AI_ONGROUND" );
+		forwardField = At( "AI_FORWARD" );
+		blockedField = At( "AI_BLOCKED" );
+		obstacleField = At( "AI_OBSTACLE_IN_PATH" );
+		unreachableField = At( "AI_DEST_UNREACHABLE" );
 	}
 
 	/// <summary>One game frame on the host (idAI::Think, 0x100be230).</summary>
@@ -193,7 +196,6 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	/// <param name="system">Which knows who can be seen from where.</param>
 	internal void Think( int now, int previous, Doom3Actors system )
 	{
-		moved = false;
 		if ( stopped && moveType == MoveType.Dead || !SetUpHost() || Doom3Entity.IsGone( GameObject ) )
 			return;
 		using var profile = ScopeThink.Start();
@@ -218,6 +220,10 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		{
 			if ( !script.Started )
 				Construct();
+			if ( stopped )
+				return;
+			Listen( now );
+			UpdateEnemy( now );
 			using ( ScopeScript.Start() )
 			{
 				script.UpdateState();
@@ -227,12 +233,19 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 			}
 			if ( Doom3Entity.IsGone( GameObject ) )
 				return;
-			if ( !hidden && moveType != MoveType.Dead )
+			// Its script may have hidden or shown it.
+			hidden = Entity.IsHidden;
+			if ( moveType != MoveType.Dead )
 			{
-				Turn();
-				Fall( now );
-				Chatter( now );
-				Blink( now );
+				if ( !hidden || allowsHiddenMovement )
+					Move( now, previous );
+				if ( Doom3Entity.IsGone( GameObject ) )
+					return;
+				if ( !hidden )
+				{
+					Chatter( now );
+					Blink( now );
+				}
 			}
 		}
 		if ( !Entity.IsHidden || allowsHiddenMovement )
@@ -376,17 +389,6 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 
 	// ---- Its enemy
 
-	/// <summary>Whether it takes someone for an enemy (ReactionTo's 2, 0x100b22b0): an actor or player of another team.</summary>
-	bool IsHostileTo( ScriptEntity other )
-	{
-		var go = Doom3EntityEvents.ObjectOf( other );
-		if ( !go.IsValid() || go == GameObject )
-			return false;
-		if ( go.Components.Get<Doom3Actor>( FindMode.EverythingInSelf ) is { } actor )
-			return !actor.Entity.IsHidden && actor.Team != Team;
-		return Doom3Entity.PlayerOf( go ) is not null && Team != 0;
-	}
-
 	static bool IsDeadEntity( ScriptEntity other )
 	{
 		if ( other.IsRemoved )
@@ -423,7 +425,9 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		}
 		else if ( EnemyObject is { } known )
 		{
-			enemyAt = known.WorldPosition;
+			// 0x100bcc49: where it is now, whether it's seen or not.
+			enemyReachableAt = FloorUnder( known ) ?? known.WorldPosition;
+			KnowEnemy( known );
 			SetChatter();
 		}
 	}
@@ -431,46 +435,35 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	/// <summary>0x100b81e0: a move toward it ends too.</summary>
 	void ClearEnemy()
 	{
-		if ( facing == Facing.Enemy )
+		if ( move.Command is MoveCommand.FaceEnemy or MoveCommand.ToEnemy )
 			StopMove( MoveStatus.DestinationNotFound );
 		enemy = null;
-		SetFlag( "AI_ENEMY_IN_FOV", false );
-		SetFlag( "AI_ENEMY_VISIBLE", false );
+		SetFlag( enemyInViewField, false );
+		SetFlag( enemyVisibleField, false );
 		SetFlag( "AI_ENEMY_DEAD", true );
 		SetChatter();
-	}
-
-	/// <summary>Its move is over (0x100af970).</summary>
-	void StopMove( MoveStatus status )
-	{
-		facing = Facing.Nothing;
-		faced = null;
-		moveStatus = status;
-		SetFlag( "AI_MOVE_DONE", true );
-		SetFlag( "AI_FORWARD", false );
-		SetFlag( "AI_DEST_UNREACHABLE", false );
-		SetFlag( "AI_OBSTACLE_IN_PATH", false );
-		SetFlag( "AI_BLOCKED", false );
 	}
 
 	// ---- Turning
 
 	/// <summary>
-	/// A frame's turn toward where it's to face (0x100b0d40), and that toward whoever it's facing (0x100b21b0): the speed
-	/// grows with what's left, up to its turn rate; not while an animation says not to.
+	/// A frame's turn toward where it's to face (0x100b0d40): the speed grows with what's left, up to its turn rate; not
+	/// while an animation says not to, and with one that turns it itself as far as that has it.
 	/// </summary>
-	void Turn()
+	void Turn( int now )
 	{
-		if ( facing == Facing.Enemy )
-			TurnToward( enemyAt );
-		else if ( facing == Facing.Entity && Doom3EntityEvents.ObjectOf( faced ) is { IsValid: true } go )
-			TurnToward( go.WorldPosition );
 		if ( turnRate == 0 )
 			return;
-		var legs = script.Channels[ActorAnimator.Legs];
-		var playing = bodyAnimator.ClipOf( bodyAnimator.Channels[legs.IsIdle ? ActorAnimator.Torso : ActorAnimator.Legs].Newest );
+		bool legsRest = script.Channels[ActorAnimator.Legs].IsIdle || script.IsDone( ActorAnimator.Legs, 0 );
+		var blend = bodyAnimator.Channels[legsRest ? ActorAnimator.Torso : ActorAnimator.Legs].Newest;
+		var playing = bodyAnimator.ClipOf( blend );
 		if ( playing?.Animation.Flags.HasFlag( Formats.AnimationFlags.NoTurn ) == true )
 			return;
+		if ( animTurnAngles != 0 && playing?.Turn is not null )
+		{
+			SetYaw( animTurnYaw + playing.TurnAt( now - blend.Start, animTurnAmount / animTurnAngles ) );
+			return;
+		}
 		float left = MathX.NormalizeDegrees( idealYaw - yaw );
 		if ( left > 180 )
 			left -= 360;
@@ -480,9 +473,12 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 			return;
 		}
 		turnSpeed = Math.Clamp( turnSpeed + 0.96f * left, -turnRate, turnRate );
-		float step = turnSpeed * 0.016f;
-		if ( left < 0 && step < left || left > 0 && step > left )
+		float step = turnSpeed * FrameSeconds;
+		if ( left < 0 && step <= left || left > 0 && step >= left )
+		{
 			step = left;
+			turnSpeed = left / FrameSeconds;
+		}
 		SetYaw( yaw + step );
 	}
 
@@ -497,13 +493,15 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		WorldRotation = Rotation.FromYaw( yaw );
 	}
 
+	/// <summary>0x100b1330: not toward what it's as good as on.</summary>
 	bool TurnToward( Vector3 point )
 	{
-		var way = point - WorldPosition;
-		if ( !way.WithZ( 0 ).IsNearlyZero( 0.01f ) )
-			idealYaw = MathF.Atan2( way.y, way.x ).RadianToDegree();
+		if ( (point - WorldPosition).WithZ( 0 ).LengthSquared > (enemy is null ? 0.01f : 4) )
+			idealYaw = YawTo( point );
 		return IsFacingIdeal();
 	}
+
+	float YawTo( Vector3 point ) => MathF.Atan2( point.y - WorldPosition.y, point.x - WorldPosition.x ).RadianToDegree();
 
 	/// <summary>0x100ad810.</summary>
 	bool IsFacingIdeal()

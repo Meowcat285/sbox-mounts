@@ -29,15 +29,13 @@ public sealed partial class Doom3Actor
 		bool stays = state.Value( "neverDormant", neverDormant );
 		bool woke = state.Value( "awakened", awakened );
 		int unseen = state.Value( "unseenSince", unseenSince + 1 ) - 1;
-		int move = state.Value( "moveType", (int)moveType );
-		int status = state.Value( "moveStatus", (int)moveStatus );
-		int faces = state.Value( "facing", (int)facing );
-		var facesWhom = Known( state, "faced", faced );
+		int moveKind = state.Value( "moveType", (int)moveType );
 		var fights = Known( state, "enemy", enemy );
 		var fightsAt = state.Value( "enemyAt", enemyAt );
-		int putFacing = state.Value( "putFacing", (int)savedMove.Facing );
-		var putWhom = Known( state, "putFaced", savedMove.Faced );
-		int putStatus = state.Value( "putStatus", (int)savedMove.Status );
+		// A save from before they walked has the first three fields of each, by the same names and numbers.
+		bool walks = state.Has( "walks", true );
+		var going = KeepMove( state, "", move, "moveStatus", "facing", "faced", walks );
+		var put = KeepMove( state, "put", savedMove, "putStatus", "putFacing", "putFaced", walks );
 		float savedYaw = state.Value( "yaw", yaw ), ideal = state.Value( "idealYaw", idealYaw );
 		float turning = state.Value( "turnSpeed", turnSpeed ), rate = state.Value( "turnRate", turnRate );
 		bool falls = state.Value( "gravity", hasGravity ), collides = state.Value( "clips", clips ), stands = state.Value( "onGround", onGround );
@@ -45,6 +43,8 @@ public sealed partial class Doom3Actor
 		bool nonSolid = state.Value( "nonSolid", IsNonSolid ), noShadow = state.Value( "noShadow", HasNoShadow );
 		var skin = state.Value( "skin", Skin );
 		int blinks = state.Value( "nextBlink", nextBlink ), speaks = state.Value( "nextChatter", nextChatter );
+		if ( walks )
+			KeepWalk( state );
 
 		KeepScript( state );
 		KeepAnimations( state, "body", bodyAnimator );
@@ -57,9 +57,16 @@ public sealed partial class Doom3Actor
 		(health, takesDamage, painDebounce) = (savedHealth, hurtable, nextPain);
 		(scene, stopped, allowsHiddenMovement, neverDormant) = (savedScene, stops, moves, stays);
 		(awakened, unseenSince) = (woke, unseen);
-		(moveType, moveStatus, facing, faced) = ((MoveType)move, (MoveStatus)status, (Facing)faces, facesWhom);
-		savedMove = ((Facing)putFacing, putWhom, (MoveStatus)putStatus);
+		(moveType, move, savedMove) = ((MoveType)moveKind, going, put);
 		(enemy, enemyAt) = (fights, fightsAt);
+		if ( !walks )
+		{
+			enemyGoal = enemyReachableAt = enemyAt;
+			enemyEyes = EnemyObject is { } fought ? EyesOf( fought ) - fought.WorldPosition : default;
+		}
+		// The ways are looked for again from where it is.
+		moveWay.Made = enemyWay.Made = int.MinValue / 2;
+		(obstacle, roundUntil, nextLook) = (null, 0, 0);
 		(yaw, idealYaw, turnSpeed, turnRate) = (savedYaw, ideal, turning, rate);
 		(hasGravity, clips, onGround, fallSpeed, floor) = (falls, collides, stands, falling, null);
 		if ( script.Started )
@@ -86,6 +93,48 @@ public sealed partial class Doom3Actor
 		Publish();
 		Monster?.MakeCorpse();
 		PlaceRagdoll( bodies );
+	}
+
+	/// <summary>A move, whose fields' names start with a prefix but for three that older saves have too.</summary>
+	ActorMove KeepMove( Doom3StateFields state, string prefix, ActorMove kept, string status, string command, string goal, bool isWhole )
+	{
+		kept.Status = (MoveStatus)state.Value( status, (int)kept.Status );
+		kept.Command = (MoveCommand)state.Value( command, (int)kept.Command );
+		kept.Goal = Known( state, goal, kept.Goal );
+		if ( !isWhole )
+			return new ActorMove { Status = kept.Status, Command = kept.Command, Goal = kept.Goal, Destination = WorldPosition };
+		kept.Destination = state.Value( $"{prefix}MoveTo", kept.Destination );
+		kept.Direction = state.Value( $"{prefix}MoveBy", kept.Direction );
+		kept.Started = state.Value( $"{prefix}MoveStart", kept.Started );
+		kept.Duration = state.Value( $"{prefix}MoveTime", kept.Duration );
+		kept.Range = state.Value( $"{prefix}MoveRange", kept.Range );
+		kept.WanderYaw = state.Value( $"{prefix}WanderYaw", kept.WanderYaw );
+		kept.NextWander = state.Value( $"{prefix}NextWander", kept.NextWander );
+		kept.Animation = state.Value( $"{prefix}MoveAnim", kept.Animation );
+		if ( state.IsReading )
+			kept.GoalAt = null;
+		// One that went to somebody whom a save can't name has nobody to go to.
+		if ( state.IsReading && kept.Goal is null && kept.Command is MoveCommand.FaceEnemy or MoveCommand.FaceEntity or MoveCommand.ToEnemy or MoveCommand.ToEntity )
+			kept = new ActorMove { Status = MoveStatus.DestinationNotFound, Destination = kept.Destination };
+		return kept;
+	}
+
+	/// <summary>What else it knows of its enemy and of getting on.</summary>
+	void KeepWalk( Doom3StateFields state )
+	{
+		enemyEyes = state.Value( "enemyEyes", enemyEyes );
+		enemyReachableAt = state.Value( "enemyReachable", enemyReachableAt );
+		enemyGoal = state.Value( "enemyGoal", enemyGoal );
+		wakesByLight = state.Value( "wakesByLight", wakesByLight );
+		allowsMovement = !state.Value( "staysPut", !allowsMovement );
+		lastMoveOrigin = state.Value( "gotOnFrom", lastMoveOrigin );
+		lastMoveTime = state.Value( "gotOnAt", lastMoveTime );
+		lastAttackTime = state.Value( "attackedAt", lastAttackTime );
+		lastVelocity = state.Value( "velocity", lastVelocity );
+		flySpeed = state.Value( "flySpeed", flySpeed );
+		animTurnAngles = state.Value( "animTurn", animTurnAngles );
+		animTurnAmount = state.Value( "animTurnAmount", animTurnAmount );
+		animTurnYaw = state.Value( "animTurnYaw", animTurnYaw );
 	}
 
 	/// <summary>An entity that it knows, by its number; null for one that's not there any more.</summary>

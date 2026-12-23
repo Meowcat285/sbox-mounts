@@ -1208,6 +1208,9 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	{
 		if ( scene is null || game is null )
 			return;
+		// 0x100a6a49
+		if ( weapon?.Components.Get<Doom3Weapon>( FindMode.EverythingInSelf ) is { Weapon.IsSilent: false } )
+			Doom3Actors.Alert( scene, attacker, origin, true );
 		for ( int i = 0; i < Math.Min( count, 64 ); i++ )
 		{
 			if ( Doom3WeaponTrace.Counting is { } counts )
@@ -1518,6 +1521,17 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	/// <summary><c>flashlight</c>: whether the owner's script has the light of the flashlight on.</summary>
 	[Sync] public bool FlashlightOn { get; set; }
+
+	/// <summary>Where the light points, and how far up and across it reaches there, in the view's space (forward, left, up).</summary>
+	internal (Vector3 Target, Vector3 Up, Vector3 Right) FlashlightCone
+	{
+		get
+		{
+			return Weapon is { } weapon ? (InView( weapon.FlashTarget ), InView( weapon.FlashUp ), InView( weapon.FlashRight )) : default;
+
+			static Vector3 InView( Vector3 light ) => new( light.z, light.x, light.y );
+		}
+	}
 
 	/// <summary>The flashlight's light parm 3 (<c>setLightParm( 3, ... )</c>): how bright it is, which a map can dim.</summary>
 	[Sync] public float FlashlightIntensity { get; set; } = 1;

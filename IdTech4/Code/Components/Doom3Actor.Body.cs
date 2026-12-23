@@ -2,7 +2,7 @@ using IdTech4.Actors;
 
 namespace IdTech4;
 
-// An actor's body: its pose and its head's, what it collides with, and the floor under it.
+// An actor's body: its pose and its head's, what it collides with, and what it stands on.
 public sealed partial class Doom3Actor
 {
 	/// <summary>The game's gravity, in units a second a second, and how long its frames are taken to be.</summary>
@@ -95,6 +95,9 @@ public sealed partial class Doom3Actor
 			return false;
 		if ( !SetUp() || !IsShown )
 			return true;
+		// The box stays square to the map as its owner turns, as the game's does.
+		if ( Hull.IsValid() && Hull.WorldRotation != Rotation.Identity )
+			Hull.WorldRotation = Rotation.Identity;
 		using var profile = ScopePose.Start();
 		var body = bodyAnimator?.Channels;
 		var head = headAnimator?.Channels;
@@ -238,6 +241,9 @@ public sealed partial class Doom3Actor
 
 	BBox Box => Hull.IsValid() ? BBox.FromPositionAndSize( Hull.Center, Hull.Scale ) : new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 64 ) );
 
+	/// <summary>Its box in the world.</summary>
+	internal BBox Bounds => Box.Translate( WorldPosition );
+
 	/// <summary>Whether nobody who can be hurt is where it stands (0x100c0400).</summary>
 	bool HasRoom()
 	{
@@ -255,49 +261,4 @@ public sealed partial class Doom3Actor
 	GameObject floor;
 	Transform floorAt;
 	Vector3 restAt;
-
-	/// <summary>
-	/// A frame of falling, or of riding on what it stands on. Nothing is traced while it's at rest on a floor that hasn't
-	/// moved.
-	/// </summary>
-	void Fall( int now )
-	{
-		if ( !hasGravity || !clips || moveType is MoveType.Fly or MoveType.Static || Entity.IsBound )
-		{
-			fallSpeed = 0;
-			return;
-		}
-		var from = WorldPosition;
-		if ( onGround && from == restAt && floor.IsValid() )
-		{
-			var floorNow = floor.WorldTransform;
-			if ( floorNow == floorAt )
-				return;
-			from += floorNow.Position - floorAt.Position;
-		}
-		fallSpeed += Gravity * FrameSeconds;
-		// Up a little first, so that a lift that has come up into it doesn't count as something it's stuck in.
-		var top = from + Vector3.Up * (onGround ? 1 : 0);
-		var to = from + Vector3.Down * (onGround ? 2 : fallSpeed * FrameSeconds + FloorGap);
-		var tr = Scene.Trace.Box( Box, top, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( fallsPast ).Run();
-		bool lands = tr.Hit || tr.StartedSolid;
-		var at = tr.StartedSolid ? from : tr.Hit ? tr.EndPosition + Vector3.Up * FloorGap : to + Vector3.Up * FloorGap;
-		// Not lifted off a floor it was put closer to than it would come to rest.
-		if ( tr.Hit && !onGround && at.z > from.z )
-			at = from;
-		if ( lands )
-		{
-			fallSpeed = 0;
-			floor = tr.GameObject;
-			floorAt = floor.IsValid() ? floor.WorldTransform : default;
-			floorType = Doom3Surfaces.TypeOf( tr );
-			restAt = at;
-		}
-		if ( lands != onGround )
-			SetFlag( "AI_ONGROUND", onGround = lands );
-		if ( at == WorldPosition )
-			return;
-		moved = true;
-		WorldPosition = at;
-	}
 }

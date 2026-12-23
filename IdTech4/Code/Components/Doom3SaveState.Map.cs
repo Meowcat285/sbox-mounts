@@ -46,11 +46,12 @@ public sealed partial class Doom3SaveState
 	static bool savesMap = true;
 
 	/// <summary>
-	/// 6: monsters are entities with a state (<see cref="Doom3Actor"/>), and what's bound to one says to which joint. 5 is
-	/// read too: its monsters were only models that stood there, so they start as the map has them, those that had been
-	/// removed or hidden by then aside.
+	/// 7: monsters keep where they're going. 6 is read too: its monsters could only stand and turn, and go on from that. So
+	/// is 5, whose monsters were only models that stood there: they start as the map has them, those that had been removed or
+	/// hidden by then aside. From 6 on they're entities with a state (<see cref="Doom3Actor"/>), and what's bound to one
+	/// says to which joint.
 	/// </summary>
-	const int MapVersion = 6, OldestMapVersion = 5;
+	const int MapVersion = 7, OldestMapVersion = 5;
 
 	/// <summary>What a load brought of the map, until it's put back.</summary>
 	JsonObject map;

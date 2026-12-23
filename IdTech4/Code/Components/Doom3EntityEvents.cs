@@ -49,6 +49,10 @@ static class Doom3EntityEvents
 				c.Thread.SpawnArgs[key] = value;
 		} );
 
+		// 0x10142c50: whether an influence (idTarget_SetInfluence) has hold of the player, during which monsters look for
+		// nobody. The mount has none of those.
+		runtime.SetSystemNative( "influenceActive", static ( ref ScriptCall c ) => c.Return( 0f ) );
+
 		Doom3Trace.AddNatives( runtime, system );
 	}
 
@@ -66,9 +70,17 @@ static class Doom3EntityEvents
 		return args;
 	}
 
-	/// <summary>The object of a script entity: a map entity's, or a player's (<see cref="Doom3PlayerScript"/>, an activator).</summary>
-	internal static GameObject ObjectOf( ScriptEntity entity ) =>
-		(entity?.Handler as Doom3Entity)?.GameObject ?? (entity?.Handler as Doom3PlayerScript)?.Player;
+	/// <summary>
+	/// The object of a script entity: a map entity's, a player's (<see cref="Doom3PlayerScript"/>, an activator), or that of
+	/// an NPC of the engine's (<see cref="Doom3NpcScript"/>, an enemy).
+	/// </summary>
+	internal static GameObject ObjectOf( ScriptEntity entity ) => entity?.Handler switch
+	{
+		Doom3Entity mapped => mapped.IsValid() ? mapped.GameObject : null,
+		Doom3PlayerScript player => player.Player,
+		Doom3NpcScript npc => npc.GameObject,
+		_ => null,
+	};
 
 	/// <summary>Health set by scripts on entities that take no damage (see <c>setHealth</c>).</summary>
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Doom3Entity, KeptHealth> keptHealth = new();

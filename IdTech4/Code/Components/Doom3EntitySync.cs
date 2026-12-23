@@ -846,7 +846,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			: [entity];
 		foreach ( var member in members )
 		{
+			bool changes = IsAuthority && member.IsHidden != hidden;
+			// While its colliders are there.
+			if ( changes && hidden )
+				Doom3Navigation.Get( member.Scene )?.Changed( member.GameObject );
 			Doom3EntityEvents.SetHidden( member, hidden );
+			if ( changes && !hidden )
+				Doom3Navigation.Get( member.Scene )?.Changed( member.GameObject );
 			if ( !IsAuthority || member.Number < 0 || Get( member.Scene ) is not { } sync )
 				continue;
 			sync.Track( member.Number ).Hidden = hidden ? 1 : 0;

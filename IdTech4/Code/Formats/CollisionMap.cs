@@ -7,6 +7,32 @@ namespace IdTech4.Formats;
 public sealed record CollisionPolygon( string Material, Vector3[] Points, Vector3 Normal );
 
 /// <summary>
+/// A convex piece of what a map collides with: its faces, each by its normal and how far along that it is. What's inside is
+/// behind all of them.
+/// </summary>
+public sealed record CollisionBrush( (Vector3 Normal, float Distance)[] Planes, BBox Bounds )
+{
+	/// <summary>Where three of its faces meet and no other cuts that off.</summary>
+	public List<Vector3> Corners()
+	{
+		var corners = new List<Vector3>();
+		for ( int i = 0; i < Planes.Length; i++ )
+			for ( int j = i + 1; j < Planes.Length; j++ )
+				for ( int k = j + 1; k < Planes.Length; k++ )
+				{
+					var (a, b, c) = (Planes[i], Planes[j], Planes[k]);
+					float volume = a.Normal.Dot( b.Normal.Cross( c.Normal ) );
+					if ( MathF.Abs( volume ) < 0.001f )
+						continue;
+					var corner = (b.Normal.Cross( c.Normal ) * a.Distance + c.Normal.Cross( a.Normal ) * b.Distance + a.Normal.Cross( b.Normal ) * c.Distance) / volume;
+					if ( Planes.All( x => x.Normal.Dot( corner ) - x.Distance < 0.1f ) )
+						corners.Add( corner );
+				}
+		return corners;
+	}
+}
+
+/// <summary>
 /// What a map collides with once it's compiled. The world is <c>worldMap</c>, and entities made out of brushes have
 /// models named after them, which are relative to them.
 /// </summary>
@@ -16,6 +42,15 @@ public sealed class CollisionMap
 
 	/// <summary>Polygons by the name of their model, which is in lower case.</summary>
 	public readonly Dictionary<string, List<CollisionPolygon>> Models = [];
+
+	/// <summary>The world's brushes that stop monsters and aren't solid (<c>monsterclip</c>), which only monsters collide with.</summary>
+	public readonly List<CollisionBrush> MonsterClips = [];
+
+	/// <summary>
+	/// The world's brushes that are only solid to what works out where monsters can go (<c>aas_solid</c>): they keep them out,
+	/// or are a floor where what they walk on isn't the world's.
+	/// </summary>
+	public readonly List<CollisionBrush> WaySolids = [];
 
 	public CollisionMap( byte[] data )
 	{
@@ -31,11 +66,11 @@ public sealed class CollisionMap
 			scanner.Expect( "collisionModel" );
 			var name = scanner.Next().ToLowerInvariant();
 			scanner.Expect( '{' );
-			Models[name] = ReadModel( scanner );
+			Models[name] = ReadModel( scanner, name == World );
 		}
 	}
 
-	static List<CollisionPolygon> ReadModel( Scanner scanner )
+	List<CollisionPolygon> ReadModel( Scanner scanner, bool isWorld )
 	{
 		var vertices = Array.Empty<Vector3>();
 		var edges = Array.Empty<(int From, int To)>();
@@ -73,14 +108,34 @@ public sealed class CollisionMap
 					while ( !scanner.TryTake( '}' ) )
 						polygons.Add( ReadPolygon( scanner, vertices, edges ) );
 					break;
+				// Entities' brushes don't have anything that their polygons don't.
+				case "brushes" when isWorld:
+					while ( !scanner.TryTake( '}' ) )
+						ReadBrush( scanner );
+					break;
 				default:
-					// The tree that polygons are sorted into and the brushes, which don't have anything that the
-					// polygons don't.
+					// The tree that polygons are sorted into.
 					scanner.SkipBlock();
 					break;
 			}
 		}
 		return polygons;
+	}
+
+	void ReadBrush( Scanner scanner )
+	{
+		var planes = new (Vector3 Normal, float Distance)[scanner.ReadInt()];
+		scanner.Expect( '{' );
+		for ( int i = 0; i < planes.Length; i++ )
+			planes[i] = (scanner.ReadVector3(), scanner.ReadFloat());
+		scanner.Expect( '}' );
+		var bounds = new BBox( scanner.ReadVector3(), scanner.ReadVector3() );
+		// What it is to what collides with it, separated by commas.
+		var contents = scanner.Next().Split( ',' );
+		if ( contents.Contains( "monsterclip" ) && !contents.Contains( "solid" ) )
+			MonsterClips.Add( new CollisionBrush( planes, bounds ) );
+		else if ( contents.Contains( "aas_solid" ) )
+			WaySolids.Add( new CollisionBrush( planes, bounds ) );
 	}
 
 	static CollisionPolygon ReadPolygon( Scanner scanner, Vector3[] vertices, (int From, int To)[] edges )

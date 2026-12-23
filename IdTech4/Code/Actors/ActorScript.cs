@@ -426,7 +426,7 @@ public sealed class ActorScript
 	}
 
 	/// <summary>Whether a channel's animation is done, or will be in so many frames (0x1000e8d0): never while one goes round.</summary>
-	bool IsDone( int channel, int blend )
+	public bool IsDone( int channel, int blend )
 	{
 		var animator = channel == ActorAnimator.Head ? head : body;
 		if ( animator is null )

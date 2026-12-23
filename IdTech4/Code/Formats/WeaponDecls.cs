@@ -341,6 +341,9 @@ public sealed record WeaponDescription
 	/// <summary>How far shots can be off, in degrees.</summary>
 	public float Spread { get; init; }
 
+	/// <summary>Whether firing it doesn't give its owner away to monsters (<c>silent_fire</c>).</summary>
+	public bool IsSilent { get; init; }
+
 	/// <summary>The light when it fires, or that it is for a flashlight.</summary>
 	public Color FlashColor { get; init; }
 	public float FlashRadius { get; init; }
@@ -635,6 +638,7 @@ public static class WeaponDecls
 			Brass = ReadDebris( decls, Value( "def_ejectBrass" ) ),
 			BrassDelayMs = (int)Number( Value( "ejectBrassDelay" ) ),
 			Spread = Number( Value( "spread" ) ),
+			IsSilent = Number( Value( "silent_fire" ) ) != 0,
 			FlashColor = ToColor( Value( "flashColor" ) ),
 			FlashRadius = Number( Value( "flashRadius" ) ),
 			FlashTime = Number( Value( "flashTime" ) ),

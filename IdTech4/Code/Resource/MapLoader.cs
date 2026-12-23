@@ -556,9 +556,45 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		}
 		if ( BuildModel( $"{prefix}/collision_ricochet", null, polygons.Where( x => IsRicochet( x.Material ) && !IsPlayerClipOnly( x.Material ) ).ToList() ) is { } ricochet )
 			AddRicochet( world, ricochet, true );
-		if ( BuildModel( $"{prefix}/collision_playerclip", null, polygons.Where( x => IsPlayerClipOnly( x.Material ) ).ToList() ) is { } clip )
+		if ( BuildModel( $"{prefix}/collision_playerclip", null, polygons.Where( x => IsPlayerClipOnly( x.Material ) && IsMonsterClip( x.Material ) ).ToList() ) is { } clip )
 			AddTaggedCollision( world, clip, true, "player clip collision", PlayerClipTag );
+		// What stops players and not monsters isn't in the way of those that find their way by the navmesh.
+		if ( BuildModel( $"{prefix}/collision_onlyplayers", null, polygons.Where( x => IsPlayerClipOnly( x.Material ) && !IsMonsterClip( x.Material ) ).ToList() ) is { } onlyPlayers )
+			AddTaggedCollision( world, onlyPlayers, true, "only player clip collision", PlayerClipTag ).Tags.Add( Doom3Navigation.LeftOutTag );
+		if ( HasActors )
+			AddNavigation( world, polygons );
 	}
+
+	/// <summary>Whether the map has any monsters or characters.</summary>
+	bool HasActors => map.Entities.Any( x => Decls.Entities.GetValueOrDefault( x.ClassName.ToLowerInvariant() ) is { } def && Doom3Actor.IsActorClass( Decls.ValueOf( def, "spawnclass" ) ) );
+
+	/// <summary>
+	/// What monsters find their way by apart from what everybody collides with (<see cref="Doom3MapNavigation"/>): the clip that
+	/// only stops them, whose tops they may walk on, and what's solid to nothing else (<c>aas_solid</c>).
+	/// </summary>
+	void AddNavigation( GameObject world, IReadOnlyList<CollisionPolygon> polygons )
+	{
+		var go = new GameObject( world, true, "navigation" );
+		var navigation = go.AddComponent<Doom3MapNavigation>();
+		navigation.Mount = mount.Ident;
+		navigation.MapName = prefix.StartsWith( $"{mount.Ident}/maps/" ) ? prefix[$"{mount.Ident}/maps/".Length..] : null;
+		if ( BuildModel( $"{prefix}/collision_monsterclip", null, polygons.Where( x => !IsSolid( x.Material ) ).ToList(), collides: IsMonsterClip ) is { } clip )
+			Add( clip, "monster clip" );
+		if ( collision.WaySolids.Count > 0 )
+		{
+			var builder = Model.Builder.WithName( $"{prefix}/collision_aas_solid" );
+			var body = builder.AddBody();
+			foreach ( var brush in collision.WaySolids )
+				body.AddHull( brush.Corners().ToArray() );
+			Add( builder.Create(), "aas solid" );
+		}
+
+		void Add( Model model, string name ) =>
+			AddTaggedCollision( go, model, true, name, Doom3MapNavigation.ClipTag ).Components.Get<ModelCollider>().ColliderFlags = ColliderFlags.IgnoreTraces;
+	}
+
+	/// <summary>Whether a material stops monsters, <c>nonsolid</c> or not (<c>monsterclip</c>).</summary>
+	bool IsMonsterClip( string material ) => Decls.FindMaterial( material ) is { IsMonsterClip: true };
 
 	/// <summary>The engine's tag for what only stops players, which shots and projectiles leave out of their traces.</summary>
 	internal const string PlayerClipTag = "playerclip";
@@ -584,13 +620,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	void AddRicochet( GameObject parent, Model model, bool isStatic ) => AddTaggedCollision( parent, model, isStatic, "ricochet collision", Doom3Surfaces.RicochetTag );
 
 	/// <summary>A collider on a leaf child of its own whose shapes all take <paramref name="tag"/> (see <see cref="AddRicochet"/>).</summary>
-	void AddTaggedCollision( GameObject parent, Model model, bool isStatic, string name, string tag )
+	GameObject AddTaggedCollision( GameObject parent, Model model, bool isStatic, string name, string tag )
 	{
 		var go = new GameObject( parent, true, name );
 		go.Tags.Add( tag );
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = model;
 		collider.Static = isStatic;
+		return go;
 	}
 
 	readonly Dictionary<string, (Model Others, Model Ricochet)?> ricochetSplits = [];
@@ -744,7 +781,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// if there's nothing to it.
 	/// </summary>
 	/// <param name="bounds">What it's culled and sorted by, if that isn't where its surfaces are.</param>
-	Model BuildModel( string name, IReadOnlyList<Surface3D> surfaces, IReadOnlyList<CollisionPolygon> polygons, BBox? bounds = null )
+	/// <param name="collides">Which materials' polygons are collided with, if not those that stop players.</param>
+	Model BuildModel( string name, IReadOnlyList<Surface3D> surfaces, IReadOnlyList<CollisionPolygon> polygons, BBox? bounds = null, Func<string, bool> collides = null )
 	{
 		var builder = Model.Builder.WithName( name );
 		// What's collided with is in the polygons.
@@ -752,7 +790,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( surfaces is { Count: > 0 } )
 			meshes.Add( surfaces, _ => [] );
 		bool hasMeshes = meshes.Materials.Any();
-		bool hasBodies = polygons is not null && AddCollision( builder, polygons );
+		bool hasBodies = polygons is not null && AddCollision( builder, polygons, collides ?? IsSolid );
 		if ( !hasMeshes && !hasBodies )
 			return null;
 
@@ -779,11 +817,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// </remarks>
 	bool IsSolid( string material ) => Decls.FindMaterial( material ) is not { } decl || !decl.IsNonSolid || decl.IsPlayerClip;
 
-	/// <summary>Add bodies for the polygons that players collide with, by what they're made of. Gives whether there were any.</summary>
-	bool AddCollision( ModelBuilder builder, IReadOnlyList<CollisionPolygon> polygons )
+	/// <summary>Add bodies for the polygons that are collided with, by what they're made of. Gives whether there were any.</summary>
+	bool AddCollision( ModelBuilder builder, IReadOnlyList<CollisionPolygon> polygons, Func<string, bool> collides )
 	{
 		bool any = false;
-		foreach ( var group in polygons.Where( x => x.Points.Length >= 3 && IsSolid( x.Material ) ).GroupBy( x => SurfaceTypes.For( Decls.FindMaterial( x.Material ) ) ) )
+		foreach ( var group in polygons.Where( x => x.Points.Length >= 3 && collides( x.Material ) ).GroupBy( x => SurfaceTypes.For( Decls.FindMaterial( x.Material ) ) ) )
 		{
 			var positions = new List<Vector3>();
 			var welded = new Dictionary<Vector3, uint>();
@@ -918,6 +956,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			go = AddGuis( entity, go, key is not null ? proc?.Models.GetValueOrDefault( key ) : GuiSurfacesOf( model ), Value ) ?? go;
 		}
 		go = AddBehavior( entity, spawnClass, go, key, Value ) ?? go;
+		// The game's monsters' areas were compiled without what may move, doors shut or open included: they find their way as if
+		// it weren't there, and open or push it once they come to it.
+		if ( go is not null && (Moves( spawnClass ) || IsLoose( spawnClass )) )
+			go.Tags.Add( Doom3Navigation.LeftOutTag );
 
 		// A light with a model is one entity in the game.
 		if ( light is not null && go is not null )
@@ -950,6 +992,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	/// <summary>Those that move, whose colliders follow them.</summary>
 	static bool Moves( string spawnClass ) => spawnClass is "idDoor" or "idRotater" or "idMover" or "idBobber" or "idPendulum" or "idElevator";
+
+	/// <summary>Those that are pushed about or picked up.</summary>
+	static bool IsLoose( string spawnClass ) => spawnClass is "idMoveable" or "idBarrel" or "idExplodingBarrel" || spawnClass.EndsWith( "Item", StringComparison.Ordinal );
 
 	/// <summary>
 	/// Whether an entity is never moved or changed, so that it can be batched into the world: of a class that isn't
@@ -1205,6 +1250,26 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				go ??= Place( entity, false );
 				behavior = go.AddComponent<Doom3Vacuum>();
 				break;
+			case "idFuncAASObstacle" when brushModel is not null && collision?.Models.GetValueOrDefault( brushModel ) is { Count: > 0 } sides:
+			{
+				go ??= Place( entity, false );
+				var obstacle = go.AddComponent<Doom3AasObstacle>();
+				obstacle.On = PlayerItems.Atoi( value( "start_on" ) ) != 0;
+				obstacle.Area = Doom3MapNavigation.Block( go, BBox.FromPoints( sides.SelectMany( x => x.Points ) ) );
+				behavior = obstacle;
+				break;
+			}
+			case "idCombatNode":
+			{
+				go ??= Place( entity, false );
+				var node = go.AddComponent<Doom3CombatNode>();
+				(node.Near, node.Far, node.Height) = (Number( value( "min" ), 0 ), Number( value( "max" ), 0 ), Number( value( "height" ), 0 ));
+				node.Angle = Number( value( "fov" ), 60 );
+				node.Offset = new MapEntity( new() { ["offset"] = value( "offset" ) ?? "" } ).Vector( "offset" ) ?? Vector3.Zero;
+				node.IsOff = Flag( value( "start_off" ) );
+				behavior = node;
+				break;
+			}
 			case "idFuncPortal" or "idVacuumSeparatorEntity":
 			{
 				go ??= Place( entity, false );
@@ -1375,8 +1440,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// it's not less, with a warning), triggerFirst; Multi also requires and removeItem, toggleTriggerFirst (read when touched,
 	/// 0x1009de16), triggerWithSelf, facing and angleLimit (read when it goes off, 0x1009da20), and who may touch it:
 	/// players unless <c>noTouch</c> or <c>noClient</c>, others with <c>anyTouch</c> or <c>noClient</c>; a
-	/// <c>flashlight_trigger</c> is only touched by the flashlight, which the mount hasn't got. EntityName has
-	/// <c>entityname</c>.
+	/// <c>flashlight_trigger</c> is only touched by a flashlight's beam. EntityName has <c>entityname</c>.
 	/// </summary>
 	Doom3Trigger AddTrigger( GameObject go, string brushModel, Func<string, string> value, bool isEntityName )
 	{
@@ -1416,8 +1480,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				: Flag( value( "noTouch" ) ) ? (false, false)
 				: Flag( value( "noClient" ) ) ? (false, true)
 				: (true, false);
-			if ( Flag( value( "flashlight_trigger" ) ) )
-				(trigger.TouchClient, trigger.TouchOther) = (false, false);
+			trigger.TouchFlashlight = Flag( value( "flashlight_trigger" ) );
 		}
 
 		// Without brushes (relays) nothing's ever in it.
@@ -1472,7 +1535,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// flashlight one), which players don't collide with; idTrigger_Touch and force fields take their clip model out
 	/// of their physics altogether.
 	/// </summary>
-	static bool IsVolume( string spawnClass ) => spawnClass.StartsWith( "idTrigger", StringComparison.Ordinal ) || spawnClass == "idForceField";
+	static bool IsVolume( string spawnClass ) => spawnClass.StartsWith( "idTrigger", StringComparison.Ordinal ) || spawnClass is "idForceField" or "idFuncAASObstacle";
 
 	/// <summary>
 	/// Whether an entity's <c>solid</c> key is read by its class. Lights don't read it: one with a brush model keeps
@@ -1588,6 +1651,11 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			}
 			if ( split?.Ricochet is { } ricochet )
 				AddRicochet( go, ricochet, isStaticCollider );
+			// An unseen barrier for players: as the world's, neither monsters nor shots are stopped by it. Not a mover's, whose
+			// tags what's bound to it would take.
+			if ( spawnClass is "idStaticEntity" && collision?.Models.GetValueOrDefault( key ) is { Count: > 0 } stops
+				&& stops.All( x => IsPlayerClipOnly( x.Material ) && !IsMonsterClip( x.Material ) && Decls.FindMaterial( x.Material ) is { IsGui: false } ) )
+				go.Tags.Add( PlayerClipTag, Doom3Navigation.LeftOutTag );
 		}
 		return go;
 	}
@@ -1983,6 +2051,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			: keys.Vector( "mins" ) is { } mins && keys.Vector( "maxs" ) is { } maxs ? new BBox( mins, maxs )
 			: new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 64 ) );
 		var hull = new GameObject( go, true, "collider" );
+		// They go round each other as they come to it: a navmesh would keep holes where they stood when it was made.
+		hull.Tags.Add( Doom3Navigation.LeftOutTag );
 		// Shots go past it to the hitboxes, as past a player's; with no hitboxes it's the box that they hit.
 		if ( renderer.Model.HitboxSet is { All.Count: > 0 } )
 			hull.Tags.Add( "playercontroller" );
@@ -2012,6 +2082,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			follower.GoesAtDeath = Flag( Decls.ValueOf( part, "remove" ) );
 		}
 
+		// Only for what the engine's NPCs hear: whom it sees is the actor's. An NPC takes the senses that are there before it.
+		go.AddComponent<Sandbox.Npcs.Layers.SensesLayer>().Targets = Sandbox.Npcs.Layers.SensesLayer.SenseTargets.None;
 		var npc = go.AddComponent<Doom3Monster>();
 		npc.Renderer = renderer;
 		npc.DisplayName = DisplayName( entity.ClassName );

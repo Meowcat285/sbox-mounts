@@ -65,6 +65,15 @@ public abstract class IdTech4Mount : BaseGameMount
 			return map is not null && mapBrushModels.TryGetValue( map, out var kept ) ? kept : null;
 	}
 
+	/// <summary>What a map collides with but its world's polygons: as it's kept, or read again for a scene that was built in an earlier session.</summary>
+	internal CollisionMap CollisionOf( string map )
+	{
+		if ( BrushModelsOf( map ) is { } kept )
+			return kept.Collision;
+		var path = $"maps/{map}.cm";
+		return Files?.Has( path ) == true ? new CollisionMap( Files.Read( path ) ) : null;
+	}
+
 	internal void ForgetBrushModels( string map )
 	{
 		lock ( mapBrushModels )

@@ -81,7 +81,7 @@ public sealed partial class ScriptRuntime
 	public long Frame { get; private set; }
 
 	/// <summary>
-	/// Seconds per game frame, which <c>sys.getFrameTime</c> gives. doom_defs.script says 16 ms (GAME_FRAMETIME);
+	/// Seconds per game frame, by which <c>sys.getFrameTime</c> answers. doom_defs.script says 16 ms (GAME_FRAMETIME);
 	/// dhewm3 gives 0.017. Not checked in gamex86.dll.
 	/// </summary>
 	public double FrameTime { get; set; } = 0.016;

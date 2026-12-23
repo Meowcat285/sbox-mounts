@@ -869,6 +869,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( body.IsValid() )
 			body.MotionEnabled = false;
 		ExplodeBeams( description );
+		// 0x1008fefb: whatever it is, it gives away who launched it; the engine's NPCs only hear what blows up.
+		Doom3Actors.Alert( Scene, Attacker, position, description.Splash is not null );
 
 		if ( hit is { } tr && description.Damage is { } damage )
 		{

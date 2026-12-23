@@ -1,7 +1,60 @@
 using IdTech4.Scripting;
 using Sandbox.Diagnostics;
+using Sandbox.Npcs;
 
 namespace IdTech4;
+
+/// <summary>A trigger that monsters touch as they move, by its box in the world, on the host.</summary>
+interface IDoom3TouchedByActors
+{
+	BBox TouchedIn { get; }
+	void TouchedBy( Doom3Actor actor );
+}
+
+/// <summary>
+/// An NPC of the engine as an actor's scripts see it: whom it fights, with what they ask of an enemy. A save of the map can't
+/// name it.
+/// </summary>
+sealed class Doom3NpcScript : IScriptEventHandler
+{
+	readonly BaseNpc npc;
+
+	public ScriptEntity Script { get; }
+	public GameObject GameObject => npc.IsValid() ? npc.GameObject : null;
+	public string Kind => "npc";
+
+	public Doom3NpcScript( BaseNpc npc )
+	{
+		this.npc = npc;
+		Script = new ScriptEntity( npc.GameObject.Name, this );
+	}
+
+	public bool TryCall( ref ScriptCall c )
+	{
+		switch ( c.Name )
+		{
+			case "getHealth":
+				c.Return( npc.IsValid() ? npc.Health : 0 );
+				return true;
+			case "getOrigin" or "getWorldOrigin":
+				c.Return( npc.IsValid() ? npc.WorldPosition : Vector3.Zero );
+				return true;
+			case "getLinearVelocity":
+				c.Return( npc.IsValid() ? BaseNpc.GetVelocity( npc.GameObject ) : Vector3.Zero );
+				return true;
+			case "getAngles":
+				c.Return( new Vector3( 0, npc.IsValid() ? npc.WorldRotation.Yaw() : 0, 0 ) );
+				return true;
+			case "getKey":
+				c.Return( "" );
+				return true;
+			case "getFloatKey" or "getIntKey":
+				c.Return( 0f );
+				return true;
+		}
+		return false;
+	}
+}
 
 /// <summary>
 /// The scene's <see cref="Doom3Actor"/>s: has them think in the game's frames, knows which of them nobody could see or come
@@ -63,13 +116,165 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 
 	internal void Remove( Doom3JointFollower follower ) => followers.Remove( follower );
 
+	// ---- Who's there, for them
+
+	readonly List<PlayerController> players = [];
+	readonly List<BaseNpc> strangers = [];
+	readonly Dictionary<GameObject, ScriptEntity> npcEntities = [];
+	int strangersKnown = int.MinValue / 2;
+
+	/// <summary>The players in this frame, and the engine's NPCs that aren't Doom 3's as of a quarter of a second ago at most.</summary>
+	internal IReadOnlyList<PlayerController> Players => players;
+	internal IReadOnlyList<BaseNpc> Strangers => strangers;
+
+	void FindOthers( int now )
+	{
+		players.Clear();
+		players.AddRange( Scene.GetAllComponents<PlayerController>() );
+		if ( now - strangersKnown is >= 0 and < 250 )
+			return;
+		strangersKnown = now;
+		strangers.Clear();
+		foreach ( var npc in Scene.GetAllComponents<BaseNpc>() )
+			if ( npc is not Doom3Monster )
+				strangers.Add( npc );
+		if ( npcEntities.Count == 0 )
+			return;
+		foreach ( var (go, entity) in npcEntities )
+			if ( !go.IsValid() )
+			{
+				entity.IsRemoved = true;
+				npcEntities.Remove( go );
+			}
+	}
+
+	/// <summary>What scripts know somebody by: an actor or anything else of a map, a player, or an NPC of the engine; null for whatever else.</summary>
+	internal ScriptEntity EntityOf( GameObject go )
+	{
+		if ( !go.IsValid() )
+			return null;
+		if ( Doom3Entity.PlayerOf( go ) is not null )
+			return Doom3ScriptSystem.Get( Scene )?.Players.EntityOf( go );
+		if ( go.Components.GetInAncestorsOrSelf<Doom3Entity>() is { Number: >= 0 } mapped )
+			return mapped.Script;
+		if ( go.Components.GetInAncestorsOrSelf<BaseNpc>() is not { } npc || npc is Doom3Monster )
+			return null;
+		if ( !npcEntities.TryGetValue( npc.GameObject, out var entity ) )
+			npcEntities[npc.GameObject] = entity = new Doom3NpcScript( npc ).Script;
+		return entity;
+	}
+
+	/// <summary>Whether a player could see into an area, or come there: what the game asks of its areas before anybody looks or listens (0x10036100).</summary>
+	internal bool MayBeSeen( int area ) => !areasKnown || (uint)area >= (uint)seen.Length || joined[area] && seen[area];
+
+	/// <summary>Ways that aren't urgent are looked for by so many a frame, whoever asks first.</summary>
+	const int SearchesPerFrame = 2;
+	int searches;
+
+	internal bool MaySearch() => searches++ < SearchesPerFrame;
+
+	/// <summary>
+	/// Somebody gave themselves away to everyone by a noise, on the host (see <see cref="Doom3Actor.Alert"/>): in the game a
+	/// weapon that isn't silent, what a projectile blows up in, and hurting or killing a monster.
+	/// </summary>
+	internal void Alert( ScriptEntity to )
+	{
+		if ( to is null || actors.Count == 0 || Doom3ScriptSystem.Get( Scene ) is not { } system )
+			return;
+		foreach ( var actor in actors )
+			if ( actor.IsValid() && !actor.IsDead )
+				actor.Alert( to, system.EventTime );
+	}
+
+	/// <summary>
+	/// A noise of a Doom 3 weapon or what it launched, on the host: for Doom 3's actors, and if it's
+	/// <paramref name="loud"/>, as the engine's own weapons tell its NPCs of theirs.
+	/// </summary>
+	internal static void Alert( Scene scene, GameObject by, Vector3 at, bool loud )
+	{
+		if ( !by.IsValid() || !Doom3EntitySync.IsAuthority || Get( scene ) is not { } system )
+			return;
+		if ( system.actors.Count > 0 )
+			system.Alert( system.EntityOf( by ) );
+		if ( loud )
+			scene.GetSystem<NpcSystem>()?.EmitStimulus( StimulusKinds.Gunshot, at, by, 3000, 1.5f );
+	}
+
+	// ---- What they touch
+
+	readonly List<IDoom3TouchedByActors> touched = [], touchedNow = [];
+
+	internal void Add( IDoom3TouchedByActors volume ) => touched.Add( volume );
+	internal void Remove( IDoom3TouchedByActors volume ) => touched.Remove( volume );
+
+	/// <summary>An actor has moved: it touches the triggers that its box is in (TouchTriggers, 0x1001f1e0).</summary>
+	internal void TouchedBy( Doom3Actor actor )
+	{
+		var box = actor.Bounds;
+		touchedNow.Clear();
+		foreach ( var volume in touched )
+			if ( volume.TouchedIn.Overlaps( box ) )
+				touchedNow.Add( volume );
+		// Those first, as touching one may add or remove others.
+		foreach ( var volume in touchedNow )
+			if ( volume is Component { IsValid: true, Active: true } && actor.IsValid() )
+				volume.TouchedBy( actor );
+		touchedNow.Clear();
+	}
+
+	// ---- Flashlights
+
+	/// <summary>
+	/// What the beams of Doom 3's flashlights fall on, on the host (0x100a4dc0): it wakes a monster that sleeps until then,
+	/// and touches a <c>flashlight_trigger</c>. As the game's, one line straight ahead and one that goes round in the cone.
+	/// </summary>
+	void Shine( int now )
+	{
+		bool anyone = false;
+		foreach ( var actor in actors )
+			anyone |= actor.IsValid() && actor.WakesByLight;
+		foreach ( var volume in touched )
+			anyone |= volume is Doom3Trigger { TouchFlashlight: true };
+		if ( !anyone )
+			return;
+		foreach ( var player in players )
+		{
+			if ( !player.IsValid() || player.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants )?.ActiveItem is not Doom3Weapon { FlashlightOn: true, Weapon.FlashIsPointLight: false } weapon )
+				continue;
+			var (target, up, right) = weapon.FlashlightCone;
+			var eye = player.EyeTransform;
+			float seconds = now * 0.001f;
+			var ahead = eye.Rotation * target;
+			FallsOn( player, eye.Position, ahead );
+			FallsOn( player, eye.Position, ahead + eye.Rotation * up * MathF.Sin( 31.34f * seconds ) + eye.Rotation * right * MathF.Sin( 12.17f * seconds ) );
+		}
+	}
+
+	void FallsOn( PlayerController player, Vector3 from, Vector3 by )
+	{
+		var hit = Scene.Trace.Ray( from, from + by ).IgnoreGameObjectHierarchy( player.GameObject ).WithoutTags( "trigger", "playerclip", "ragdoll", "debris" ).Run();
+		float reach = hit.Hit ? hit.Distance : by.Length;
+		var ray = new Ray( from, by.Normal );
+		foreach ( var volume in touched )
+			if ( volume is Doom3Trigger { TouchFlashlight: true, Active: true } trigger && trigger.TouchedIn.Trace( ray, reach, out _ ) )
+			{
+				trigger.FlashedBy( player.GameObject );
+				return;
+			}
+		if ( hit.GameObject?.Components.GetInAncestorsOrSelf<Doom3Actor>() is { WakesByLight: true } woken )
+			woken.Activate( player.GameObject );
+	}
+
 	/// <summary>One game frame on the host.</summary>
 	internal void Think( int now, int previous, Action<string, Exception> failed )
 	{
 		if ( actors.Count == 0 )
 			return;
 		using var profile = ScopeThink.Start();
+		FindOthers( now );
 		UpdateAreas();
+		searches = 0;
+		Shine( now );
 		// From a copy: one may come or go as another thinks.
 		thinking.Clear();
 		thinking.AddRange( actors );
@@ -130,7 +335,7 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 			return;
 		}
 		playerAreasNow.Clear();
-		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		foreach ( var player in players )
 			if ( areas.AreaOf( player.WorldPosition + Vector3.Up * 32 ) is >= 0 and var area && !playerAreasNow.Contains( area ) )
 				playerAreasNow.Add( area );
 		// A player outside every area (noclip) leaves things as they were.
@@ -158,6 +363,20 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 	}
 
 	bool IsShut( int portal ) => (uint)portal < (uint)doors.Length && doors[portal];
+
+	bool[] seenFrom;
+
+	/// <summary>Whether places on the floor are out of sight of an area that somebody stands in, to be asked at once; null where that isn't known.</summary>
+	internal Predicate<Vector3> HiddenFrom( Vector3 feet )
+	{
+		if ( !areasKnown || Doom3Areas.Get( Scene ) is not { } areas || areas.AreaOf( feet + Vector3.Up * 32 ) is not (>= 0 and var from) || !areas.Flood( from, IsShut, ref one ) )
+			return null;
+		if ( seenFrom?.Length != areas.AreaCount )
+			seenFrom = new bool[areas.AreaCount];
+		Array.Clear( seenFrom );
+		areas.AddMaybeSeen( from, seenFrom );
+		return x => areas.AreaOf( x + Vector3.Up * 32 ) is >= 0 and var area && !(one[area] && seenFrom[area]);
+	}
 
 	/// <summary>Whether an actor is dormant now (see the remarks).</summary>
 	/// <param name="area">The area it's in, or -1 for none, which is taken as anywhere.</param>

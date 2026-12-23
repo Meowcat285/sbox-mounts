@@ -38,6 +38,7 @@ sealed class ActorModel
 
 		/// <summary>The channels that have joints; none are masked on a head, whose animations play on all of it.</summary>
 		public List<(int Channel, bool IsMasked)> Channels;
+		public int RootChannel;
 		public readonly Dictionary<string, (Clip Clip, int Frames, float Rate, Vector3[] Origins)> Clips = new( StringComparer.OrdinalIgnoreCase );
 
 		/// <summary>See <see cref="MovedVertices"/>; made once something is hit.</summary>
@@ -63,6 +64,24 @@ sealed class ActorModel
 	public Graph Graph { get; private set; }
 	public IReadOnlyList<ActorClip> Clips { get; private set; }
 	public Md5Mesh Mesh => rig.Mesh;
+
+	/// <summary>The channel that has the root joint, whose animations move whoever plays them.</summary>
+	public int RootChannel => rig.RootChannel;
+
+	/// <summary>Where a joint is from the origin of what's drawn with the model as an animation begins, or null without such a joint or animation.</summary>
+	internal Vector3? JointIn( IdTech4Mount game, string animation, string joint )
+	{
+		var joints = rig.Mesh.Joints;
+		int at = 0;
+		while ( at < joints.Count && !joints[at].Name.Equals( joint, StringComparison.OrdinalIgnoreCase ) )
+			at++;
+		if ( at == joints.Count || Clips.FirstOrDefault( x => x.Animation.BaseName.Equals( animation, StringComparison.OrdinalIgnoreCase ) ) is not { } clip
+			|| game.ReadAnimation( clip.Animation.Path, rig.Mesh ) is not { } read )
+			return null;
+		var pose = read.ReadFrame( 0 );
+		pose[0].Position = Vector3.Zero;
+		return Md5Anim.ToModel( pose, x => joints[x].Parent )[at].Position + rig.Offset;
+	}
 
 	/// <summary>Where a joint is from the origin of what's drawn with the model, as the mesh has it, or null if there's none of that name.</summary>
 	public Transform? JointOf( string name )
@@ -170,17 +189,20 @@ sealed class ActorModel
 		if ( isHead )
 			masked.Add( (ActorAnimator.All, false) );
 		var taken = new HashSet<int>();
+		int root = ActorAnimator.All;
 		foreach ( var (channel, list) in channels )
 		{
 			int number = Array.FindIndex( channelNames, x => x.Equals( channel, StringComparison.OrdinalIgnoreCase ) );
 			var mine = JointList.Read( list, mesh.Joints ).Where( taken.Add ).ToHashSet();
 			if ( number <= 0 || mine.Count == 0 || isHead && number != ActorAnimator.Eyelids )
 				continue;
+			if ( mine.Contains( 0 ) )
+				root = number;
 			// Every joint has to be named, as one that isn't takes its weight from those around it.
 			skeleton.AddBoneMask( channelNames[number], Enumerable.Range( 0, mesh.Joints.Count ).ToDictionary( x => mesh.Joints[x].Name, x => mine.Contains( x ) ? 1f : 0f ) );
 			masked.Add( (number, true) );
 		}
-		return new Rig { Mesh = mesh, Offset = offset, Skeleton = skeleton.Create( $"{game.Ident}/{path}|{offset}.skeleton" ), Channels = masked.OrderBy( x => x.Channel ).ToList() };
+		return new Rig { Mesh = mesh, Offset = offset, Skeleton = skeleton.Create( $"{game.Ident}/{path}|{offset}.skeleton" ), Channels = masked.OrderBy( x => x.Channel ).ToList(), RootChannel = root };
 	}
 
 	void Build( IdTech4Mount game, string name, IReadOnlyList<ActorAnimation> animations )
@@ -197,8 +219,24 @@ sealed class ActorModel
 					continue;
 				rig.Clips[key] = made = MakeClip( $"{game.Ident}/{key}|{rig.Offset}.clip", animation, read );
 			}
-			clips.Add( new ActorClip( animation, made.Frames, made.Rate, made.Origins ) );
+			clips.Add( new ActorClip( animation, made.Frames, made.Rate, made.Origins ) { Turn = TurnOf( animation.Path ), FarTurn = TurnOf( animation.FarPath ) } );
 			played.Add( made.Clip );
+
+			// Which way the root joint has turned from its first frame, in degrees; null for one that doesn't turn who plays it.
+			float[] TurnOf( string path )
+			{
+				if ( path is null || !animation.Flags.HasFlag( AnimationFlags.Turns ) || game.ReadAnimation( path, rig.Mesh ) is not { } read )
+					return null;
+				var first = read.ReadFrame( 0 )[0].Rotation;
+				var turn = new float[read.FrameCount];
+				for ( int i = 1; i < turn.Length; i++ )
+				{
+					float yaw = (read.ReadFrame( i )[0].Rotation * first.Inverse).Yaw();
+					// Past half a turn it goes on rather than round.
+					turn[i] = turn[i - 1] + new Angles( 0, yaw - turn[i - 1], 0 ).Normal.yaw;
+				}
+				return turn;
+			}
 		}
 		Clips = clips;
 		Graph = MakeGraph( $"{game.Ident}/{name}.actor", played );
