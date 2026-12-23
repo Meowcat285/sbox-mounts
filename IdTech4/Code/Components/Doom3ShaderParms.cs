@@ -360,6 +360,15 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 			System( Scene )?.Animate( this );
 	}
 
+	/// <summary>Its renderers were given another skin: their live materials were made for the last one's.</summary>
+	internal void SkinChanged()
+	{
+		if ( live.Count == 0 )
+			return;
+		ReleaseLive();
+		Apply();
+	}
+
 	bool IDoom3Animated.Animate( int time )
 	{
 		if ( !this.IsValid() )
@@ -537,7 +546,9 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 		}
 	}
 
-	protected override void OnDestroy()
+	protected override void OnDestroy() => ReleaseLive();
+
+	void ReleaseLive()
 	{
 		foreach ( var (renderer, entry) in live )
 			Release( renderer, entry.Materials );

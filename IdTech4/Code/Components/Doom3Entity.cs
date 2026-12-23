@@ -99,8 +99,14 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// bodies stand still in their master, see <see cref="Bind"/>) or a pickup that isn't loose. Clients never simulate map props: a loose one is the host's network object, a bound one is moved by
 	/// <see cref="Doom3EntitySync"/>. The same rule as <see cref="OnStart"/>'s.
 	/// </summary>
-	internal bool SimulatesHere => Doom3EntitySync.IsAuthority && Doom3EntitySync.MasterOf( GameObject ) is null
+	internal bool SimulatesHere => Doom3EntitySync.IsAuthority && !IsBound
 		&& (Doom3EntitySync.IsNetworked( GameObject ) || Components.Get<BaseInventoryItem>() is null && Components.Get<Doom3Ammo>() is null);
+
+	/// <summary>Whether it's bound to another entity: under it, or kept on a joint of it.</summary>
+	internal bool IsBound => Doom3EntitySync.MasterOf( GameObject ) is not null || Components.Get<Doom3JointFollower>() is not null;
+
+	/// <summary>On the host: its removal has been seen to, or its map is going, so nothing is left to do as it's destroyed (see <see cref="Doom3ScriptSystem.Lost"/>).</summary>
+	internal bool IsRemovalKnown { get; set; }
 
 	bool startHiddenDone;
 	List<string> resolvedTargets;
@@ -228,7 +234,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		// A loose prop that clients build themselves is moved by the host's copy (see Doom3EntitySync). A pickup that's a
 		// map entity is one bound to another, which it rides everywhere, as its class (idItem) isn't a moveable one. Here
 		// rather than in the map, as the scene it's saved to doesn't keep the flag on a prefab's copy.
-		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || Doom3EntitySync.MasterOf( GameObject ) is not null || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
+		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || IsBound || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
 			body.MotionEnabled = false;
 		if ( IsWorld )
 			Doom3LevelChange.Get( Scene )?.WorldStarted( this );
@@ -285,6 +291,13 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			Doom3ScriptSystem.Get( Scene )?.MapGone( this );
 			Doom3Spawner.Get( Scene )?.MapGone( this );
 			Doom3SaveState.MapGone( this );
+		}
+		// Not one whose object stays, such as a weapon that a player keeps. One whose map isn't known any more went with it.
+		else if ( Number >= 0 && !IsRemovalKnown && Doom3EntitySync.IsAuthority && !Scene.IsEditor && GameObject.IsDestroyed && Doom3ScriptSystem.Get( Scene ) is { } system )
+		{
+			var world = IsSpawned ? null : system.WorldOf( GameObject );
+			if ( IsSpawned ? Doom3Spawner.Get( Scene )?.IsLive( this, out world ) == true : world is not null )
+				system.Lost( this, world );
 		}
 		if ( IsSpawned )
 		{
@@ -370,10 +383,38 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	{
 		if ( !Doom3EntitySync.IsAuthority || !this.IsValid() )
 			return;
-		var system = Doom3ScriptSystem.Get( Scene );
+		EndInMap( Scene, Doom3ScriptSystem.Get( Scene )?.WorldOf( GameObject ) );
+		GameObject.Destroy();
+	}
+
+	/// <summary>
+	/// What <see cref="Remove"/> does, for one that's destroyed already (see <see cref="Doom3ScriptSystem.Lost"/>). Its
+	/// destructor finds the script object as it was (a sentry's removes its light), but events on the entity give nothing.
+	/// </summary>
+	/// <param name="scene">The scene it was in.</param>
+	/// <param name="world">The worldspawn of its map, or null for none.</param>
+	internal void RemoveDestroyed( Scene scene, Doom3Entity world )
+	{
+		if ( script is not null )
+			(script.Handler, script.IsRemoved) = (new Destroyed(), false);
+		EndInMap( scene, world );
+		if ( script is not null )
+			script.IsRemoved = true;
+	}
+
+	/// <summary>Answers every event with nothing.</summary>
+	sealed class Destroyed : IScriptEventHandler
+	{
+		bool IScriptEventHandler.TryCall( ref ScriptCall call ) => true;
+	}
+
+	/// <summary>All of its removal but destroying its object.</summary>
+	void EndInMap( Scene scene, Doom3Entity world )
+	{
+		var system = Doom3ScriptSystem.Get( scene );
 		if ( script is not null && system?.ExistingRuntimeFor( this ) is { } runtime )
 		{
-			runtime.Destruct( script, system.WorldOf( GameObject ) );
+			runtime.Destruct( script, world );
 			runtime.Signal( script, Doom3Signal.Removed );
 			script.IsRemoved = true;
 			// Threads running its methods carry on, as the game's do (dhewm3: a removed entity's loop
@@ -381,9 +422,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			// component, is let go so they don't keep the destroyed GameObject's components reachable until they end.
 			script.Handler = null;
 		}
-		RemoveBound( system );
-		Doom3EntitySync.Get( Scene )?.Removed( this );
-		GameObject.Destroy();
+		RemoveBound( scene, system );
+		Doom3EntitySync.Get( scene )?.Removed( this );
 	}
 
 	/// <summary>
@@ -391,12 +431,15 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// same frame once the threads that are due have run, and what's bound to that after it. A dhewm3 probe had the same
 	/// order: the master, its children as they were bound, then their children, each with its destructor and its signal.
 	/// </summary>
-	void RemoveBound( Doom3ScriptSystem system )
+	void RemoveBound( Scene scene, Doom3ScriptSystem system )
 	{
 		// Not a map's own object, which everything in the map is under without being bound to it.
 		if ( IsWorld )
 			return;
-		foreach ( var bound in GameObject.Components.GetAll<Doom3Entity>( FindMode.EverythingInDescendants ).Where( x => x.Number >= 0 && Doom3EntitySync.MasterOf( x.GameObject ) == this ).ToArray() )
+		// What was under one that's destroyed already went with it.
+		var under = this.IsValid() ? GameObject.Components.GetAll<Doom3Entity>( FindMode.EverythingInDescendants ) : [];
+		foreach ( var bound in under.Where( x => x.Number >= 0 && Doom3EntitySync.MasterOf( x.GameObject ) == this )
+			.Concat( Doom3Actors.Get( scene )?.FollowersOf( this ).Select( x => x.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) ).Where( x => x.IsValid() ) ?? [] ).ToArray() )
 		{
 			bound.Unbind();
 			if ( system?.ExistingRuntimeFor( bound ) is { } runtime )
@@ -411,12 +454,24 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// alphalabs3's crane holds is at rest with no contacts, at the same place in the crane all the way. Being hit still
 	/// hurts it (the held barrel exploded).
 	/// </summary>
-	internal void Bind( Doom3Entity master )
+	/// <param name="master">What it's bound to.</param>
+	/// <param name="joint">The joint of the master's that it's kept on, for a master that's an actor.</param>
+	internal void Bind( Doom3Entity master, string joint = null )
 	{
 		// Before it moves, as its light's place on it is read from where its keys put it.
 		Doom3Light.Of( this )?.Follow();
 		Doom3EntitySync.Get( Scene )?.Rebinding( this, true );
-		GameObject.SetParent( master.GameObject, true );
+		if ( Doom3JointFollower.IsFor( this, master ) )
+		{
+			if ( Doom3EntitySync.MasterOf( GameObject ) is not null )
+				GameObject.SetParent( Doom3EntitySync.MapParentOf( GameObject ), true );
+			(Components.Get<Doom3JointFollower>() ?? AddComponent<Doom3JointFollower>()).Bind( master, joint );
+		}
+		else
+		{
+			Components.Get<Doom3JointFollower>()?.Destroy();
+			GameObject.SetParent( master.GameObject, true );
+		}
 		if ( Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body )
 			body.MotionEnabled = false;
 	}
@@ -432,7 +487,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	internal void LetGo()
 	{
 		var go = GameObject;
-		bool wasBound = Doom3EntitySync.MasterOf( go ) is not null;
+		var follower = Components.Get<Doom3JointFollower>();
+		bool wasBound = IsBound;
 		// Back under the map's own parent (the MapInstance's object, or the scene), and kept out of the network
 		// snapshot: as a root object of its own it would otherwise be sent to clients that join, which have their own
 		// copy of it already (mc_underground's bridge floor pieces, unbound by its script, were doubled on a late
@@ -447,6 +503,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		if ( !wasBound )
 			return;
 		Doom3EntitySync.Get( Scene )?.Rebinding( this, false );
+		follower?.Destroy();
 		// Its physics goes on: the crane's barrel falls at once.
 		if ( Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body && SimulatesHere && !IsHidden )
 		{

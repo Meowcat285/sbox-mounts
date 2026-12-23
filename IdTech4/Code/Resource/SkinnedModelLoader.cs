@@ -9,7 +9,9 @@ namespace IdTech4;
 /// <param name="skins">What finds its skins.</param>
 /// <param name="decls">The declarations that use it, which have its animations.</param>
 /// <param name="isActor">Whether it's a character, monster or player, which is flesh unless its materials say otherwise.</param>
-sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<ModelDecl> decls, bool isActor ) : WeakLoader<Model>
+/// <param name="actorFigure">For one of those, the articulated figure that its entityDefs give it and the declaration they
+/// name, whose pose the figure's bodies are placed by; none for one without.</param>
+sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<ModelDecl> decls, bool isActor, (ModelDecl Model, string Figure) actorFigure ) : WeakLoader<Model>
 {
 	/// <summary>What bodies of figures are positioned by.</summary>
 	const string FigurePose = "af_pose";
@@ -52,23 +54,7 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 	}
 
 	/// <summary>An animation that fits a skeleton, or null if there's none.</summary>
-	Md5Anim ReadAnimation( string animation, Md5Mesh mesh )
-	{
-		if ( !Host.Files.Has( animation ) )
-			return null;
-
-		try
-		{
-			var read = new Md5Anim( Host.Files.ReadText( animation ) );
-			bool fits = read.Joints.Count == mesh.Joints.Count && read.Joints.Select( x => x.Parent ).SequenceEqual( mesh.Joints.Select( x => x.Parent ) );
-			return fits && read.FrameCount > 0 ? read : null;
-		}
-		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
-		{
-			Log.Warning( $"Can't load {animation}: {ex.Message}" );
-			return null;
-		}
-	}
+	Md5Anim ReadAnimation( string animation, Md5Mesh mesh ) => Host.ReadAnimation( animation, mesh );
 
 	void AddAnimations( ModelBuilder builder, Md5Mesh mesh )
 	{
@@ -108,13 +94,13 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 
 	void AddFigure( ModelBuilder builder, Md5Mesh mesh )
 	{
-		var figures = Host.Decls.Figures.Values.Where( x => decls.Any( y => y.Name == x.Model ) ).ToArray();
-		if ( figures.Length == 0 )
+		var figure = Host.Decls.Figures.GetValueOrDefault( actorFigure.Figure ?? "" )
+			?? Host.Decls.Figures.Values.FirstOrDefault( x => decls.Any( y => y.Name == x.Model ) );
+		if ( figure is null )
 			return;
 
 		// Bodies are told by where joints are in a pose of their own.
-		var figure = figures[0];
-		var decl = decls.First( x => x.Name == figure.Model );
+		var decl = actorFigure.Model ?? decls.First( x => x.Name == figure.Model );
 		var posePath = Host.Decls.Resolve( decl ).Animations.Where( x => x.Name == FigurePose ).SelectMany( x => x.Paths ).FirstOrDefault();
 		var bind = mesh.Joints.Select( x => x.Pose ).ToArray();
 		var pose = posePath is not null && ReadAnimation( posePath, mesh ) is { } animation ? Md5Anim.ToModel( animation.ReadFrame( 0 ), x => mesh.Joints[x].Parent ) : bind;
@@ -146,7 +132,9 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 		{
 			var name = mesh.Joints[joint].Name;
 			var surface = surfaces.GetValueOrDefault( joint, mostly );
-			builder.AddBody( mass * scale, Surface.FindByName( surface ), name ).SetBindPose( bind[joint] ).AddHull( points );
+			// The engine scales what holds bodies together by how far apart they are here. Joints that no vertex uses can be
+			// anywhere in a mesh (most of zmaint.md5mesh's arms are at its origin), so the figure's own pose it is.
+			builder.AddBody( mass * scale, Surface.FindByName( surface ), name ).SetBindPose( pose[joint] ).AddHull( points );
 			var hitbox = hitboxes.AddBox( body.Name, name, BBox.FromPoints( points ) ).WithSurface( surface );
 			if ( body.Name.Contains( "head", StringComparison.OrdinalIgnoreCase ) ) hitbox.AddTag( "head" );
 		}

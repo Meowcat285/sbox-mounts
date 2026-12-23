@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace IdTech4.Formats;
 
 /// <summary>
@@ -43,6 +45,15 @@ public sealed class ModelDecl
 	/// <summary>What happens on frames of animations, by their names.</summary>
 	public readonly Dictionary<string, List<FrameCommand>> FrameCommands = new( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>How animations that set any flag play, by their names.</summary>
+	public readonly Dictionary<string, AnimationFlags> Flags = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The animations it takes away from those it gets from its <see cref="Parent"/>, by name with or without the number.</summary>
+	public readonly List<string> Removed = [];
+
+	/// <summary>Which joints are animated apart (<c>torso</c>, <c>legs</c>, <c>head</c>, <c>eyelids</c>), as <see cref="JointList"/> reads them.</summary>
+	public readonly List<(string Channel, string Joints)> Channels = [];
+
 	public static ModelDecl Parse( string name, Lexer lexer )
 	{
 		var model = new ModelDecl { Name = name };
@@ -57,11 +68,23 @@ public sealed class ModelDecl
 				case "mesh": model.Mesh = GameFiles.Normalize( lexer.Next().Text ); break;
 				case "skin": model.Skin = DeclName.Normalize( lexer.Next().Text ); break;
 				case "offset": model.Offset = lexer.ReadVector3(); break;
+				case "remove": model.Removed.Add( lexer.Next().Text ); break;
 				case "channel":
-					lexer.Next();
+				{
+					var channel = lexer.Next().Text;
+					// Names with spaces between them, but none after what goes with the next name (gamex86.dll 0x100d6c46).
+					var joints = new StringBuilder();
 					lexer.Expect( "(" );
-					while ( !lexer.TryTake( ")" ) ) lexer.Next();
+					while ( !lexer.TryTake( ")" ) )
+					{
+						var joint = lexer.Next().Text;
+						joints.Append( joint );
+						if ( joint is not ("*" or "-") )
+							joints.Append( ' ' );
+					}
+					model.Channels.Add( (channel, joints.ToString()) );
 					break;
+				}
 				case "anim":
 				{
 					var animation = lexer.Next().Text;
@@ -77,11 +100,85 @@ public sealed class ModelDecl
 					if ( last is null )
 						lexer.SkipBlock();
 					else
-						model.FrameCommands[last] = FrameCommand.ParseBlock( lexer );
+					{
+						model.FrameCommands[last] = FrameCommand.ParseBlock( lexer, out var flags );
+						model.Flags[last] = flags;
+					}
 					break;
 			}
 		}
 		return model;
+	}
+
+	/// <summary>The name of an animation without the number that tells it from others of its kind (<c>pain2</c>: <c>pain</c>).</summary>
+	public static string BaseName( string animation ) => animation.TrimEnd( '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' );
+}
+
+/// <summary>How an animation plays, with the game's values (gamex86.dll 0x100d20a2).</summary>
+[Flags]
+public enum AnimationFlags
+{
+	None = 0,
+	/// <summary>Another channel going idle doesn't take the place of it.</summary>
+	PreventIdleOverride = 1,
+	/// <summary>Started as a cycle, it's somewhere in the middle.</summary>
+	RandomCycleStart = 2,
+	/// <summary>What plays it doesn't turn meanwhile.</summary>
+	NoTurn = 4,
+	/// <summary>It turns the model itself, which is turned along with its root joint.</summary>
+	Turns = 8,
+}
+
+/// <summary>An animation of a model as it is after all that it's based on (see <see cref="Decls.ResolveActor"/>).</summary>
+/// <param name="Name">Its full name.</param>
+/// <param name="BaseName">Its name without the number at the end.</param>
+/// <param name="Path">Its first file. Others are played along with it, mixed by scripts, which the mount doesn't do.</param>
+/// <param name="Flags">How it plays.</param>
+/// <param name="Commands">What happens on its frames, in their order.</param>
+public sealed record ActorAnimation( string Name, string BaseName, string Path, AnimationFlags Flags, IReadOnlyList<FrameCommand> Commands );
+
+/// <summary>
+/// Lists of joints as the game's model declarations and damage zones have them: names, each with <c>*</c> before it for
+/// all that's under it too, and with <c>-</c> to take away what was listed before (gamex86.dll 0x100d5f30).
+/// </summary>
+public static class JointList
+{
+	/// <summary>The joints that a list stands for, in its order. Names that there are no joints for are skipped, as in the game.</summary>
+	public static List<int> Read( string list, IReadOnlyList<Md5Joint> joints )
+	{
+		var found = new List<int>();
+		foreach ( var word in list.Split( (char[])null, StringSplitOptions.RemoveEmptyEntries ) )
+		{
+			bool takesAway = word.StartsWith( '-' );
+			var name = takesAway ? word[1..] : word;
+			bool hasChildren = name.StartsWith( '*' );
+			if ( hasChildren )
+				name = name[1..];
+			int top = -1;
+			for ( int i = 0; i < joints.Count && top < 0; i++ )
+				if ( joints[i].Name.Equals( name, StringComparison.OrdinalIgnoreCase ) )
+					top = i;
+			if ( top < 0 )
+				continue;
+			for ( int i = top; i < joints.Count; i++ )
+			{
+				if ( i != top && (!hasChildren || !IsUnder( i, top, joints )) )
+					continue;
+				if ( takesAway )
+					found.Remove( i );
+				else if ( !found.Contains( i ) )
+					found.Add( i );
+			}
+		}
+		return found;
+	}
+
+	static bool IsUnder( int joint, int above, IReadOnlyList<Md5Joint> joints )
+	{
+		for ( joint = joints[joint].Parent; joint >= 0; joint = joints[joint].Parent )
+			if ( joint == above )
+				return true;
+		return false;
 	}
 }
 
@@ -93,9 +190,10 @@ public sealed class ModelDecl
 /// <param name="Arguments">What's after the command on its line.</param>
 public sealed record FrameCommand( int Frame, string Command, IReadOnlyList<string> Arguments )
 {
-	/// <summary>Read the commands of a block whose brace has been read, up to its end. Other settings in it are skipped.</summary>
-	public static List<FrameCommand> ParseBlock( Lexer lexer )
+	/// <summary>Read the commands and flags of a block whose brace has been read, up to its end.</summary>
+	public static List<FrameCommand> ParseBlock( Lexer lexer, out AnimationFlags flags )
 	{
+		flags = AnimationFlags.None;
 		var commands = new List<FrameCommand>();
 		while ( !lexer.TryTake( "}" ) )
 		{
@@ -107,7 +205,17 @@ public sealed record FrameCommand( int Frame, string Command, IReadOnlyList<stri
 			}
 			if ( !token.Is( "frame" ) )
 			{
-				lexer.SkipLine();
+				var flag = token.Text.ToLowerInvariant() switch
+				{
+					"prevent_idle_override" => AnimationFlags.PreventIdleOverride,
+					"random_cycle_start" => AnimationFlags.RandomCycleStart,
+					"ai_no_turn" => AnimationFlags.NoTurn,
+					"anim_turn" => AnimationFlags.Turns,
+					_ => AnimationFlags.None,
+				};
+				flags |= flag;
+				if ( flag == AnimationFlags.None )
+					lexer.SkipLine();
 				continue;
 			}
 			int frame = lexer.ReadInt();
@@ -630,17 +738,69 @@ public sealed class Decls
 	/// <summary>What a model has, including what it gets from those that it's based on.</summary>
 	public (string Mesh, string Skin, Vector3 Offset, IReadOnlyList<(string Name, IReadOnlyList<string> Paths)> Animations) Resolve( ModelDecl model )
 	{
-		var chain = new List<ModelDecl>();
-		for ( var next = model; next is not null && !chain.Contains( next ); next = next.Parent is null ? null : models.GetValueOrDefault( next.Parent ) )
-			chain.Add( next );
-
-		var animations = new Dictionary<string, (string, IReadOnlyList<string>)>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var animation in Enumerable.Reverse( chain ).SelectMany( x => x.Animations ) )
-			animations[animation.Name] = animation;
+		var chain = ChainOf( model );
 		return (chain.Select( x => x.Mesh ).FirstOrDefault( x => x is not null ),
 			chain.Select( x => x.Skin ).FirstOrDefault( x => x is not null ),
 			chain.Select( x => x.Offset ).FirstOrDefault( x => x != default ),
-			animations.Values.ToArray());
+			AnimationsOf( chain ).Select( x => (x.Name, x.Paths) ).ToArray());
+	}
+
+	/// <summary>A model and those that it's based on, from it to the first.</summary>
+	List<ModelDecl> ChainOf( ModelDecl model )
+	{
+		var chain = new List<ModelDecl>();
+		for ( var next = model; next is not null && !chain.Contains( next ); next = next.Parent is null ? null : models.GetValueOrDefault( next.Parent ) )
+			chain.Add( next );
+		return chain;
+	}
+
+	/// <summary>
+	/// The animations of a model, each with the declaration that it's from. One declared again takes the place of the one
+	/// it's based on (gamex86.dll 0x100d1b10), and <c>remove</c> takes away all of a name, with or without a number after it
+	/// (0x100d6a7c).
+	/// </summary>
+	static List<(string Name, IReadOnlyList<string> Paths, ModelDecl From)> AnimationsOf( List<ModelDecl> chain )
+	{
+		var animations = new List<(string Name, IReadOnlyList<string> Paths, ModelDecl From)>();
+		foreach ( var decl in Enumerable.Reverse( chain ) )
+		{
+			foreach ( var removed in decl.Removed )
+				animations.RemoveAll( x => x.Name.Equals( removed, StringComparison.OrdinalIgnoreCase ) || ModelDecl.BaseName( x.Name ).Equals( removed, StringComparison.OrdinalIgnoreCase ) );
+			foreach ( var (name, paths) in decl.Animations )
+			{
+				int index = animations.FindIndex( x => x.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) );
+				if ( index < 0 )
+					animations.Add( (name, paths, decl) );
+				else
+					animations[index] = (name, paths, decl);
+			}
+		}
+		return animations;
+	}
+
+	/// <summary>
+	/// What a model is animated with: its animations with what each one's block says, which goes with the declaration that
+	/// has the animation (declaring one again clears it, gamex86.dll 0x100cbaa0), and the joints of its channels. Joints
+	/// belong to a mesh, so channels of what it's based on are only kept up to where it gets a mesh of its own.
+	/// </summary>
+	public (IReadOnlyList<ActorAnimation> Animations, IReadOnlyList<(string Channel, string Joints)> Channels) ResolveActor( ModelDecl model )
+	{
+		var chain = ChainOf( model );
+		var animations = AnimationsOf( chain ).Select( x => new ActorAnimation( x.Name, ModelDecl.BaseName( x.Name ), x.Paths[0],
+			x.From.Flags.GetValueOrDefault( x.Name ), x.From.FrameCommands.TryGetValue( x.Name, out var commands ) ? commands.OrderBy( y => y.Frame ).ToArray() : [] ) ).ToArray();
+		var channels = new List<(string Channel, string Joints)>();
+		foreach ( var decl in Enumerable.Reverse( chain ) )
+		{
+			if ( decl.Mesh is not null )
+				channels.Clear();
+			foreach ( var channel in decl.Channels )
+			{
+				// One declared again has its joints replaced.
+				channels.RemoveAll( x => x.Channel.Equals( channel.Channel, StringComparison.OrdinalIgnoreCase ) );
+				channels.Add( channel );
+			}
+		}
+		return (animations, channels);
 	}
 
 	/// <summary>One of an entity's settings, which can come from what it's based on. Gives null if it has none.</summary>

@@ -140,7 +140,7 @@ public sealed class Doom3Damageable : Component, Component.IDamageable, Componen
 	{
 		if ( !takesDamage || Entity is not { } e )
 			return;
-		if ( Explodes && splash && !e.IsHidden && Doom3EntitySync.MasterOf( GameObject ) is null )
+		if ( Explodes && splash && !e.IsHidden && !e.IsBound )
 		{
 			Doom3ScriptSystem.Get( Scene )?.Post( this, SplashDelay, Doom3PostedEvents.Explode );
 			return;
@@ -169,7 +169,7 @@ public sealed class Doom3Damageable : Component, Component.IDamageable, Componen
 
 	void KilledMoveable( Doom3Entity e )
 	{
-		if ( Atoi( Key( "unbindondeath" ) ) != 0 && Doom3EntitySync.MasterOf( GameObject ) is not null )
+		if ( Atoi( Key( "unbindondeath" ) ) != 0 && e.IsBound )
 			e.Unbind();
 		var broken = Key( "broken" );
 		if ( !string.IsNullOrEmpty( broken ) )

@@ -91,9 +91,16 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		var entity = Build( mount, world, number, keys );
 		if ( entity is null )
 			return null;
-		Doom3EntitySync.Get( Scene )?.Spawned( entity, keys );
+		Sent( entity, keys );
 		entity.ConstructScriptObject();
 		return entity;
+	}
+
+	/// <summary>Has the clients build what was just made, unless the engine sends it to them.</summary>
+	internal void Sent( Doom3Entity entity, Dictionary<string, string> keys )
+	{
+		if ( entity.Components.Get<Doom3Actor>() is null )
+			Doom3EntitySync.Get( Scene )?.Spawned( entity, keys );
 	}
 
 	/// <summary>
@@ -121,7 +128,7 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		var entity = Build( mount, world, number, keys );
 		if ( entity is null )
 			return null;
-		Doom3EntitySync.Get( Scene )?.Spawned( entity, keys );
+		Sent( entity, keys );
 		entity.ConstructScriptObject();
 		return entity;
 	}
@@ -215,7 +222,8 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 			return null;
 		}
 		made.IsSpawned = true;
-		// Every machine builds it itself, as the map's entities are.
+		var actor = go.Components.Get<Doom3Actor>();
+		// Every machine builds it itself, as the map's entities are, unless it's a monster: that's the host's network object.
 		go.NetworkMode = NetworkMode.Never;
 		// Nor is it saved with the scene, as the map's own objects aren't: what Sandbox's save put back would belong to no
 		// script and have no number the spawner knows.
@@ -224,11 +232,22 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 			go.SetParent( parent, true );
 		// Bound to an entity by its "bind" key, as a map's entities are (idEntity::Spawn posts the bind, 0x10023fb8).
 		if ( entity.Get( "bind" ) is { Length: > 0 } masterName && Doom3ScriptSystem.Get( Scene )?.Find( masterName, go ) is { } master && master != made )
-			go.SetParent( master.GameObject, true );
+		{
+			if ( Doom3JointFollower.IsFor( made, master ) )
+				go.AddComponent<Doom3JointFollower>().Bind( master, entity.Get( "bindToJoint" ) );
+			else
+				go.SetParent( master.GameObject, true );
+		}
 		// Its components were enabled as they were made, before their entity had its number and keys: once more now, so that
 		// the scripts and the sync system know it by them.
 		go.Enabled = false;
 		go.Enabled = true;
+		if ( actor is not null )
+		{
+			MapBuilder.NetworkActor( go );
+			if ( Networking.IsActive )
+				go.NetworkSpawn();
+		}
 		live[number] = new Spawned { Number = number, Keys = keys, Entity = made, World = world.IsValid() ? world : null };
 		return made;
 	}
@@ -327,6 +346,14 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		}
 		made.RenderType = MapBuilder.ShadowsOf( mount, made, Doom3EntityEvents.Value( entity, "noshadows" ), false );
 		made.Enabled = !entity.IsHidden;
+	}
+
+	/// <summary>Whether an entity made at run time is still counted as there, and in which map (null for none).</summary>
+	internal bool IsLive( Doom3Entity entity, out Doom3Entity world )
+	{
+		bool isLive = live.TryGetValue( entity.Number, out var spawned ) && spawned.Entity == entity;
+		world = isLive ? spawned.World : null;
+		return isLive;
 	}
 
 	/// <summary>An entity made at run time was destroyed (removed, or its map went).</summary>

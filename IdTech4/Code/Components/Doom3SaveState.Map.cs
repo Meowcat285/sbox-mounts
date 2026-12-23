@@ -15,8 +15,9 @@ namespace IdTech4;
 /// <c>made</c>, what was made at run time (number and keys); <c>entities</c>, a record for each that changed;
 /// <c>globals</c>, the global shader parms; <c>scripts</c> (<see cref="Scripting.ScriptRuntime.Write"/>) and <c>events</c>
 /// (<see cref="Doom3PostedEvents.Write"/>); <c>objectives</c> (<see cref="Doom3Progression.WriteMap"/>). A record has <c>at</c>, <c>turn</c> and <c>master</c> (where it is in what it's
-/// bound to), <c>keepsTurn</c>, <c>off</c>, <c>hidden</c>, <c>model</c>, <c>keys</c>, <c>body</c> for what physics moves,
-/// and the state of its components by name (<see cref="IDoom3Saved"/>), its light's and GUIs' too.
+/// bound to; with a <c>joint</c>, from that joint of a monster's), <c>keepsTurn</c>, <c>off</c>, <c>hidden</c>, <c>model</c>,
+/// <c>keys</c>, <c>body</c> for what physics moves, and the state of its components by name (<see cref="IDoom3Saved"/>), its
+/// light's and GUIs' too.
 /// </para>
 /// <para>
 /// All of it is put back or none: scripts going on in a map whose doors are shut again would wait for ever. The map is built
@@ -44,8 +45,12 @@ public sealed partial class Doom3SaveState
 
 	static bool savesMap = true;
 
-	/// <summary>5: the weapons and ammo lying about are entities like the rest, and may be armed (<see cref="Doom3Item"/>).</summary>
-	const int MapVersion = 5;
+	/// <summary>
+	/// 6: monsters are entities with a state (<see cref="Doom3Actor"/>), and what's bound to one says to which joint. 5 is
+	/// read too: its monsters were only models that stood there, so they start as the map has them, those that had been
+	/// removed or hidden by then aside.
+	/// </summary>
+	const int MapVersion = 6, OldestMapVersion = 5;
 
 	/// <summary>What a load brought of the map, until it's put back.</summary>
 	JsonObject map;
@@ -114,6 +119,8 @@ public sealed partial class Doom3SaveState
 		// A map that's being unloaded would be saved with everything in it gone.
 		if ( Doom3Entity.IsGone( world.GameObject ) )
 			return null;
+		// Or what's still bound to something that has just been destroyed would be saved so.
+		scripts.RemoveLost( destroyedNow: true );
 		// First, as it's what throws.
 		var threads = scripts.WriteScripts( world ) ?? throw new InvalidOperationException( "the map has no scripts" );
 		var entities = MapEntities();
@@ -226,7 +233,13 @@ public sealed partial class Doom3SaveState
 		var body = entity.Components.Get<Rigidbody>( FindMode.EverythingInSelf );
 		if ( body is not null )
 			record["body"] = WriteBody( body, entity.IsHidden );
-		if ( moved || entity.IsSpawned || body is not null )
+		if ( entity.Components.Get<Doom3JointFollower>() is { } follower )
+		{
+			WritePlace( record, follower.Offset.Position, follower.Offset.Rotation );
+			record["master"] = follower.MasterNumber;
+			record["joint"] = follower.Joint ?? "";
+		}
+		else if ( moved || entity.IsSpawned || body is not null || entity.Components.Get<Doom3Actor>( FindMode.EverythingInSelf ) is not null )
 		{
 			var place = entity.Components.Get<Doom3Mover>( FindMode.EverythingInSelf )?.FramePlace ?? (go.LocalPosition, go.LocalRotation);
 			WritePlace( record, place.Item1, place.Item2 );
@@ -343,7 +356,12 @@ public sealed partial class Doom3SaveState
 			{
 				propsGone = 0;
 				foreach ( var prop in Instance.GameObject.Children.Where( x => x.Network.Active && !x.IsProxy ).ToArray() )
+				{
+					// They go with the map, a moment before it.
+					foreach ( var entity in prop.Components.GetAll<Doom3Entity>( FindMode.EverythingInSelfAndDescendants ) )
+						entity.IsRemovalKnown = true;
 					prop.Destroy();
+				}
 			}
 			if ( propsGone.Value < 1 )
 				return;
@@ -375,8 +393,8 @@ public sealed partial class Doom3SaveState
 	void MakeAgain()
 	{
 		int version = (int)map["version"];
-		if ( version != MapVersion )
-			throw new InvalidOperationException( $"it has version {version}, and this version of the mount reads {MapVersion}" );
+		if ( version is < OldestMapVersion or > MapVersion )
+			throw new InvalidOperationException( $"it has version {version}, and this version of the mount reads {OldestMapVersion} to {MapVersion}" );
 		if ( (int)map["count"] != world.MapEntityCount )
 			throw new InvalidOperationException( $"the map had {map["count"]} entities and has {world.MapEntityCount} now" );
 		madeAgain = [];
@@ -391,7 +409,7 @@ public sealed partial class Doom3SaveState
 			if ( number < world.MapEntityCount || Doom3Spawner.Get( Scene ).Build( world.Game, world, number, keys ) is not { } entity )
 				throw new InvalidOperationException( $"entity {number} ({keys.GetValueOrDefault( "classname" )}) can't be made again" );
 			madeAgain.Add( entity );
-			Doom3EntitySync.Get( Scene ).Spawned( entity, keys );
+			Doom3Spawner.Get( Scene ).Sent( entity, keys );
 		}
 	}
 
@@ -422,6 +440,9 @@ public sealed partial class Doom3SaveState
 		var bodies = new List<Action>();
 		// What changes its master, and to which (null for none).
 		var bound = new List<(Doom3Entity Entity, Doom3Entity Master)>();
+		// What's kept on a monster's joint, or is a monster kept on something, and from where.
+		var followers = new List<(Doom3Entity Entity, Doom3Entity Master, string Joint, Transform Offset)>();
+		bool knowsMonsters = (int)map["version"] > OldestMapVersion;
 		var placed = new List<(GameObject Object, Vector3 Position, Rotation Rotation)>();
 		foreach ( var record in map["entities"].AsArray().Select( x => x.AsObject() ) )
 		{
@@ -448,10 +469,19 @@ public sealed partial class Doom3SaveState
 				bodies.Add( putBody );
 			if ( record["at"] is not { } at )
 				continue;
-			placed.Add( (entity.GameObject, Doom3StateFields.VectorOf( at ), Doom3StateFields.RotationOf( record["turn"] )) );
+			var place = new Transform( Doom3StateFields.VectorOf( at ), Doom3StateFields.RotationOf( record["turn"] ) );
 			Doom3Entity master = null;
 			if ( (int?)record["master"] is { } masterNumber && (!entities.TryGetValue( masterNumber, out master ) || gone.Contains( masterNumber ) || master == entity) )
 				throw new InvalidOperationException( $"entity {number} ({entity.EntityName}) is bound to entity {masterNumber}, which isn't there" );
+			if ( (string)record["joint"] is { } joint )
+			{
+				followers.Add( (entity, master ?? throw new InvalidOperationException( $"entity {number} ({entity.EntityName}) is on a joint of nothing" ), joint, place) );
+				continue;
+			}
+			// It was in the monster's place, not its joint's: it stays on the joint that the map has it on.
+			if ( !knowsMonsters && master is not null && Doom3JointFollower.IsFor( entity, master ) )
+				continue;
+			placed.Add( (entity.GameObject, place.Position, place.Rotation) );
 			if ( Doom3EntitySync.MasterOf( entity.GameObject ) != master )
 				bound.Add( (entity, master) );
 		}
@@ -472,12 +502,23 @@ public sealed partial class Doom3SaveState
 			// Before anything moves (see Doom3Light.Follow), those that were let go again too.
 			foreach ( var (go, _, _) in placed )
 				Doom3Light.Of( go.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) )?.Follow();
+			// What the map has on a joint and the save doesn't was let go.
+			if ( knowsMonsters )
+				foreach ( var entity in entities.Values )
+					if ( entity.Components.Get<Doom3JointFollower>() is not null && !followers.Any( x => x.Entity == entity ) )
+						entity.LetGo();
 			// All loose first, as two can have changed places. RestoreEntity sees to their Doom3BindPosition.
 			foreach ( var (entity, _) in bound )
 				entity.LetGo();
 			foreach ( var (entity, master) in bound )
 				if ( master is not null )
 					entity.Bind( master );
+			foreach ( var (entity, master, joint, offset) in followers )
+			{
+				if ( entity.Components.Get<Doom3JointFollower>() is not { } follower || follower.MasterNumber != master.Number || (follower.Joint ?? "") != joint )
+					entity.Bind( master, joint );
+				entity.Components.Get<Doom3JointFollower>().Offset = offset;
+			}
 			foreach ( var (go, position, rotation) in placed )
 				PlaceExactly( go, position, rotation );
 			// Nothing that stays is under what goes any more.

@@ -253,6 +253,56 @@ public sealed class Doom3Areas : GameObjectSystem<Doom3Areas>
 		return true;
 	}
 
+	/// <summary>
+	/// Marks the areas that something in <paramref name="start"/> might see with every door open: <paramref name="start"/>
+	/// itself, and what's reached from each of its portals through portals that have some of them past that first one and
+	/// some of the first one before them. A straight line can't go through the rest; some of these it can't either.
+	/// </summary>
+	internal void AddMaybeSeen( int start, bool[] seen )
+	{
+		if ( MapNow() is not { } current || (uint)start >= (uint)current.Proc.AreaCount || seen.Length != current.Proc.AreaCount )
+			return;
+		seen[start] = true;
+		var reached = new bool[seen.Length];
+		var stack = new Stack<int>();
+		foreach ( int first in current.AreaPortals[start] )
+		{
+			if ( current.Points[first] is not { } firstPoints )
+				continue;
+			Array.Clear( reached );
+			reached[start] = true;
+			Reach( current.Proc.Portals[first], start );
+			while ( stack.Count > 0 )
+			{
+				int area = stack.Pop();
+				foreach ( int index in current.AreaPortals[area] )
+					if ( index != first && current.Points[index] is { } points && IsAnyPast( first, start, points, 1 ) && IsAnyPast( index, area, firstPoints, -1 ) )
+						Reach( current.Proc.Portals[index], area );
+			}
+		}
+
+		void Reach( Proc.Portal portal, int from )
+		{
+			int other = portal.Positive == from ? portal.Negative : portal.Positive;
+			if ( (uint)other >= (uint)reached.Length || reached[other] )
+				return;
+			reached[other] = seen[other] = true;
+			stack.Push( other );
+		}
+
+		// Whether any of the points is past a portal for one who leaves an area by it (or before it, with side -1). Its
+		// plane's normal points into the negative area.
+		bool IsAnyPast( int portal, int from, Vector3[] points, int side )
+		{
+			if ( current.Proc.Portals[portal].Positive != from )
+				side = -side;
+			foreach ( var point in points )
+				if ( current.Planes[portal].GetDistance( point ) * side > 0.1f )
+					return true;
+			return false;
+		}
+	}
+
 	readonly Dictionary<CameraComponent, View> views = [];
 	float frameTime = float.NaN;
 

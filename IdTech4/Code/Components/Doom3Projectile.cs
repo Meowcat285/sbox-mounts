@@ -34,6 +34,23 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>What shots pass through, as one array: a <c>params</c> list makes a new one on every trace, every frame.</summary>
 	internal static readonly string[] PassedTags = ["trigger", "playerclip", "ragdoll"];
 
+	/// <summary>What shots pass through on their way to anything but the mount's monsters, and on their way to those (their boxes).</summary>
+	static readonly string[] passedToWorld = [.. PassedTags, Doom3Actor.Tag], passedToActors = [.. PassedTags, "playercontroller"];
+
+	/// <summary>
+	/// What a shot's sweep hits first. The mount's monsters are hit where their bodies are (their hitboxes, whose joint
+	/// says which damage zone it is), as the game's shots hit an articulated figure's bodies, not the box they stand with;
+	/// anything else as before.
+	/// </summary>
+	internal static SceneTraceResult Hit( Scene scene, in SceneTrace sweep )
+	{
+		if ( Doom3Actors.Get( scene ) is not { Count: > 0 } )
+			return sweep.WithoutTags( PassedTags ).Run();
+		var world = sweep.WithoutTags( passedToWorld ).Run();
+		var actor = sweep.UseHitboxes().WithAnyTags( Doom3Actor.Tag ).WithoutTags( passedToActors ).Run();
+		return actor.Hit && (!world.Hit || actor.Fraction < world.Fraction) ? actor : world;
+	}
+
 	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
 	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
 	static readonly ProfileScope ScopeSweep = new( "Doom3Projectile.Sweep" );
@@ -693,10 +710,10 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			var along = LaunchOrigin + LaunchVelocity * ((Doom3ParticleSystem.SmokeNow - launchMs) / 1000f + Formats.ParticleSmoke.TicMs / 1000f);
 			// The host's sweep (OnFixedUpdate): its clip model, so the models stop where it touches
 			var trace = (Description is { } description ? Sweep( Scene, description, Rotation.LookAt( LaunchVelocity ), LaunchOrigin, along ) : Scene.Trace.Ray( LaunchOrigin, along ))
-				.WithoutTags( PassedTags ).IgnoreGameObjectHierarchy( GameObject );
+				.IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
-			var tr = trace.Run();
+			var tr = Hit( Scene, trace );
 			if ( !tr.Hit )
 				return new StraightPath( true, along, false, 0 );
 			var touch = tr.EndPosition;
@@ -774,11 +791,10 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		using ( ScopeSweep.Start() )
 		{
 			var trace = Sweep( Scene, description, WorldRotation, start, end )
-				.WithoutTags( PassedTags )
 				.IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
-			tr = trace.Run();
+			tr = Hit( Scene, trace );
 		}
 		// Where its origin is when its clip model touches (the game's collision endpos)
 		var touch = tr.EndPosition;
@@ -869,7 +885,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( !player.IsValid() || amount > 0 )
 			{
 				// What takes damage as the game's entities do reads the def (Doom3Damageable)
-				using var _ = Doom3Damage.Using( damage );
+				using var _ = Doom3Damage.Using( damage, description.Name );
 				BaseCombatWeapon.ShootBullet( tr, amount, push, Attacker, Weapon, ["projectile"], !player.IsValid() );
 			}
 			if ( player.IsValid() )
@@ -883,7 +899,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// splashes too. What's left out is whatever took the direct damage, a barrel included (dhewm3: a rocket's 170 and no
 		// splash damage).
 		if ( description.Splash is { } splash && (direct is not null || !IsBfg( description )) )
-			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct );
+			RadiusDamage( Scene, position, splash, DamagePower, Attacker, Weapon, direct, description.Name );
 
 		var type = hit is { } h ? Doom3Surfaces.TypeOf( h ) : null;
 		// The damage's flesh sound is played on whoever's hit; the projectile's on everything else.
@@ -1031,7 +1047,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// engine's, which assumes that things weigh what they do in the game.
 	/// </summary>
 	/// <param name="skip">What took the direct hit, which isn't hurt again.</param>
-	internal static void RadiusDamage( Scene scene, Vector3 origin, DamageDescription splash, float power, GameObject attacker, GameObject weapon, GameObject skip = null )
+	/// <param name="projectile">The entityDef of the projectile that went off, if one did.</param>
+	internal static void RadiusDamage( Scene scene, Vector3 origin, DamageDescription splash, float power, GameObject attacker, GameObject weapon, GameObject skip = null, string projectile = null )
 	{
 		if ( !Networking.IsHost || splash.Radius <= 0 )
 			return;
@@ -1079,7 +1096,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 					Impulse = ((center - origin).Normal + Vector3.Up) * splash.SplashPush * power * (isAttacker ? splash.AttackerPushScale : 1),
 				};
 				info.Tags.Add( "explosion" );
-				using ( Doom3Damage.Using( splash ) )
+				using ( Doom3Damage.Using( splash, projectile ) )
 					target.OnDamage( info );
 			}
 			if ( player.IsValid() )

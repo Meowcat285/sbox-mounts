@@ -19,6 +19,7 @@ sealed class Doom3PostedEvents
 	public const string GotoFloor = "gotoFloor";
 	public const string ImmediateRemove = "<immediateremove>";
 	public const string InitGuiTargets = "<initguitargets>";
+	public const string Kill = "<kill>";
 	public const string LevelTrigger = "levelTrigger";
 	public const string PostArrival = "postArrival";
 	public const string SetLinearVelocity = "setLinearVelocity";
@@ -65,6 +66,7 @@ sealed class Doom3PostedEvents
 			entity.Remove();
 		} )],
 		[InitGuiTargets] = [On<Doom3Elevator>( ( elevator, _ ) => elevator.InitGuiTargets() )],
+		[Kill] = [On<Doom3Actor>( ( actor, _ ) => actor.Kill() )],
 		[LevelTrigger] = [On<Doom3Entity>( ( world, trigger ) =>
 		{
 			if ( Doom3ScriptSystem.Get( world.Scene ) is { } scripts )

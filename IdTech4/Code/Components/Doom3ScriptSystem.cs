@@ -447,6 +447,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		MapLoader.Collect();
 		if ( Scene.IsEditor )
 			return;
+		RemoveLost();
 		// Scene time the physics didn't run since the last update isn't game time either (see droppedTime).
 		double dropped = droppedSinceUpdate;
 		droppedSinceUpdate = 0;
@@ -462,7 +463,8 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			holder.PutMapBack();
 			return;
 		}
-		if ( runtimes.Count == 0 && physics.Count == 0 && rotaters.Count == 0 && PostedEvents.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
+		var actors = Doom3Actors.Get( Scene );
+		if ( runtimes.Count == 0 && actors is not { Count: > 0 } && physics.Count == 0 && rotaters.Count == 0 && PostedEvents.Count == 0 && animated.Count == 0 && fxs.Count == 0 && !globalsDirty && FrameTrace is null )
 		{
 			CountIdleFrames( dropped );
 			return;
@@ -511,6 +513,13 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 					{
 						Failed( "running fx", ex );
 					}
+				}
+				// Entities think before the events that are due and the scripts' threads.
+				if ( runs && actors is { Count: > 0 } )
+				{
+					foreach ( var runtime in runtimes.Values )
+						runtime.SetTime( time );
+					actors.Think( now, FrameMs( frame - 1 ), Failed );
 				}
 				if ( runs )
 				{
@@ -663,6 +672,43 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 			if ( runtime.Threads.Count > 0 )
 				return;
 		from.Clear();
+	}
+
+	/// <summary>Entities that something other than the game destroyed, and the map each was in (null for none).</summary>
+	readonly List<(Doom3Entity Entity, Doom3Entity World)> lost = [];
+
+	/// <summary>
+	/// An entity was destroyed on the host without <see cref="Doom3Entity.Remove"/>: Sandbox clears bodies away after a
+	/// while, and its remover takes them. It counts as removed by the game, but only in the next update: an entity that goes
+	/// with its map can be destroyed before the map's worldspawn is, and by then that has gone too.
+	/// </summary>
+	internal void Lost( Doom3Entity entity, Doom3Entity world ) => lost.Add( (entity, world) );
+
+	/// <summary>Does what's left to do for those that were <see cref="Lost"/>.</summary>
+	/// <param name="destroyedNow">Also for those marked as destroyed that are still there until the end of the engine's frame.</param>
+	internal void RemoveLost( bool destroyedNow = false )
+	{
+		if ( destroyedNow )
+			foreach ( var entity in Scene.GetAllComponents<Doom3Entity>().Where( x => x.Number >= 0 && !x.IsWorld && !x.IsRemovalKnown && Doom3Entity.IsGone( x.GameObject ) ).ToArray() )
+				if ( WorldOf( entity.GameObject ) is { } world && !Doom3Entity.IsGone( world.GameObject ) )
+					entity.Remove();
+		if ( lost.Count == 0 )
+			return;
+		var gone = lost.ToArray();
+		lost.Clear();
+		foreach ( var (entity, world) in gone )
+		{
+			if ( entity.IsRemovalKnown || (world is null ? worlds.Count > 0 : !world.IsValid() || Doom3Entity.IsGone( world.GameObject )) )
+				continue;
+			try
+			{
+				entity.RemoveDestroyed( Scene, world );
+			}
+			catch ( Exception ex )
+			{
+				Failed( "removing a destroyed entity", ex );
+			}
+		}
 	}
 
 	/// <summary>A step of the update threw: warned once per step, and the update goes on with the next.</summary>

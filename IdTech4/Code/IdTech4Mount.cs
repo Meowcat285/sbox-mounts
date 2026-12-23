@@ -225,22 +225,27 @@ public abstract class IdTech4Mount : BaseGameMount
 		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".md5mesh" ) ).ToArray() )
 		{
 			var decls = skeletons[path].ToArray();
-			bool isActor = decls.Any( x => actors.Contains( x.Name ) );
+			bool isActor = decls.Any( x => actors.ContainsKey( x.Name ) );
+			var figure = decls.Select( x => (Model: x, Figure: actors.GetValueOrDefault( x.Name )) ).FirstOrDefault( x => x.Figure is not null );
 			// Its own also if a model decl of it is (new animations for a mesh of base's).
 			bool own = IsOwn( path ) || decls.Any( x => IsOwn( Decls.ModelSources.GetValueOrDefault( x.Name ) ) );
-			Add( context, ResourceType.Model, path, () => new SkinnedModelLoader( path, skins, decls, isActor ), own );
+			Add( context, ResourceType.Model, path, () => new SkinnedModelLoader( path, skins, decls, isActor, figure ), own );
 		}
 	}
 
 	/// <summary>Those of the game's classes that are flesh wherever their materials don't say (in gamex86.dll).</summary>
 	static readonly HashSet<string> actorClasses = new( StringComparer.OrdinalIgnoreCase ) { "idActor", "idPlayer", "idAI", "idAI_Vagary" };
 
-	/// <summary>The names of the models of characters, monsters and players.</summary>
-	HashSet<string> ActorModels() => Decls.Entities.Values
+	/// <summary>
+	/// The names of the models of characters, monsters and players, each with the articulated figure that most of its
+	/// entityDefs give it (<c>ragdoll</c>, whose own <c>model</c> can be another: a zombie's figure fits several), or null.
+	/// </summary>
+	Dictionary<string, string> ActorModels() => Decls.Entities.Values
 		.Where( x => actorClasses.Contains( Decls.ValueOf( x, "spawnclass" ) ?? "" ) )
-		.Select( x => Decls.ValueOf( x, "model" )?.ToLowerInvariant() )
-		.Where( x => x is not null )
-		.ToHashSet();
+		.Select( x => (Model: Decls.ValueOf( x, "model" )?.ToLowerInvariant(), Figure: Decls.ValueOf( x, "ragdoll" )?.ToLowerInvariant()) )
+		.Where( x => x.Model is not null )
+		.GroupBy( x => x.Model )
+		.ToDictionary( x => x.Key, x => x.Where( y => Decls.Figures.ContainsKey( y.Figure ?? "" ) ).GroupBy( y => y.Figure ).MaxBy( y => y.Count() )?.Key );
 
 	void AddSounds( MountContext context )
 	{
@@ -471,6 +476,32 @@ public abstract class IdTech4Mount : BaseGameMount
 		int Count( string key ) => System.Text.RegularExpressions.Regex.Match( text, $@"\b{key}\s+(\d+)" ) is { Success: true } m ? int.Parse( m.Groups[1].Value ) : 0;
 		return (Count( "numFrames" ), Count( "frameRate" ));
 	} );
+
+	/// <summary>Animations that were read and are still used: a model and what animates it (<see cref="ActorModel"/>) read the same ones.</summary>
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<Md5Anim>> animations = new();
+
+	/// <summary>The models of characters and monsters that are animated now.</summary>
+	internal ActorModel.Cache Actors { get; private set; } = new();
+
+	/// <summary>An animation that fits a skeleton, or null if there's none.</summary>
+	internal Md5Anim ReadAnimation( string path, Md5Mesh mesh )
+	{
+		if ( !Files.Has( path ) )
+			return null;
+
+		try
+		{
+			if ( !animations.TryGetValue( path, out var weak ) || !weak.TryGetTarget( out var read ) )
+				animations[path] = new( read = new Md5Anim( Files.ReadText( path ) ) );
+			bool fits = read.Joints.Count == mesh.Joints.Count && read.Joints.Select( x => x.Parent ).SequenceEqual( mesh.Joints.Select( x => x.Parent ) );
+			return fits && read.FrameCount > 0 ? read : null;
+		}
+		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
+		{
+			Log.Warning( $"Can't load {path}: {ex.Message}" );
+			return null;
+		}
+	}
 
 	readonly Dictionary<string, WeaponDescription> weapons = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, ProjectileDescription> projectiles = new( StringComparer.OrdinalIgnoreCase );
@@ -1125,6 +1156,8 @@ public abstract class IdTech4Mount : BaseGameMount
 		weapons.Clear();
 		projectiles.Clear();
 		animationLengths.Clear();
+		animations.Clear();
+		Actors = new();
 		ammoLimits = null;
 		strings = null;
 		flatNormal = null;

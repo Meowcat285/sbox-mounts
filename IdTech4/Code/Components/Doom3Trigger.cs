@@ -532,7 +532,7 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	/// What else than a player a hurt trigger hurts when it's in its box. In the game only what calls TouchTriggers
 	/// (base 0x1001f1e0) touches triggers: players (think, 0x10083c49), monsters (idAI's movement, 0x100baf39, 0x100bb761,
 	/// 0x100bbccc) and func_activator (0x1004fda3); moveables and ragdolls never do. So of the map's own entities only those
-	/// marked <see cref="IDoom3TouchesTriggers"/> (none yet: monsters will be) are hurt. Of what isn't the map's, only
+	/// marked <see cref="IDoom3TouchesTriggers"/> are hurt, in the frames they touch triggers. Of what isn't the map's, only
 	/// s&amp;box's NPCs (<see cref="Sandbox.Npcs.BaseNpc"/>, which Sandbox's scientist, combat and driver NPCs derive from) are
 	/// hurt, as the game's monsters would be: props with health and other damageables aren't.
 	/// </summary>
@@ -562,7 +562,7 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 				// Removing while going through is allowed for a Dictionary.
 				if ( !go.IsValid() || damageable is not Component { IsValid: true, Active: true } )
 					others.Remove( go );
-				else if ( !hurtOthers.Contains( damageable ) )
+				else if ( !hurtOthers.Contains( damageable ) && go.Components.Get<IDoom3TouchesTriggers>( FindMode.EverythingInSelfAndAncestors ) is not { TouchesTriggers: false } )
 					hurtOthers.Add( damageable );
 			}
 		}
@@ -628,10 +628,12 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 /// <summary>
 /// On a Doom 3 entity whose game class touches triggers as players do (idAI's monsters, func_activator): hurt triggers hurt
 /// its <see cref="Component.IDamageable"/>. Other map entities (moveables, ragdolls) never touch triggers in the game, so
-/// they aren't hurt without it. Nothing has it yet: monsters will.
+/// they aren't hurt without it.
 /// </summary>
 public interface IDoom3TouchesTriggers
 {
+	/// <summary>Whether it touches them in this frame: a monster does when it has moved.</summary>
+	bool TouchesTriggers => true;
 }
 
 /// <summary>

@@ -61,7 +61,7 @@ public sealed partial class ScriptRuntime
 	/// <summary>The state as JSON. Changes nothing.</summary>
 	public JsonObject Write( IScriptStateNames names )
 	{
-		CheckBetweenFrames();
+		CheckBetweenFrames( names );
 		return new StateWriter( this, names ).Write();
 	}
 
@@ -77,16 +77,17 @@ public sealed partial class ScriptRuntime
 	/// </summary>
 	public Action Prepare( JsonObject state, IScriptStateNames names )
 	{
-		CheckBetweenFrames();
+		CheckBetweenFrames( names );
 		return new StateReader( this, names ).Read( state );
 	}
 
-	void CheckBetweenFrames()
+	void CheckBetweenFrames( IScriptStateNames names )
 	{
 		if ( inFrame || executeNesting > 0 )
 			throw new ScriptStateException( "scripts are running: their state can only be written or read between game frames" );
-		// A weapon's: what it's doing belongs to the weapon, which makes its thread again.
-		if ( threadsByNumber.Values.FirstOrDefault( x => x.HostDriven ) is { } driven )
+		// A weapon's: what it's doing belongs to the weapon, which makes its thread again. A monster's belong to the map, and
+		// the monster finds them by their numbers.
+		if ( threadsByNumber.Values.FirstOrDefault( x => x.HostDriven && (x.Owner is null || names.NumberOfOwner( x.Owner ) < 0) ) is { } driven )
 			throw new ScriptStateException( $"thread {driven} is run by its host, which a save can't hold" );
 	}
 
@@ -192,6 +193,9 @@ public sealed partial class ScriptRuntime
 			foreach ( var thread in runtime.threads )
 				if ( thread is { IsDone: false } )
 					threads.Add( (JsonNode)(thread.IsPosted ? Posted( thread ) : Thread( thread )) );
+			// Those that their host runs aren't in the list that the frames go through.
+			foreach ( var thread in runtime.threadsByNumber.Values.Where( x => x is { HostDriven: true, IsDone: false } ).OrderBy( x => x.Number ) )
+				threads.Add( (JsonNode)Thread( thread ) );
 
 			var entities = new JsonArray();
 			// One that counts as removed but has a number is only disabled: it keeps its object, for when it's enabled again.
@@ -219,6 +223,8 @@ public sealed partial class ScriptRuntime
 			var saved = new JsonObject { ["number"] = thread.Number, ["name"] = Text( thread.Name ) };
 			if ( thread.Cause is not null )
 				saved["cause"] = Text( thread.Cause );
+			if ( thread.HostDriven )
+				saved["host"] = true;
 			Owner( saved, thread );
 			saved["wait"] = thread.Wait.ToString();
 			saved["due"] = thread.dueMs;
@@ -380,7 +386,8 @@ public sealed partial class ScriptRuntime
 			{
 				var saved = node as JsonObject ?? throw new ScriptStateException( "a thread isn't an object" );
 				var thread = saved["posted"] is null ? Thread( saved ) : Posted( saved );
-				threads.Add( thread );
+				if ( !thread.HostDriven )
+					threads.Add( thread );
 				if ( !thread.IsPosted && (thread.Number >= nextThread || !byNumber.TryAdd( thread.Number, thread )) )
 					throw new ScriptStateException( $"thread {thread} has a number that's another's" );
 			}
@@ -398,7 +405,7 @@ public sealed partial class ScriptRuntime
 			// Everything could be read, and the host isn't asked for anything more: from here on nothing can fail.
 			return () =>
 			{
-				foreach ( var old in runtime.threads )
+				foreach ( var old in runtime.threads.Concat( runtime.threadsByNumber.Values ) )
 					old.IsDone = true;
 				runtime.threads.Clear();
 				runtime.threads.AddRange( threads );
@@ -426,6 +433,7 @@ public sealed partial class ScriptRuntime
 			{
 				Number = number, Name = Text( saved["name"], $"{what}'s name" ), Cause = saved["cause"] is { } cause ? Text( cause, $"{what}'s cause" ) : null,
 				Runtime = runtime, Owner = Owner( saved, what ), dueMs = Get<int>( saved, "due", what ), order = Get<long>( saved, "order", what ),
+				HostDriven = saved["host"] is not null,
 			};
 			what = $"thread {thread}";
 			var wait = Get<string>( saved, "wait", what );

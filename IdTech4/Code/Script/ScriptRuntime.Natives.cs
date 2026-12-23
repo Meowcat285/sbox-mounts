@@ -167,6 +167,12 @@ public sealed partial class ScriptRuntime
 		SetSystemNative( "angToForward", static ( ref ScriptCall c ) => c.Return( AngleVectors( c.Vector( 0 ) ).Forward ) );
 		SetSystemNative( "angToRight", static ( ref ScriptCall c ) => c.Return( AngleVectors( c.Vector( 0 ) ).Right ) );
 		SetSystemNative( "angToUp", static ( ref ScriptCall c ) => c.Return( AngleVectors( c.Vector( 0 ) ).Up ) );
+		// RoE's (d3xp 0x1015cc60).
+		SetSystemNative( "rotateVector", static ( ref ScriptCall c ) =>
+		{
+			var (vector, (forward, right, up)) = (c.Vector( 0 ), AngleVectors( c.Vector( 1 ) ));
+			c.Return( forward * vector.x - right * vector.y + up * vector.z );
+		} );
 
 		// Strings. Counts are clamped to the string.
 		SetSystemNative( "strLength", static ( ref ScriptCall c ) => c.Return( (float)c.String( 0 ).Length ) );

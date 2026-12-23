@@ -417,6 +417,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		return t;
 	}
 
+	/// <summary>The entity of a number, on any machine, or null.</summary>
+	internal Doom3Entity EntityOf( int number ) => tracked.TryGetValue( number, out var t ) && t.Entity.IsValid() ? t.Entity : null;
+
 	internal void Register( Doom3Entity entity )
 	{
 		if ( entity.Number < 0 )
@@ -427,7 +430,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		// Its own flag, which the map gives what never moves: IsStatic is also true under a static parent, and a
 		// MapInstance's object may be static.
 		t.Turns = entity.Components.Get<Doom3Rotating>() is not null;
-		t.Excluded = go.Flags.Contains( GameObjectFlags.Static ) || t.Turns && !t.Rebound || entity.Components.Get<Doom3Mover>() is { RunsEverywhere: true };
+		t.Excluded = go.Flags.Contains( GameObjectFlags.Static ) || t.Turns && !t.Rebound || entity.Components.Get<Doom3Mover>() is { RunsEverywhere: true }
+			// Every machine keeps it on its joint itself.
+			|| !t.Rebound && entity.Components.Get<Doom3JointFollower>() is not null;
 		t.Mover = entity.Components.Get<Doom3Mover>() is { RunsEverywhere: false } mover ? mover : entity.Components.Get<Doom3Door>();
 		if ( !t.HasSpawn )
 		{
@@ -783,6 +788,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		{
 			if ( at != go && at.Components.Get<Doom3Entity>() is null )
 				break;
+			// Kept out of what it's under: every machine has its own.
+			if ( at.NetworkMode == NetworkMode.Never )
+				return false;
 			if ( at.Network.Active || at.NetworkMode == NetworkMode.Object )
 				return true;
 		}
@@ -803,7 +811,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 			return;
 		var t = Track( entity.Number );
 		t.Rebound = true;
-		if ( t.Turns )
+		if ( t.Turns || entity.Components.Get<Doom3JointFollower>() is not null )
 			t.Excluded = entity.GameObject.Flags.Contains( GameObjectFlags.Static );
 		if ( !t.Networked )
 			return;
@@ -915,6 +923,7 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 	{
 		if ( !IsAuthority || entity.Number < 0 )
 			return;
+		entity.IsRemovalKnown = true;
 		// Nothing is kept of one made at run time: clients that join later never had it (comm1 makes and removes pipes for as
 		// long as it runs).
 		if ( entity.IsSpawned )
@@ -1906,6 +1915,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		}
 		// Before it moves (see Doom3Light.Follow).
 		Doom3Light.Of( entity )?.Follow();
+		// The host only sends one that this machine kept on a joint once it's off it.
+		entity.Components.Get<Doom3JointFollower>()?.Destroy();
 		var go = entity.GameObject;
 		if ( (MasterOf( go )?.Number ?? -1) != t.Master )
 		{

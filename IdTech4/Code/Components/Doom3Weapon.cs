@@ -1104,11 +1104,10 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 
 	SceneTraceResult LaunchSweep( ProjectileDescription projectile, Transform eye, Vector3 from, Vector3 to )
 	{
-		var trace = Doom3Projectile.Sweep( Scene, projectile, Rotation.LookAt( eye.Rotation.Forward ), from, to )
-			.WithoutTags( Doom3Projectile.PassedTags );
+		var trace = Doom3Projectile.Sweep( Scene, projectile, Rotation.LookAt( eye.Rotation.Forward ), from, to );
 		if ( Holder?.GameObject is { } holder )
 			trace = trace.IgnoreGameObjectHierarchy( holder );
-		return trace.Run();
+		return Doom3Projectile.Hit( Scene, trace );
 	}
 
 	/// <summary>

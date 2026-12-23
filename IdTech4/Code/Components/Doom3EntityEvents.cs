@@ -88,16 +88,21 @@ static class Doom3EntityEvents
 		if ( Doom3SoundEmitter.TryCall( entity, ref c ) )
 			return true;
 		var go = entity.GameObject;
+		// What's bound to an actor isn't under it, so its place in its master isn't its object's local one.
+		var follower = go.Components.Get<Doom3JointFollower>();
 		switch ( c.Name )
 		{
 			// 0x10022cd0: its world origin made local to its bind master.
 			case "getOrigin":
-				c.Return( go.LocalPosition );
+				c.Return( follower?.Offset.Position ?? go.LocalPosition );
 				return true;
 			// 0x10022cc0 → SetOrigin 0x10022430: in its master's space when bound.
 			case "setOrigin":
 				Doom3Light.Of( entity )?.Follow();
-				go.LocalPosition = c.Vector( 0 );
+				if ( follower is not null )
+					follower.Put( follower.Offset.WithPosition( c.Vector( 0 ) ) );
+				else
+					go.LocalPosition = c.Vector( 0 );
 				return true;
 			// 0x1001caa0
 			case "getWorldOrigin":
@@ -107,6 +112,7 @@ static class Doom3EntityEvents
 			case "setWorldOrigin":
 				Doom3Light.Of( entity )?.Follow();
 				go.WorldPosition = c.Vector( 0 );
+				follower?.StayHere();
 				return true;
 			case "getAngles":
 			{
@@ -121,7 +127,11 @@ static class Doom3EntityEvents
 				// 0x10022d10: angles to an axis, SetAxis (in its master's space when bound).
 				var v = c.Vector( 0 );
 				Doom3Light.Of( entity )?.Follow();
-				go.LocalRotation = new Angles( v.x, v.y, v.z ).ToRotation();
+				var turn = new Angles( v.x, v.y, v.z ).ToRotation();
+				if ( follower is not null )
+					follower.Put( follower.Offset.WithRotation( turn ) );
+				else
+					go.LocalRotation = turn;
 				go.Components.Get<Doom3BindPosition>()?.Keep();
 				return true;
 			}
@@ -161,13 +171,13 @@ static class Doom3EntityEvents
 			case "setModel":
 				Doom3Spawner.Get( entity.Scene )?.SetModel( entity, c.String( 0 ) );
 				return true;
-			// 0x10022880: bound to a joint of its master. The mount's characters stand still and its bodies don't carry what's
-			// bound to them, so it's bound to the whole master, as MapBuilder does for the bindToJoint key; orientated (the
-			// third argument) or not, as bind and bindPosition.
+			// 0x10022880: bound to a joint of its master, which it's kept on if that's an actor (Doom3JointFollower), else to
+			// the whole master, as MapBuilder does for the bindToJoint key; orientated (the third argument) or not, as bind and
+			// bindPosition.
 			case "bindToJoint":
 				if ( c.Entity( 0 )?.Handler is Doom3Entity jointMaster && jointMaster.IsValid() && !IsBoundUnder( jointMaster.GameObject, go ) )
 				{
-					entity.Bind( jointMaster );
+					entity.Bind( jointMaster, c.String( 1 ) );
 					if ( c.Float( 2 ) == 0 )
 						(go.Components.Get<Doom3BindPosition>() ?? go.AddComponent<Doom3BindPosition>()).Keep();
 					else
@@ -202,6 +212,19 @@ static class Doom3EntityEvents
 			// 0x1001f850: the spawnArg (map key, else the entityDef's), "" when there's none.
 			case "getKey":
 				c.Return( Value( entity, c.String( 0 ) ) ?? "" );
+				return true;
+			// 0x1001f800: the next of the keys that start so, in their order, after one of them ("" for the first).
+			case "getNextKey":
+			{
+				var last = c.String( 1 );
+				var prefix = c.String( 0 );
+				var keys = KeysOf( entity ).Where( x => x.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ).ToList();
+				c.Return( keys.ElementAtOrDefault( keys.FindIndex( x => x.Equals( last, StringComparison.OrdinalIgnoreCase ) ) + 1 ) ?? "" );
+				return true;
+			}
+			// 0x100512c0: any of the path_* entities it targets.
+			case "randomPath" when entity.SpawnClass == "idPathCorner":
+				c.Return( AnyTarget( entity, x => x.SpawnClass == "idPathCorner" ) );
 				return true;
 			// 0x1001cc70: GetFloat, atof.
 			case "getFloatKey":
@@ -373,6 +396,21 @@ static class Doom3EntityEvents
 		return false;
 	}
 
+	/// <summary>An entity's keys as the game has them: its own in the map, then those that only its entityDef has.</summary>
+	internal static IEnumerable<string> KeysOf( Doom3Entity entity )
+	{
+		var decls = entity.Game?.Decls;
+		var def = entity.Key( "classname" ) is { } name ? decls?.Entities.GetValueOrDefault( name.ToLowerInvariant() ) : null;
+		return entity.Keys.Keys.Concat( def is null ? [] : decls.KeysOf( def ) ).Distinct( StringComparer.OrdinalIgnoreCase );
+	}
+
+	/// <summary>One of an entity's targets, at random among those asked for, or null.</summary>
+	internal static ScriptEntity AnyTarget( Doom3Entity entity, Func<Doom3Entity, bool> which )
+	{
+		var found = entity.TargetEntities().Where( which ).ToArray();
+		return found.Length == 0 ? null : found[Random.Shared.Next( found.Length )].Script;
+	}
+
 	/// <summary>
 	/// The spawn classes whose Hide also takes their clip model out of collision. Every other class's Hide only stops it
 	/// being drawn: a hidden trigger is still touched, a hidden func_rotating is still solid.
@@ -382,10 +420,12 @@ static class Doom3EntityEvents
 	/// idMoveable 0x1005acd0 (with idBarrel, idExplodingBarrel), idMover 0x1005acd0 (with idElevator), and idDoor
 	/// 0x1005eda0. Every other class has idEntity::Hide (0x10024320). The listed classes' Show puts the contents back
 	/// (idStaticEntity 0x10052f80 if "solid", idMover 0x1005c5a0 if "solid", idMoveable 0x10057a10 unless "nonsolid"),
-	/// which is how the map built their colliders in the first place.
+	/// which is how the map built their colliders in the first place. idAI's (0x100b9570, 0x100b95d0) and idAI_Vagary's,
+	/// whose box and hitboxes <see cref="Doom3Actor"/> sees to.
 	/// </remarks>
 	static readonly HashSet<string> nonSolidWhenHidden = new( StringComparer.Ordinal )
 	{
+		"idAI", "idAI_Vagary",
 		"idStaticEntity", "idFuncEmitter", "idFuncSplat", "idMoveable", "idBarrel", "idExplodingBarrel", "idMover", "idElevator", "idDoor"
 	};
 
@@ -442,6 +482,7 @@ static class Doom3EntityEvents
 		if ( entity.Components.Get<Rigidbody>() is { } body && entity.SimulatesHere )
 			body.MotionEnabled = !hidden;
 		entity.Components.Get<Doom3Door>()?.HiddenChanged();
+		entity.Components.Get<Doom3Actor>()?.HiddenChanged();
 	}
 }
 

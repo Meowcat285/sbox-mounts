@@ -1,0 +1,228 @@
+using IdTech4.Actors;
+using IdTech4.Formats;
+using IdTech4.Scripting;
+
+namespace IdTech4;
+
+// What hits and death do to an actor, on the host (idActor's Damage 0x100127f0 and Pain 0x10012a10, idAI's Pain 0x100be570
+// and Killed 0x100bc640 in base gamex86.dll).
+public sealed partial class Doom3Actor
+{
+	/// <summary>The damage zone of each joint that's in one, and what a hit there is multiplied by (0x10014ca0).</summary>
+	readonly Dictionary<string, (string Zone, float Scale)> zones = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>Its health, which goes below 0 where the NPC's doesn't.</summary>
+	int health;
+	int painThreshold, painDelay, painDebounce;
+	bool takesDamage = true;
+
+	/// <summary>Whether its entityDef has a ragdoll (<c>ragdoll</c> names its articulated figure).</summary>
+	internal bool HasRagdoll => !string.IsNullOrEmpty( Key( "ragdoll" ) );
+
+	void SetUpDamage()
+	{
+		health = Monster is { } npc ? (int)npc.Health : 0;
+		takesDamage = Whole( "noDamage" ) == 0;
+		painThreshold = Whole( "pain_threshold" );
+		painDelay = (int)(Number( "pain_delay" ) * 1000);
+		const string zoneKey = "damage_zone ";
+		foreach ( var key in Doom3EntityEvents.KeysOf( Entity ).Where( x => x.StartsWith( zoneKey, StringComparison.OrdinalIgnoreCase ) ).ToArray() )
+		{
+			var zone = key[zoneKey.Length..].Trim();
+			float scale = Number( $"damage_scale {zone}", 1 );
+			foreach ( int joint in JointList.Read( Key( key ) ?? "", bodyModel.Mesh.Joints ) )
+				zones[bodyModel.Mesh.Joints[joint].Name] = (zone, scale);
+		}
+	}
+
+	/// <summary>
+	/// Where a hit was. The game goes by the joint of the mesh there, not by the figure's body: dhewm3 has a pistol's hit on
+	/// a maintenance zombie's head at an eyelid's joint, and that head's body is on the neck, which is in no zone. A head
+	/// that's a model of its own is hit through the body's figure, which has one for it. A bullet that a client reports comes
+	/// without its hitbox, but with its bone. What only has its box is hit at the nearest point of its mesh.
+	/// </summary>
+	(string Zone, float Scale) ZoneOf( in DamageInfo info )
+	{
+		var joint = info.Hitbox?.Bone?.Name;
+		var bones = Renderer.Model.Bones.AllBones;
+		if ( joint is null && info.ImpulseOnDeath is { } hit && hit.Bone >= 0 && hit.Bone < bones.Count )
+			joint = bones[hit.Bone].Name;
+		if ( zones.Count == 0 || joint is null && info.ImpulseOnDeath is null )
+			return ("", 1);
+		bool isOwnHead = headModel is not null && joint is not null && zones.TryGetValue( joint, out var known ) && known.Zone.Equals( "head", StringComparison.OrdinalIgnoreCase );
+		if ( !isOwnHead )
+			joint = bodyModel.JointAt( Renderer, info.Position, joint ) ?? joint;
+		return joint is not null && zones.TryGetValue( joint, out var zone ) ? zone : ("", 1);
+	}
+
+	/// <summary>
+	/// What a hit takes: whole points, times its zone's scale and rounded up; nothing while it takes no damage, and from a
+	/// final boss only by what's made for it.
+	/// </summary>
+	internal void Damaging( Component.IDamageable.DamageEvent e )
+	{
+		if ( !SetUpHost() )
+			return;
+		if ( !takesDamage || IsDead || Whole( "finalBoss" ) != 0 && !HurtsBoss( e.DamageInfo ) )
+		{
+			e.Cancelled = true;
+			return;
+		}
+		// Sandbox doubles what hits any NPC's head, after this. Here a zone's own scale says what a hit there does.
+		e.DamageInfo.Tags.Remove( "head" );
+		int amount = (int)e.AcceptedDamage;
+		var (_, scale) = ZoneOf( e.DamageInfo );
+		if ( scale != 1 )
+			amount = (int)MathF.Ceiling( amount * scale );
+		if ( amount <= 0 )
+			e.Cancelled = true;
+		e.AcceptedDamage = amount;
+	}
+
+	internal void Damaged( Component.IDamageable.DamageEvent e )
+	{
+		if ( script is null )
+			return;
+		health -= (int)e.AcceptedDamage;
+		if ( health <= 0 )
+		{
+			health = Math.Max( health, -999 );
+			return;
+		}
+		script.Now = Scripts.EventTime;
+		if ( !script.Started )
+			Construct();
+		bool hurts = Pain( (int)e.AcceptedDamage, ZoneOf( e.DamageInfo ).Zone );
+		SetFlag( painField, hurts );
+		SetFlag( "AI_DAMAGE", true );
+		nextBlink = script.Now;
+		// Whoever did it becomes its enemy, if it's on another side.
+		var attacker = e.Instigator;
+		if ( attacker.IsValid() && attacker != GameObject )
+		{
+			SetFlag( specialDamageField, IsSpecial( e.DamageInfo ) );
+			if ( Doom3Entity.PlayerOf( attacker )?.GameObject is { } player )
+				Provoked( Scripts.Players.EntityOf( player ) );
+			else if ( attacker.Components.GetInAncestorsOrSelf<Doom3Actor>() is { } other )
+				Provoked( other.Entity.Script );
+		}
+		Publish();
+
+		void Provoked( ScriptEntity by )
+		{
+			if ( by != enemy && IsHostileTo( by ) )
+				SetEnemy( by );
+		}
+	}
+
+	/// <summary>The <c>special_damage</c> of the projectile that hit it (0x100be5ca), the only kind that some bosses flinch at.</summary>
+	bool IsSpecial( in DamageInfo info )
+	{
+		if ( info.Tags.Has( Doom3SoulCube.DamageTag ) )
+			return true;
+		var decls = Entity.Game?.Decls;
+		return Doom3Damage.Projectile is { } name && decls?.Entities.GetValueOrDefault( name.ToLowerInvariant() ) is { } def
+			&& Doom3EntityEvents.LeadingNumber( decls.ValueOf( def, "special_damage" ), true ) != 0;
+	}
+
+	/// <summary>What hurts a final boss: the soul cube, or in RoE the one projectile that its dll names (d3xp 0x100153b3).</summary>
+	bool HurtsBoss( in DamageInfo info ) => Entity.Mount == "d3xp"
+		? "projectile_helltime_killer".Equals( Doom3Damage.Projectile, StringComparison.OrdinalIgnoreCase )
+		: info.Tags.Has( Doom3SoulCube.DamageTag );
+
+	/// <summary>
+	/// It cries out, at most once in <c>pain_delay</c>, by the health it has left; and flinches, unless its script or its
+	/// threshold forbid it. Which animation goes by where it was hit. Gives whether it flinches.
+	/// </summary>
+	bool Pain( int amount, string zone )
+	{
+		int now = script.Now;
+		if ( now < painDebounce )
+			return false;
+		painDebounce = now + painDelay;
+		PlaySound( health > 75 ? "snd_pain_small" : health > 50 ? "snd_pain_medium" : health > 25 ? "snd_pain_large" : "snd_pain_huge", 1 );
+		if ( !script.AllowPain || now < script.NoPainUntil || painThreshold != 0 && amount < painThreshold )
+			return false;
+		var prefix = script.Prefix;
+		script.PainAnimation = "";
+		bool isZone = zone.Length > 0 && !zone.Equals( "legs", StringComparison.OrdinalIgnoreCase );
+		if ( isZone && prefix.Length > 0 && bodyAnimator.Has( $"{prefix}_pain_{zone}" ) )
+			script.PainAnimation = $"{prefix}_pain_{zone}";
+		else if ( isZone && bodyAnimator.Has( $"pain_{zone}" ) )
+			script.PainAnimation = $"pain_{zone}";
+		else if ( prefix.Length > 0 && bodyAnimator.Has( $"{prefix}_pain" ) )
+			script.PainAnimation = $"{prefix}_pain";
+		return true;
+	}
+
+	/// <summary>
+	/// Killed: it falls silent, its targets are activated by its killer, it lets go of what it's bound to, and its script's
+	/// next state is <c>state_Killed</c>, whose animations' end tells it when to burn away. What it drops isn't dropped, and
+	/// one that's blown apart in the game (<c>gib</c>) falls down like any other.
+	/// </summary>
+	internal void Killed( Component.IDamageable.DeathEvent e )
+	{
+		if ( !SetUpHost() || IsDead )
+			return;
+		int now = script.Now = Scripts.EventTime;
+		if ( !script.Started )
+			Construct();
+		health = Math.Min( health, 0 );
+		SetFlag( specialDamageField, IsSpecial( e.DamageInfo ) );
+		if ( IsDormant )
+			IsDormant = false;
+		var sounds = Entity.Components.Get<Doom3SoundEmitter>();
+		sounds?.Stop( 1 );
+		sounds?.Stop( AmbientChannel );
+		headAnimator?.ClearAll( now, 100 );
+		moveType = MoveType.Dead;
+		Entity.ActivateTargets( e.Instigator );
+		StopMove( MoveStatus.Done );
+		ClearEnemy();
+		IsDead = true;
+		RemoveAttachments();
+		SetFlag( "AI_DEAD", true );
+		takesDamage = false;
+		if ( Entity.IsBound )
+			Entity.Unbind();
+		if ( HasRagdoll || !string.IsNullOrEmpty( Key( "model_death" ) ) )
+			PlaySound( "snd_death", 1 );
+		// Whatever it waited for won't come, and one that had stopped thinking does again.
+		stopped = false;
+		script.SetState( "state_Killed" );
+		script.WaitsFor = "";
+		Publish();
+	}
+
+	/// <summary>The posted <c>kill</c> (0x100c2460): it dies by nobody's hand.</summary>
+	internal void Kill()
+	{
+		if ( !SetUpHost() || IsDead || Monster is not { } npc )
+			return;
+		health = 0;
+		npc.Health = 0;
+	}
+
+	/// <summary>Whether it's dead without a ragdoll: it stays as it was, and nothing touches it any more.</summary>
+	[Sync( SyncFlags.FromHost ), Change( nameof( ApplyStill ) )] internal bool IsStill { get; private set; }
+
+	/// <summary>On the host, as it dies without a ragdoll.</summary>
+	internal void LieDead()
+	{
+		IsStill = true;
+		ApplyStill();
+	}
+
+	/// <summary>What the engine does to an NPC that becomes a ragdoll, on every machine.</summary>
+	void ApplyStill()
+	{
+		if ( !IsStill )
+			return;
+		foreach ( var collider in Components.GetAll<Collider>( FindMode.EverythingInSelfAndDescendants ).ToArray() )
+			collider.Destroy();
+		Components.Get<ModelHitboxes>( FindMode.EverythingInSelf )?.Destroy();
+		GameObject.Tags.Remove( "npc" );
+		if ( !Doom3EntitySync.IsAuthority )
+			Monster?.Destroy();
+	}
+}

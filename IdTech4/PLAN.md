@@ -6576,6 +6576,171 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5a: monsters' bodies, animation, script states, damage, death (2026-12-22; committed)
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3) or as d3xp's.
+
+- **Animator**: five channels (all, torso, legs, head, eyelids) of three blends. PushAnims 0x100cc3d0, PlayAnim 0x100d04d0,
+  CycleAnim 0x100d0340, SyncAnimChannels 0x100d2660, BlendAnim 0x100d08c0, CreateFrame 0x100d4090, frame commands
+  0x100d07b0 and 0x100cf861, flags 0x100d20a2.
+- **Script states**: UpdateScript 0x1000fb50, UpdateAnimState 0x10010780, SetAnimState 0x100105f0. A channel starts idle and
+  disabled (0x10013180); setting torso or legs turns the other on.
+- **Thinking**: Think 0x100be230, UpdateAIScript 0x100aed70, dormancy 0x1001c520, turning 0x100b0d40, blinking 0x1000f740.
+- **Spawn** 0x100152a0 / 0x100bccf0, activation 0x100be6b0, enemy 0x100bcb80 / 0x100b81e0, who's hostile 0x100b22b0.
+- **Damage** 0x100127f0: whole points, times the zone's scale, rounded up. Pain 0x10012a10 and 0x100be570. Killed 0x100bc640.
+  `special_damage` is a key of the projectile, not of its damageDef (0x100be5ca).
+- **Final bosses**: only the soul cube hurts them; in RoE only `projectile_helltime_killer` (d3xp 0x100153b3).
+- **Skins**: an entity's own, else its modelDef's (0x1002085d).
+- **Figures**: placed by the `af_pose` animation (0x10005821), not by the mesh's bind pose.
+- `sys.rotateVector` is RoE's (d3xp 0x1015cc60).
+- Run: the states, animations and times of a zombie and an imp through sight, pain and death; `teleport`, `trigger_anim`,
+  `hide` and `trigger`; a pistol's hits on a maintenance zombie (head 28, body 14) and an imp (body 14); reference pictures.
+- **Where a hit is** (run): the zone goes by the joint of the mesh that was hit (the head hit is at an eyelid's joint), not by the
+  figure's body, which for that head is on the neck, in no zone.
+- Zombies' bodies stay (`state_Killed` ends in `stopThinking`). Others burn away and are removed.
+
+#### What was built
+
+- `Doom3Monster` (a `BaseNpc`) and `Doom3Actor`, for every `idAI` and `idAI_Vagary`: body, head, attachments, hull,
+  hitboxes, skins, scripts, pain, death, ragdoll, burning away, dormancy, saves.
+- `ActorAnimator`, `ActorScript` and `ActorModel`: the game's animator and channel states, without engine types. The graph is
+  made in code.
+- `Doom3Actors` thinks for them in the game's frames. `Doom3JointFollower` keeps bound things on their joints.
+- A monster is the host's network object. The host sends its channels, and each machine poses it at its own game time.
+- Map state is version 6. Version 5 is still read: its monsters start as the map has them.
+- Sandbox starts its rule for bodies only as an NPC dies, so the mount does the same for one that a save brings back (`Doom3Monster.MakeCorpse`):
+  the `removable` tag, and 30 s unless `sandbox.keepcorpses.npcs` is on. In a game without that setting the body stays.
+- **An entity destroyed by something other than the game counts as removed by it**: Sandbox's clearing away of bodies, or its remover. Its
+  destructor and signal run, what's bound to it goes too, and clients, late joiners and saves know (`Doom3ScriptSystem.Lost`). It's done
+  an update later, so that it can be told from a map that's going, or at once when a save is made. This holds for every map entity.
+
+#### Changes in play
+
+- Monsters and characters stand in the maps, animate, wake up when triggered, and can be hurt and killed. They don't see, hear,
+  walk or attack yet.
+- They're solid: a gun and a table cart in mars_city1 now lean on or touch the person beside them.
+- Many character models have hitboxes and ragdoll parts now, or different ones, wherever the models are used.
+- Anything skinned whose modelDef names a skin is drawn with it, corpses on the floor included.
+- Sandbox's doubling of head hits doesn't apply to them. Their own zones do.
+
+#### Checked
+
+By the implementing agent; the review read the whole diff and built it, and ran nothing in the game.
+
+All in the packaged game built from the sbox-public checkout, except where it says when.
+
+- Build `--no-incremental`: 0 errors, 79 warnings (all CS1573).
+- Against dhewm3: a zombie and an imp through sight, pain and death within one tic; the four ways of waking up until combat.
+  Maintenance zombie head 28 and body 14, imp body 14, as there. By their def's scales only: imp, boney and hellknight head 28,
+  security zombie head 18.
+- Maps: alphalabs1, alphalabs2, alphalabs4, mars_city1, mars_city2, caverns1, erebus1. No monster failed to load, and no exception came from the mount.
+- Pictures beside dhewm3's: mars_city2 (3), caverns1 (2), mars_city1 (8), erebus1 (3). Poses and models agree where the scene is at
+  the same moment. Heads look another way (no look or eye focus).
+- Ragdolls: about 13 classes hold together. A body goes the way of the shot. Targets are activated once by a death.
+- Saves (alphalabs1): idle, hidden, in pain, dying and dead monsters, some made while the game ran, and an activated sentry with its light come
+  back the same. The light is off its joint only in the instant of the load; it was exactly on it at the next look and a second later. A
+  version 5 save, made again with the build before this package, loads. Versions 4 and older start the map from its beginning.
+- Bodies cleared away, before the fix: a sentry's light and a light bound to a map's zombie hung in the air after 30 s, and the load refused the
+  map's state ("is bound to entity 2116, which isn't there"). After it: both go with the body, for a map's monster and for one made
+  while the game ran, and the save loads. The same with a save made in the tick of the destruction, and on flatgrass. With `KeepNpcCorpses` on
+  a body stays. Loading another map, the same map again or a save counts none of the old map's 2100 entities as removed.
+- Bodies from a save (one host): a zombie's, and one with a light bound to it, are there 24 s after the load and gone with the light at 36 s. A save made
+  after that loads. With the setting on they're still there after 40 s. An imp saved in the middle of its death burns away, without errors.
+- Multiplayer, 1 host and 2 clients (alphalabs1): 78 monsters, 0 differences. A client's shots kill, ragdolls within 0.31 units, an imp burns
+  away, bodies and what's bound to them go after 30 s on both, and a late joiner agrees. Loading a save and a change to alphalabs2 with both
+  clients in: 0 differences. Earlier in the work: hide and show, and pushed loose props.
+- Performance on alphalabs4 (136 monsters, same view, one after the other): 4.84 to 5.06 ms of CPU work a frame before, 5.22 to 5.66 after, so
+  about 0.4 ms more. Managed memory 972 → 997 to 1017 MiB; private memory within noise. Load 13 to 18 s either way. Measured earlier: allocation p50 2.9 →
+  8.8 KiB a frame.
+- Finding a hit's joint: at most 0.009 ms (cyberdemon, guardian and hellknight among six kinds), no allocation, and up to 0.6 ms the first time for
+  a mesh. Twice for each of a shotgun's 13 pellets is about 0.23 ms, so the result isn't kept.
+- Factions are right as a monster is made, before it first thinks, and on clients.
+- Regressions: Doom 3's pistol, shotgun, rocket and plasma and Sandbox's USP kill a Sandbox scientist. Every other entity of mars_city1
+  and erebus1 about 20 s after the start, against the build before: only flicker phases, bound lights now on their
+  joints, the forgottens' own lights, and three objects that people touch differ.
+- Flatgrass: monsters made by code don't throw. Without Doom 3 content nothing of the monsters shows in the profiler.
+
+#### Not checked, assumptions
+
+- `trigger_hurt` on monsters, lifts, wound decals and the kill notice weren't tested. Nothing moves yet, so triggers are hardly reached.
+- Final bosses and `special_damage` were tested on one host with a hit made in code.
+- Sandbox's remover tool itself wasn't used; it destroys the object as the 30 s rule does. That a removed entity's signal reaches a script that
+  waits for it wasn't tested for this case.
+- Bodies from a save weren't tried with clients in, nor in a game other than Sandbox.
+- Regression checks, pictures and comparisons with dhewm3 weren't run again after the review's fixes.
+- A hit's joint is taken from the vertex nearest to where the shot enters the figure's box; the original goes by the triangle it hits.
+- **Skins from the modelDef on placed corpses aren't confirmed against dhewm3.** Four spots in mars_city2 were compared, but the pictures
+  are too dark and the bodies stand instead of lying. Only the sentry's skin was seen to match.
+- Not looked at in pictures: most of RoE's monsters, burning away beside the original, alphalabs4.
+- Assumed: Sandbox's weapons go through the same zones; what a player "might see" is worked out from portals, not from the
+  game's PVS, and decides who's dormant; the floor trace is the engine's.
+- Not read: AlertAI, Gib, DropToFloor, looking and eye focus, foot IK.
+
+#### Open defects
+
+- A monster on a looping path logs "couldn't reach path_corner" each tic (about 60 a second for alphalabs4's
+  `monster_zsec_machinegun_5`), as its script does when a move fails. It ends with movement.
+- A joining client logs `Error loading resource file "….actor.ag_c"` once per monster model. The engine sends the name of a graph
+  made in code. Harmless, as the mount sets its own.
+- Many script calls still have no answer: `sys.influenceActive` most of all, `wakeOnFlashlight`, `allowMovement`, `getHead`, `setBoneMod`,
+  `setTalkState`, `animTurn`, `setDamageCap`.
+- mars_city2's corpses (`idAFEntity_WithAttachedHead`) stand upright without heads. In the original they lie. The build before this
+  package has them standing as well: the heights of their joints were compared, not pictures.
+- erebus1's intro room is lit where the original has it dark at the picture's time. The lights' states equal the build before; the cause
+  wasn't looked for.
+
+#### Decided
+
+- Bodies follow Sandbox's rule: gone after 30 s, unless `KeepNpcCorpses` is on (user, 2026-12-22). In the original zombies' bodies stay.
+  A body that a save brings back goes too, 30 s after the load; the time it had left isn't saved.
+
+#### For later packages
+
+- 5b: `findEnemy` and `heardSound` answer nobody, and `move*` fail as an impossible move does. Root motion is dropped where the
+  animator zeroes the origin joint. `TouchesTriggers` is true only in frames in which a monster moved.
+- 5c: frame commands of attacks and jumps do nothing yet.
+- Not built: gibs (a gibbed monster falls like any other), `def_drops*`, resurrection, `shrivel`, burn smoke, looking and eye focus, talking,
+  foot IK, `cinematic_remove`, `copy_joint_world`.
+- `projectile_helltime_killer` is fired by erebus2's map script and by a turret; neither works yet.
+- Corpses placed in maps need their figure's pose or a ragdoll.
+
+### Running Phase 5 (plan, 2026-12-22)
+
+Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes and tests the code, one at a time. Multiplayer (host, client, late joiner) and saves are landing conditions for each package. All builds and test runs use the sbox-public checkout, never Steam's s&box.
+
+**What the maps hold** (counted 2026-12-22 from the `.map` files with defs resolved through `inherit`; every entity whose spawnclass is `idAI` or `idAI_Vagary`):
+- Base: 2,057 on 27 maps, 7 to 136 on each. By script object: imp 534, trite 322, zombie 189, security zombie 185, `character` 118, wraith 95, lost soul 90, tentacle commando 89, maggot 87, cacodemon 77, cherub 66, revenant 49, chaingun commando 37, hell knight 28, archvile 24, pinky 20, mancubus 11, sentry bot 9, chainsaw zombie 7, Vagary 4, and 1 to 3 each of the rest and the bosses.
+- RoE: 841 on 12 maps, 33 to 100 on each. Vulgar 172, zombie 104, forgotten 93, security zombie 82, revenant 64, imp 52, trite 39, `character` 35, then the rest; hunters 8, Maledict 1.
+- Keys that decide when they appear (base): `hide` 944, `teleport` 445, `trigger` 429, `trigger_anim` 267, `on_activate` 346, `attack_path` 122, `ambush` 98, `neverdormant` 83. Most monsters are hidden or waiting when a map starts.
+
+**Natives:** base's `ai_*.script` files use 207 event names and RoE's 184 (matched by name). An imp with everything it inherits uses 110, a zombie 96. The imp and the zombie together cover the shared part (`ai_monster_base.script`), so they are the first two classes and the fallback above isn't needed so far.
+
+**Design:**
+- **One component, `Doom3Monster : BaseNpc`,** for every `idAI` def, set up from the def. The def's script object does the thinking. `Think` is overridden, so none of the engine's schedules run. No class per monster unless the game's C++ has one (`idAI_Vagary`).
+- **Ticked by `Doom3ScriptSystem`** on the 60 Hz game clock in the game's order, host only, on the maps' script runtime. It must work in a scene with no Doom 3 map.
+- **Networked objects,** as the maps' loose props are, not `NetworkMode.Never` map entities: `BaseNpc`'s health, death and ragdoll rely on synced properties. The host makes them, also those that scripts spawn. Clients get the animation state and play it themselves.
+- **Movement by the animations' own root motion** (`MOVETYPE_ANIM`), along paths from the scene's navmesh, in a movement layer of the mount's own. The model loader throws root motion away today, so the deltas have to be kept.
+- **Animation channels** (torso, legs, head, eyelids) come from the model decl's `channel` lines, which the parser skips today.
+- **Dormancy as the game has it,** since up to 136 monsters' scripts run on a map.
+- **No shader changes.** If the burn-away of corpses needs one, it stops there and is put to the user (GPU hang of 2026-12-22).
+
+**Constraints on every package:** those of Phase 4 (idle without Doom 3 content, saves and level changes carry new state, profiler scopes on per-frame paths, no edits to the engine or Sandbox), and nothing the other upstream mounts don't do for networking.
+
+**Packages, in order:**
+
+1. **5a, bodies, animation and life (done 2026-12-22).** Every `idAI` entity of a map is a `Doom3Monster`: the def's size and health, hidden and shown, activated; animation channels with blends, frame commands and the animation natives; its script object constructed and its states run; hurt (damage zones, pain), killed, ragdoll, burn-away; dormancy. They stand where they are and never see anyone.
+2. **5b, senses and movement.** Finding enemies (sight, field of view, hearing, teams, the engine's dispositions), the navmesh, turning, root-motion walking, the `move*` natives, `idPathCorner` paths, `idCombatNode`, obstacles, monsters touching triggers and opening doors. Monsters come for the player and can't hurt them yet.
+3. **5c, attacks, and the first complete classes.** Melee, missiles (`create_missile` / `launch_missile`), attack cones and jumps, damage and skill scaling, monsters fighting each other. Zombies, imps and security zombies complete and compared with dhewm3; spawn-menu prefabs that fight on Sandbox's maps. The stand-ins for monsters in the soul cube, BFG and grabber become real.
+4. **5d, the rest of base Doom 3's monsters.** Trites, maggots, pinkies, wraiths, commandos, revenants, mancubi, hell knights, archviles, flyers (cacodemon, lost soul, cherub), turrets.
+5. **5e, characters.** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
+6. **5f, base bosses.** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
+7. **5g, Resurrection of Evil's.** Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
+8. **5h, a sweep.** Every campaign map run with its monsters awake: script errors, unanswered natives, frame time, what's stuck.
+
+5d to 5g may be split once 5c shows how much of each class the shared natives cover.
+
 ## Phase 6: the rest
 
 **Reported by the user (2026-12-08), next after F6: poor performance with several GUIs on screen, or translucent objects (windows) at the same time as GUIs.** Their dev-tools capture (1920x1080, 4x MSAA): 39 fps, 25.4 ms frame, CPU 23.4 ms, GPU 16.0 ms, "likely bound by CPU"; 1,983 draws, 410 lights, VRAM 92%. The Translucent Forward pass records 12.9 ms of CPU for 865 draws, and is split into at least five segments, each with SpriteBatch (world-panel GUI) passes between them. Package P-perf: profile that spot with the engine's tools, compare against before F4b and F5 (both changed translucent and GUI drawing today), find what costs the CPU (per-draw cost of the mount's translucent materials, GUIs splitting the translucent pass, CPU-driven draws, the F4b painter layers) and fix it within the mount.

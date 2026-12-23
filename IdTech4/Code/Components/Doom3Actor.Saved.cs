@@ -1,0 +1,200 @@
+using IdTech4.Actors;
+using IdTech4.Scripting;
+using System.Text.Json.Nodes;
+
+namespace IdTech4;
+
+// What a save of the map keeps of an actor. Its script object's fields and its threads are among the scripts' state, where
+// it finds its threads by their numbers (ActorScript.OwnThread).
+public sealed partial class Doom3Actor
+{
+	string IDoom3Saved.StateName => "actor";
+
+	void IDoom3Saved.KeepState( Doom3StateFields state )
+	{
+		// Set up as it would be by its first frame, which the save's state then replaces.
+		if ( !SetUpHost() )
+			return;
+		// A save from before monsters had a state has none: they start as the map has them.
+		if ( !state.Has( "set", true ) )
+			return;
+
+		bool dead = state.Value( "dead", IsDead );
+		int savedHealth = state.Value( "health", health );
+		bool hurtable = state.Value( "hurtable", takesDamage );
+		int nextPain = state.Value( "nextPain", painDebounce );
+		int savedScene = state.Value( "scene", scene );
+		bool stops = state.Value( "stopped", stopped );
+		bool moves = state.Value( "movesHidden", allowsHiddenMovement );
+		bool stays = state.Value( "neverDormant", neverDormant );
+		bool woke = state.Value( "awakened", awakened );
+		int unseen = state.Value( "unseenSince", unseenSince + 1 ) - 1;
+		int move = state.Value( "moveType", (int)moveType );
+		int status = state.Value( "moveStatus", (int)moveStatus );
+		int faces = state.Value( "facing", (int)facing );
+		var facesWhom = Known( state, "faced", faced );
+		var fights = Known( state, "enemy", enemy );
+		var fightsAt = state.Value( "enemyAt", enemyAt );
+		int putFacing = state.Value( "putFacing", (int)savedMove.Facing );
+		var putWhom = Known( state, "putFaced", savedMove.Faced );
+		int putStatus = state.Value( "putStatus", (int)savedMove.Status );
+		float savedYaw = state.Value( "yaw", yaw ), ideal = state.Value( "idealYaw", idealYaw );
+		float turning = state.Value( "turnSpeed", turnSpeed ), rate = state.Value( "turnRate", turnRate );
+		bool falls = state.Value( "gravity", hasGravity ), collides = state.Value( "clips", clips ), stands = state.Value( "onGround", onGround );
+		float falling = state.Value( "fallSpeed", fallSpeed );
+		bool nonSolid = state.Value( "nonSolid", IsNonSolid ), noShadow = state.Value( "noShadow", HasNoShadow );
+		var skin = state.Value( "skin", Skin );
+		int blinks = state.Value( "nextBlink", nextBlink ), speaks = state.Value( "nextChatter", nextChatter );
+
+		KeepScript( state );
+		KeepAnimations( state, "body", bodyAnimator );
+		if ( headAnimator is not null )
+			KeepAnimations( state, "head", headAnimator );
+		var bodies = state.List( "ragdoll", IsDead ? RagdollBodies() : null, WriteBody, ReadBody );
+		if ( !state.IsReading )
+			return;
+
+		(health, takesDamage, painDebounce) = (savedHealth, hurtable, nextPain);
+		(scene, stopped, allowsHiddenMovement, neverDormant) = (savedScene, stops, moves, stays);
+		(awakened, unseenSince) = (woke, unseen);
+		(moveType, moveStatus, facing, faced) = ((MoveType)move, (MoveStatus)status, (Facing)faces, facesWhom);
+		savedMove = ((Facing)putFacing, putWhom, (MoveStatus)putStatus);
+		(enemy, enemyAt) = (fights, fightsAt);
+		(yaw, idealYaw, turnSpeed, turnRate) = (savedYaw, ideal, turning, rate);
+		(hasGravity, clips, onGround, fallSpeed, floor) = (falls, collides, stands, falling, null);
+		if ( script.Started )
+			FindFields();
+		SetChatter();
+		(nextBlink, nextChatter) = (blinks, speaks);
+		IsNonSolid = nonSolid;
+		ApplySolid();
+		HasNoShadow = noShadow;
+		ApplyShadow();
+		if ( skin is not null )
+			SetSkin( skin );
+		if ( !dead )
+		{
+			if ( Monster is { } npc && health > 0 )
+				npc.Health = health;
+			Publish();
+			return;
+		}
+		// It's drawn as its body lies, so what it died in doesn't matter to one that has a ragdoll.
+		bodyModel.Pose( Renderer, bodyAnimator.Channels, script.Now, bodyParameters );
+		IsDead = true;
+		RemoveAttachments();
+		Publish();
+		Monster?.MakeCorpse();
+		PlaceRagdoll( bodies );
+	}
+
+	/// <summary>An entity that it knows, by its number; null for one that's not there any more.</summary>
+	ScriptEntity Known( Doom3StateFields state, string name, ScriptEntity entity )
+	{
+		int number = state.Value( name, entity?.Handler switch
+		{
+			Doom3PlayerScript player => Doom3PlayerScript.SaveNumberBase + player.Slot,
+			Doom3Entity { Number: > 0 } other => other.Number,
+			_ => 0,
+		} );
+		if ( !state.IsReading )
+			return entity;
+		return number > Doom3PlayerScript.SaveNumberBase ? Scripts.Players.FromSave( number )
+			: number > 0 ? Doom3EntitySync.Get( Scene )?.EntityOf( number )?.Script : null;
+	}
+
+	void KeepScript( Doom3StateFields state )
+	{
+		bool started = state.Value( "started", script.Started );
+		var current = state.Value( "state", script.State );
+		var ideal = state.Value( "idealState", script.IdealState );
+		var waits = state.Value( "waitsFor", script.WaitsFor );
+		var prefix = state.Value( "prefix", script.Prefix );
+		var pain = state.Value( "painAnim", script.PainAnimation );
+		bool allows = state.Value( "allowPain", script.AllowPain );
+		int until = state.Value( "noPainUntil", script.NoPainUntil );
+		int now = state.Value( "now", script.Now );
+		int thread = state.Value( "thread", script.Main.Number );
+		if ( state.IsReading )
+		{
+			(script.Started, script.State, script.IdealState, script.WaitsFor) = (started, current ?? "", ideal, waits ?? "");
+			(script.Prefix, script.PainAnimation, script.AllowPain, script.NoPainUntil, script.Now) = (prefix ?? "", pain ?? "", allows, until, now);
+			script.Main.Number = thread;
+		}
+		for ( int i = ActorAnimator.Torso; i <= ActorAnimator.Head; i++ )
+		{
+			var channel = script.Channels[i];
+			var name = state.Value( $"state{i}", channel.State );
+			bool idle = state.Value( $"idle{i}", channel.Idle ), disabled = state.Value( $"disabled{i}", channel.Disabled );
+			int blend = state.Value( $"blend{i}", channel.Blend ), last = state.Value( $"lastBlend{i}", channel.LastBlend );
+			int number = state.Value( $"thread{i}", channel.Number );
+			if ( !state.IsReading )
+				continue;
+			(channel.State, channel.Idle, channel.Disabled, channel.Blend, channel.LastBlend) = (name ?? "", idle, disabled, blend, last);
+			channel.Number = number;
+		}
+	}
+
+	/// <summary>
+	/// What's on each channel, an animation by its name: which number it has may change with the game's files. One that isn't
+	/// there any more is left out.
+	/// </summary>
+	static void KeepAnimations( Doom3StateFields state, string name, ActorAnimator animator )
+	{
+		for ( int channel = 0; channel < ActorAnimator.ChannelCount; channel++ )
+		{
+			var playing = animator.Channels[channel];
+			var blends = state.List( $"{name}{channel}", playing == default ? null : Enumerable.Range( 0, ActorChannel.Count ).Select( x => playing[x] ),
+				x => new JsonArray( animator.ClipOf( x )?.Name ?? "", x.Start, x.End, x.FadeStart, x.FadeTime, x.From, x.To, x.IsCopy ),
+				x => new ActorBlend
+				{
+					Clip = ClipCalled( animator, (string)x[0] ), Start = (int)x[1], End = (int)x[2], FadeStart = (int)x[3], FadeTime = (int)x[4],
+					From = (float)x[5], To = (float)x[6], IsCopy = (bool)x[7],
+				} );
+			if ( !state.IsReading )
+				continue;
+			var read = new ActorChannel();
+			for ( int i = 0; i < Math.Min( blends?.Count ?? 0, ActorChannel.Count ); i++ )
+				read[i] = blends[i].Clip > 0 ? blends[i] : default;
+			animator.Channels[channel] = read;
+		}
+	}
+
+	static int ClipCalled( ActorAnimator animator, string name )
+	{
+		for ( int i = 0; i < animator.Clips.Count; i++ )
+			if ( animator.Clips[i].Name.Equals( name, StringComparison.OrdinalIgnoreCase ) )
+				return i + 1;
+		return 0;
+	}
+
+	// ---- Its ragdoll
+
+	readonly record struct RagdollBody( Vector3 Position, Rotation Rotation, Vector3 Velocity, Vector3 Spin );
+
+	IEnumerable<RagdollBody> RagdollBodies() => Components.Get<ModelPhysics>( FindMode.EverythingInSelf )?.Bodies
+		.Select( x => x.Component.IsValid() ? new RagdollBody( x.Component.WorldPosition, x.Component.WorldRotation, x.Component.Velocity, x.Component.AngularVelocity ) : default );
+
+	static JsonNode WriteBody( RagdollBody body ) => new JsonArray( Doom3StateFields.Json( body.Position ), Doom3StateFields.Json( body.Rotation ),
+		Doom3StateFields.Json( body.Velocity ), Doom3StateFields.Json( body.Spin ) );
+
+	static RagdollBody ReadBody( JsonNode json ) => new( Doom3StateFields.VectorOf( json[0] ), Doom3StateFields.RotationOf( json[1] ),
+		Doom3StateFields.VectorOf( json[2] ), Doom3StateFields.VectorOf( json[3] ) );
+
+	/// <summary>Has its ragdoll lie as it did, if it still has the same bodies.</summary>
+	void PlaceRagdoll( List<RagdollBody> saved )
+	{
+		if ( saved is null || Components.Get<ModelPhysics>( FindMode.EverythingInSelf ) is not { } physics || physics.Bodies.Count != saved.Count )
+			return;
+		for ( int i = 0; i < saved.Count; i++ )
+		{
+			if ( physics.Bodies[i].Component is not { IsValid: true } body )
+				continue;
+			body.WorldTransform = new Transform( saved[i].Position, saved[i].Rotation, body.WorldScale );
+			if ( body.PhysicsBody.IsValid() )
+				body.PhysicsBody.Transform = new Transform( saved[i].Position, saved[i].Rotation );
+			body.Velocity = saved[i].Velocity;
+			body.AngularVelocity = saved[i].Spin;
+		}
+	}
+}

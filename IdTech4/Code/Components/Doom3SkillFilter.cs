@@ -35,6 +35,7 @@ static class Doom3SkillFilter
 			// A loose prop or pickup is the host's network object, which goes for clients as it goes.
 			if ( !Doom3EntitySync.IsNetworked( entity.GameObject ) )
 				sync?.Removed( entity );
+			entity.IsRemovalKnown = true;
 			entity.GameObject.Enabled = false;
 			entity.GameObject.Destroy();
 		}

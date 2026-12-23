@@ -418,21 +418,27 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>Props that roll around, which may become network objects (see <see cref="SetNetworkModes"/>).</summary>
 	readonly List<GameObject> physicsProps = [];
 
+	/// <summary>Monsters and characters, with their meshes and how far those are moved from their origins.</summary>
+	readonly Dictionary<GameObject, (Md5Mesh Mesh, Vector3 Offset)> actors = [];
+
 	/// <summary>
 	/// Every machine builds the map itself, so no object of it goes in the scene snapshot that the host sends to clients
 	/// that join: what it names (models and light records made for the map, and their bindless indices) is only on the
 	/// machine that made it. What happens to entities reaches clients through <see cref="Doom3EntitySync"/>.
 	/// <para>
-	/// Two exceptions are network objects: the item pickups cloned from the mount's prefabs that aren't bound to anything,
-	/// which already are, and a prop that rolls around (a Rigidbody) that isn't bound to anything and has nothing bound to
-	/// it, as the engine's MapInstance does for <c>prop_physics</c>: the host's MapInstance spawns it on the network and
-	/// clients drop their own copy, so the host's physics moves it everywhere. Its model is a <c>mount://</c> path, which
-	/// clients load themselves. A prop that's bound, or has something bound to it, stays local, and the host moves it on
-	/// clients through <see cref="Doom3EntitySync"/> (their copies don't simulate).
+	/// Three exceptions are network objects: monsters and characters (<see cref="Doom3Actor"/>), the item pickups cloned
+	/// from the mount's prefabs that aren't bound to anything, which already are, and a prop that rolls around (a
+	/// Rigidbody) that isn't bound to anything and has nothing bound to it, as the engine's MapInstance does for
+	/// <c>prop_physics</c>: the host's MapInstance spawns it on the network and clients drop their own copy, so the host's
+	/// physics moves it everywhere. Its model is a <c>mount://</c> path, which clients load themselves. A prop that's bound,
+	/// or has something bound to it, stays local, and the host moves it on clients through <see cref="Doom3EntitySync"/>
+	/// (their copies don't simulate).
 	/// </para>
 	/// </summary>
 	void SetNetworkModes( Scene scene )
 	{
+		foreach ( var actor in actors.Keys )
+			NetworkActor( actor );
 		foreach ( var root in scene.Children )
 		{
 			if ( root.NetworkMode == NetworkMode.Object )
@@ -456,6 +462,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		}
 	}
 
+	/// <summary>Has a monster be the host's network object, which no client can take over.</summary>
+	internal static void NetworkActor( GameObject actor )
+	{
+		actor.NetworkMode = NetworkMode.Object;
+		actor.Network.SetOrphanedMode( NetworkOrphaned.Host );
+		actor.Network.SetOwnerTransfer( OwnerTransfer.Fixed );
+	}
+
 	/// <summary>
 	/// The entity that an entity is bound to, which it moves and turns with, or null. From <c>gamex86.dll</c>
 	/// (0x100228d0, run by a spawn event once the entities are there): <c>bind</c> names it, <c>worldspawn</c> being the
@@ -466,7 +480,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 	/// <summary>
 	/// Make what's bound a child of what it's bound to, where it is now. <c>bindToJoint</c> and <c>bindToBody</c> are
-	/// taken as the whole entity: the mount's characters stand idle and its bodies don't carry what's bound to them.
+	/// taken as the whole entity: animated scenery stands idle and the mount's bodies don't carry what's bound to them.
+	/// What's bound to a monster or character, or one that's bound to something, is kept there instead
+	/// (<see cref="Doom3JointFollower"/>), on the joint if there is one.
 	/// </summary>
 	void Bind()
 	{
@@ -484,7 +500,21 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				Log.Warning( $"{prefix}: {entity} is bound to {master}, which is bound to it" );
 				continue;
 			}
-			go.SetParent( parent, true );
+			if ( !actors.ContainsKey( go ) && !actors.ContainsKey( parent ) )
+			{
+				go.SetParent( parent, true );
+				continue;
+			}
+			// Every machine keeps its own there, as the monster is posed on each: it isn't a loose prop.
+			physicsProps.Remove( go );
+			var follower = go.AddComponent<Doom3JointFollower>();
+			follower.MasterNumber = parent.Components.Get<Doom3Entity>().Number;
+			follower.Joint = entity.Get( "bindToJoint" );
+			// Bound before the monster has moved: from the joint as the mesh has it.
+			var space = parent.WorldTransform;
+			if ( actors.TryGetValue( parent, out var actor ) && actor.Mesh.Joints.FirstOrDefault( x => x.Name.Equals( follower.Joint, StringComparison.OrdinalIgnoreCase ) ) is { } joint )
+				space = space.ToWorld( joint.Pose.Add( actor.Offset, false ) );
+			follower.Offset = space.ToLocal( go.WorldTransform );
 		}
 	}
 
@@ -1576,6 +1606,17 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return null;
 	}
 
+	/// <summary>The skin that an entity is drawn with: its own, else its modelDef's (0x1002085d).</summary>
+	string SkinOf( string skin, string model ) => string.IsNullOrEmpty( skin ) && Decls.Models.TryGetValue( (model ?? "").ToLowerInvariant(), out var decl )
+		? Decls.Resolve( decl ).Skin : skin;
+
+	/// <summary>What a skin's materials are called in a model.</summary>
+	static string SkinGroup( string skin )
+	{
+		var group = DeclName.Normalize( skin );
+		return group.StartsWith( "skins/" ) ? group["skins/".Length..] : group;
+	}
+
 	/// <summary>A model file (or modelDef) that <c>setModel</c> names, and whether it has a skeleton; null if there's none.</summary>
 	internal (Model Model, bool IsSkinned)? FileModel( string name )
 	{
@@ -1819,10 +1860,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var spawnClass = value( "spawnclass" ) ?? "";
 		bool isPhysics = physicsClasses.Contains( spawnClass );
 		bool isStatic = !isPhysics && IsStatic( entity );
+		bool isActor = found.IsSkinned && Doom3Actor.IsActorClass( spawnClass );
 		var go = Place( entity, isStatic );
-		go.WorldPosition += go.WorldRotation * found.Offset;
+		if ( isActor )
+		{
+			// Upright, and a little off the floor (0x100bdc0e). Where its model is from its origin is in its animations.
+			go.WorldPosition += Vector3.Up * Doom3Actor.FloorGap;
+			go.WorldRotation = Rotation.FromYaw( go.WorldRotation.Yaw() );
+		}
+		else
+			go.WorldPosition += go.WorldRotation * found.Offset;
 
-		var skin = value( "skin" );
+		var skin = SkinOf( value( "skin" ), value( "model" ) );
 		ModelRenderer renderer = null;
 		if ( isStatic && !found.IsSkinned && string.IsNullOrEmpty( skin ) && SurfacesOf( found.Path ) is { } read )
 		{
@@ -1857,12 +1906,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			renderer.Model = model;
 		}
 
-		if ( renderer is not null && skin is { Length: > 0 } )
-		{
-			var group = DeclName.Normalize( skin );
-			renderer.MaterialGroup = group.StartsWith( "skins/" ) ? group["skins/".Length..] : group;
-		}
-		if ( renderer is not null && AddLast( go, renderer, found.Path, found.IsSkinned, value( "noshadows" ) ) )
+		if ( renderer is not null && !string.IsNullOrEmpty( skin ) )
+			renderer.MaterialGroup = SkinGroup( skin );
+		// A monster is a network object, whose clients couldn't load models made for this map.
+		if ( renderer is not null && !isActor && AddLast( go, renderer, found.Path, found.IsSkinned, value( "noshadows" ) ) )
 			renderer.MaterialGroup = MeshBuilder.GroupWithoutLast( renderer.MaterialGroup );
 		if ( renderer is not null )
 			BakeParms( entity, go, renderer );
@@ -1872,7 +1919,14 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( renderer is not null )
 			renderer.RenderType = ShadowsOf( mount, renderer, value( "noshadows" ), !isStatic && !isPhysics && !found.IsSkinned );
 
-		// Characters and items don't collide with players in a way that the engine's models could.
+		if ( isActor && SkinnedMeshOf( found.Path ) is { } actorMesh )
+		{
+			AddActor( entity, go, (SkinnedModelRenderer)renderer, value );
+			actors[go] = (actorMesh, found.Offset + (new MapEntity( new() { ["offset"] = value( "offsetModel" ) ?? "" } ).Vector( "offset" ) ?? Vector3.Zero));
+			return go;
+		}
+
+		// Other characters and items don't collide with players in a way that the engine's models could.
 		if ( found.IsSkinned || model.Physics is null || entity.Bool( "noclipmodel" ) || value( "solid" ) == "0" || spawnClass.StartsWith( "idItem" ) || spawnClass is "idPDAItem" or "idVideoCDItem" )
 			return go;
 
@@ -1908,6 +1962,90 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( split?.Ricochet is { } ricochet )
 			AddRicochet( go, ricochet, isStaticCollider );
 		return go;
+	}
+
+	/// <summary>
+	/// What makes a monster or character of its model: the box it stands and stops others with (<c>size</c>, else
+	/// <c>mins</c> and <c>maxs</c>), what's hit of it, its head if that's a model of its own (<c>def_head</c>), and what it
+	/// carries (<c>def_attach*</c>, base gamex86.dll 0x10014800).
+	/// </summary>
+	void AddActor( MapEntity entity, GameObject go, SkinnedModelRenderer renderer, Func<string, string> value )
+	{
+		go.Tags.Add( "npc", Doom3Actor.Tag );
+		// Its actor has it animated, once it's there.
+		renderer.Sequence.Name = null;
+		var hitboxes = go.AddComponent<ModelHitboxes>();
+		hitboxes.Renderer = renderer;
+		hitboxes.Target = go;
+
+		var keys = new MapEntity( new() { ["size"] = value( "size" ) ?? "", ["mins"] = value( "mins" ) ?? "", ["maxs"] = value( "maxs" ) ?? "" } );
+		var box = keys.Vector( "size" ) is { } size && !size.IsNearlyZero() ? new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) )
+			: keys.Vector( "mins" ) is { } mins && keys.Vector( "maxs" ) is { } maxs ? new BBox( mins, maxs )
+			: new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 64 ) );
+		var hull = new GameObject( go, true, "collider" );
+		// Shots go past it to the hitboxes, as past a player's; with no hitboxes it's the box that they hit.
+		if ( renderer.Model.HitboxSet is { All.Count: > 0 } )
+			hull.Tags.Add( "playercontroller" );
+		var collider = hull.AddComponent<BoxCollider>();
+		collider.Center = box.Center;
+		collider.Scale = box.Size;
+		collider.Surface = Surface.FindByName( "flesh" );
+
+		var actor = go.AddComponent<Doom3Actor>();
+		actor.Renderer = renderer;
+		actor.Hull = collider;
+		if ( value( "def_head" ) is { Length: > 0 } headModel && AddPart( "head", headModel, null ) is SkinnedModelRenderer head )
+			actor.HeadRenderer = head;
+
+		var def = Decls.Entities.GetValueOrDefault( entity.ClassName.ToLowerInvariant() );
+		foreach ( var key in (def is null ? [] : Decls.KeysOf( def )).Concat( entity.Values.Keys ).Distinct( StringComparer.OrdinalIgnoreCase )
+			.Where( x => x.StartsWith( "def_attach", StringComparison.OrdinalIgnoreCase ) ).ToArray() )
+		{
+			if ( Decls.Entities.GetValueOrDefault( (value( key ) ?? "").Trim().ToLowerInvariant() ) is not { } part || Decls.ValueOf( part, "model" ) is not { Length: > 0 } partModel
+				|| AddPart( key, partModel, Decls.ValueOf( part, "skin" ) ) is not { } drawn )
+				continue;
+			var place = new MapEntity( new() { ["origin"] = Decls.ValueOf( part, "origin" ) ?? "", ["angles"] = Decls.ValueOf( part, "angles" ) ?? "" } );
+			var angles = place.Vector( "angles" ) ?? Vector3.Zero;
+			var follower = drawn.GameObject.AddComponent<Doom3JointFollower>();
+			follower.Joint = Decls.ValueOf( part, "joint" );
+			follower.Offset = new Transform( place.Origin, Rotation.From( angles.x, angles.y, angles.z ) );
+			follower.GoesAtDeath = Flag( Decls.ValueOf( part, "remove" ) );
+		}
+
+		var npc = go.AddComponent<Doom3Monster>();
+		npc.Renderer = renderer;
+		npc.DisplayName = DisplayName( entity.ClassName );
+		// One without any has 1 (0x100bce2b).
+		int health = PlayerItems.Atoi( value( "health" ) );
+		npc.Health = npc.MaxHealth = health <= 0 ? 1 : health;
+		npc.EyeHeight = Number( value( "eye_height" ), box.Maxs.z - 6 );
+		npc.Animation.TurnsBody = false;
+		npc.Animation.EnableFootstepSounds = false;
+
+		ModelRenderer AddPart( string partName, string name, string skin )
+		{
+			if ( FindModel( name ) is not { } found )
+				return null;
+			var model = Model.Load( $"mount://{mount.Ident}/{found.Path}.vmdl" );
+			if ( model is null || model.IsError )
+				return null;
+			var child = new GameObject( go, true, partName );
+			var drawn = found.IsSkinned ? child.AddComponent<SkinnedModelRenderer>() : child.AddComponent<ModelRenderer>();
+			drawn.Model = model;
+			skin = SkinOf( skin, name );
+			if ( !string.IsNullOrEmpty( skin ) )
+				drawn.MaterialGroup = SkinGroup( skin );
+			drawn.RenderType = ShadowsOf( mount, drawn, value( "noshadows" ), false );
+			return drawn;
+		}
+	}
+
+	/// <summary>What an NPC is called in notices: the game has no names for its monsters, only their classes'.</summary>
+	static string DisplayName( string className )
+	{
+		const string prefix = "monster_";
+		var name = className.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ? className[prefix.Length..] : className;
+		return string.Join( ' ', name.Split( '_', StringSplitOptions.RemoveEmptyEntries ).Select( x => char.ToUpperInvariant( x[0] ) + x[1..] ) );
 	}
 
 	/// <summary>

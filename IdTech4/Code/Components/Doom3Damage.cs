@@ -14,18 +14,22 @@ static class Doom3Damage
 {
 	[ThreadStatic] static DamageDescription current;
 
+	/// <summary>The entityDef of the projectile that deals the damage being dealt now, which some monsters go by, or null.</summary>
+	[field: ThreadStatic] internal static string Projectile { get; private set; }
+
 	internal readonly struct Scope : IDisposable
 	{
 		readonly DamageDescription previous;
-		internal Scope( DamageDescription previous ) => this.previous = previous;
-		public void Dispose() => current = previous;
+		readonly string previousProjectile;
+		internal Scope( DamageDescription previous, string previousProjectile ) => (this.previous, this.previousProjectile) = (previous, previousProjectile);
+		public void Dispose() => (current, Projectile) = (previous, previousProjectile);
 	}
 
-	/// <summary>Deal what's dealt inside the using block as <paramref name="damage"/>.</summary>
-	internal static Scope Using( DamageDescription damage )
+	/// <summary>Deal what's dealt inside the using block as <paramref name="damage"/>, by a projectile if one is named.</summary>
+	internal static Scope Using( DamageDescription damage, string projectile = null )
 	{
-		var scope = new Scope( current );
-		current = damage;
+		var scope = new Scope( current, Projectile );
+		(current, Projectile) = (damage, projectile);
 		return scope;
 	}
 
