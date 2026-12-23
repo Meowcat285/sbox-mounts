@@ -52,6 +52,9 @@ public sealed partial class Doom3Actor
 	/// <summary>How far it keeps from what it's stopped by.</summary>
 	const float WallGap = 0.125f;
 
+	/// <summary>Farther down than anything in a map is: no entity of the games' maps is more than 152736 units from the middle.</summary>
+	const float WorldExtent = 1 << 18;
+
 	/// <summary>How soon a way is looked for again when who it goes to has moved, and when nothing has changed.</summary>
 	const int WayAgeMoved = 250, WayAge = 1500;
 
@@ -309,15 +312,15 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>
-	/// To where it could hit somebody from with an attack (0x100afd10). The game has the attack start where the animation
-	/// launches it; here it's from as high as its eyes.
+	/// To where it could hit somebody from with an attack (0x100afd10), which starts where the animation launches it.
 	/// </summary>
 	bool MoveToAttackPosition( ScriptEntity whom, string animation )
 	{
 		if ( Doom3EntityEvents.ObjectOf( whom ) is not { IsValid: true } go )
 			return Unreachable();
-		var target = whom == enemy ? enemyAt + enemyEyes : EyesOf( go );
-		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, 1024, x => IsClear( x + Vector3.Up * eyeHeight, target, go ), out var place );
+		var target = whom == enemy ? enemyAt : go.WorldPosition;
+		var launch = bodyAnimator.Find( animation ) is > 0 and var clip ? bodyModel.LaunchOffset( Entity.Game, bodyAnimator.Clips[clip - 1] ) : Vector3.Zero;
+		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, 1024, Hits, out var place );
 		if ( !found )
 			return Unreachable();
 		// Where it stands already is a move too, that's over in the next frame: only this one doesn't ask whether it's there (0x100afed1).
@@ -327,6 +330,12 @@ public sealed partial class Doom3Actor
 			return Unreachable();
 		move.Animation = animation;
 		return true;
+
+		bool Hits( Vector3 from )
+		{
+			var way = target - from;
+			return Aim( from + Rotation.FromYaw( MathF.Atan2( way.y, way.x ).RadianToDegree() ) * launch, go, out _ );
+		}
 	}
 
 	/// <summary>
@@ -560,8 +569,9 @@ public sealed partial class Doom3Actor
 
 		var from = WorldPosition;
 		Walk( by );
-		if ( obstacle.IsValid() && obstacle.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndAncestors ) is { MotionEnabled: true } && Doom3Entity.PlayerOf( obstacle ) is null )
+		if ( obstacle.IsValid() && obstacle.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndAncestors ) is { MotionEnabled: true } && !IsSomebody( obstacle ) )
 			Kick( Rotation.FromYaw( yaw ).Forward, kickForce, obstacle );
+		HurtByTouch();
 		CheckBlocked( now );
 		SetFlag( onGroundField, onGround );
 		// 0x100baf39
@@ -764,7 +774,7 @@ public sealed partial class Doom3Actor
 
 	/// <summary>
 	/// Pushes the loose things in front of it away (KickObstacles, 0x100aedb0), and one in particular wherever it is: the
-	/// force is a speed there, as it's multiplied by their mass. Never players or other actors.
+	/// force is a speed there, as it's multiplied by their mass. Never players, NPCs or other actors.
 	/// </summary>
 	void Kick( Vector3 direction, float force, GameObject always )
 	{
@@ -779,7 +789,7 @@ public sealed partial class Doom3Actor
 				kicked.Add( body );
 		foreach ( var body in kicked )
 		{
-			if ( !body.MotionEnabled || body.IsProxy || Doom3Entity.PlayerOf( body.GameObject ) is not null || body.Components.GetInAncestorsOrSelf<Doom3Actor>() is not null
+			if ( !body.MotionEnabled || body.IsProxy || IsSomebody( body.GameObject ) || body.Components.GetInAncestorsOrSelf<Doom3Actor>() is not null
 				|| body.GameObject.Tags.Has( "ragdoll" ) )
 				continue;
 			var away = (body.WorldPosition - WorldPosition).Normal + Vector3.Random * 0.1f;
@@ -958,8 +968,22 @@ public sealed partial class Doom3Actor
 			}
 		}
 		else if ( !lastVelocity.IsNearlyZero() )
-			at = SlideAlong( at, lastVelocity * FrameSeconds, out _ );
+		{
+			at = SlideAlong( at, lastVelocity * FrameSeconds, out var stopper );
+			// What it leapt against keeps the rest of its speed.
+			if ( stopper is not null )
+				lastVelocity = (at - from).WithZ( 0 ) / FrameSeconds;
+		}
 		fallSpeed += Gravity * FrameSeconds;
+		if ( !wasOnGround && fallSpeed < 0 )
+		{
+			// Still going up from a leap, unless a ceiling ends that.
+			var rise = Sweep( at, at + Vector3.Down * (fallSpeed * FrameSeconds), fallsPast );
+			if ( rise.Hit )
+				fallSpeed = 0;
+			Put( rise.At );
+			return;
+		}
 		// Up a little first, so that a lift that has come up into it doesn't count as something it's stuck in.
 		float raised = wasOnGround ? 1 : 0;
 		var top = at + Vector3.Up * raised;
@@ -984,6 +1008,9 @@ public sealed partial class Doom3Actor
 			at = below.At + Vector3.Up * FloorGap;
 		onGround = lands;
 		Put( at );
+		// Sandbox takes away what the physics lets fall out of the world, such as when the map under it went.
+		if ( at.z < -WorldExtent && Doom3Spawner.IsOwn( Entity ) )
+			GameObject.Destroy();
 
 		void Put( Vector3 to )
 		{

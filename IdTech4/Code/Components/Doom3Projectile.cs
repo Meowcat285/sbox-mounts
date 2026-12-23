@@ -32,10 +32,13 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	const int MaxFirstMoveWaitMs = 250;
 
 	/// <summary>What shots pass through, as one array: a <c>params</c> list makes a new one on every trace, every frame.</summary>
-	internal static readonly string[] PassedTags = ["trigger", "playerclip", "ragdoll"];
+	internal static readonly string[] PassedTags = ["trigger", "playerclip", "ragdoll", MapBuilder.ActorClipTag];
 
 	/// <summary>What shots pass through on their way to anything but the mount's monsters, and on their way to those (their boxes).</summary>
 	static readonly string[] passedToWorld = [.. PassedTags, Doom3Actor.Tag], passedToActors = [.. PassedTags, "playercontroller"];
+
+	/// <summary>What splash damage and the BFG's beams reach past: whoever else is there, and what shots pass through.</summary>
+	static readonly string[] sightPasses = [.. PassedTags, "player", "npc"];
 
 	/// <summary>
 	/// What a shot's sweep hits first. The mount's monsters are hit where their bodies are (their hitboxes, whose joint
@@ -93,6 +96,30 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	Doom3ModelParms modelParms;
 	float[] spinParms;
 
+	/// <summary>Its model when that's a particle system.</summary>
+	Doom3Particles particles;
+
+	/// <summary>
+	/// Whether it's only what's seen of one that a monster holds before it throws it (idAI's createMissile, 0x100c0150),
+	/// which each machine makes for itself: it neither flies nor sounds.
+	/// </summary>
+	bool isHeld;
+
+	/// <summary>What's seen of a projectile that's held, on this machine, for whoever holds it to move.</summary>
+	internal static Doom3Projectile MakeHeld( Scene scene, IdTech4Mount mount, string definition, Transform at )
+	{
+		if ( mount?.FindProjectile( definition ) is not { } description )
+			return null;
+		using var _ = scene.Push();
+		var go = new GameObject( false, $"held {definition}" ) { NetworkMode = NetworkMode.Never };
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.WorldTransform = at;
+		var held = go.AddComponent<Doom3Projectile>();
+		(held.isHeld, held.Mount, held.Definition) = (true, mount.Ident, description.Name);
+		go.Enabled = true;
+		return held;
+	}
+
 	/// <summary>When it goes off or goes. Synced for a new host, which goes on with it; no other client reads it.</summary>
 	[Sync( SyncFlags.FromHost )] TimeUntil Fuse { get; set; }
 	bool exploded;
@@ -146,7 +173,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// (0..1, its shared generator) above 0.5, the projectile takes model_tracer as its model and is marked a tracer, which
 		// then plays snd_tracer instead of snd_fly (0x1008a439..0x1008a456). A bullet that's a tracer is seen in flight.
 		bool tracer = description.Tracers && description.TracerModel is not null && System.Random.Shared.Float( 0, 1 ) > 0.5f;
-		bool seen = description.Model is not null || tracer || description.LightShader is not null && description.LightRadius > 0 || description.Sounds.ContainsKey( "snd_fly" );
+		bool seen = description.Model is not null || description.ModelParticle is not null || tracer || description.LightShader is not null && description.LightRadius > 0 || description.Sounds.ContainsKey( "snd_fly" );
 		var go = new GameObject( true, definition ) { NetworkMode = seen ? NetworkMode.Object : NetworkMode.Never };
 		go.Flags |= GameObjectFlags.NotSaved;
 		go.WorldTransform = new Transform( origin, rotation );
@@ -158,7 +185,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		projectile.ShaderSpin = description.RandomShaderSpin ? System.Random.Shared.Float( 0, 1 ) * 0.5f : 0;
 		projectile.Attacker = attacker;
 		projectile.Weapon = weapon;
-		projectile.Velocity = rotation * description.Velocity * launchPower + pushVelocity;
+		// Straight ahead, as fast as velocity is long (0x10089b77..0x10089c0e, 0x1008a1ff..0x1008a255): an imp's fireball has
+		// "475 0 -150" and isn't thrown down by that.
+		projectile.Velocity = rotation.Forward * (description.Velocity.Length * launchPower) + pushVelocity;
 		projectile.LaunchOrigin = origin;
 		projectile.LaunchVelocity = projectile.Velocity;
 		projectile.DamagePower = damagePower;
@@ -334,9 +363,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	protected override void OnStart()
 	{
-		if ( !IsProxy && Description is { } flown && Tumbles( flown ) )
+		if ( !IsProxy && !isHeld && Description is { } flown && Tumbles( flown ) )
 			MakeBody( flown );
-		if ( !IsProxy && IsBfg( Description ) )
+		if ( !IsProxy && !isHeld && IsBfg( Description ) )
 			LaunchBeams( Description );
 		// A late joiner's copy of one that's gone off already (see Gone): nothing of its flight is made.
 		if ( IsProxy && Gone )
@@ -346,14 +375,17 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		}
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
-		if ( IsBfg( description ) )
+		if ( IsBfg( description ) && !isHeld )
 			StartBeams( description );
-		trailStartMs = Doom3ParticleSystem.SmokeNow;
-		trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
-		firstTrail = true;
-		launchMs = trailStartMs;
+		launchMs = Doom3ParticleSystem.SmokeNow;
+		if ( !isHeld )
+		{
+			trailStartMs = launchMs;
+			trailPreviousMs = Doom3ParticleSystem.StartSmoke( trailStartMs );
+			firstTrail = true;
+		}
 		BuildVisuals( description );
-		if ( Game.FindSound( description.Sounds.GetValueOrDefault( Tracer ? "snd_tracer" : "snd_fly" ) ) is { } sound )
+		if ( !isHeld && Game.FindSound( description.Sounds.GetValueOrDefault( Tracer ? "snd_tracer" : "snd_fly" ) ) is { } sound )
 			fly = GameObject.PlaySound( sound );
 		if ( description.LightShader is { } flightShader && description.LightRadius > 0 && Game is { } game )
 		{
@@ -467,6 +499,17 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	{
 		model = AddVisual( Tracer ? description.TracerModel : description.Model, "model" );
 		modelTwo = description.SpawnClass == "idBFGProjectile" ? AddVisual( description.ModelTwo, "model_two" ) : null;
+		if ( description.ModelParticle is { } particle && !Tracer )
+		{
+			var go = new GameObject( GameObject, true, "model" ) { NetworkMode = NetworkMode.Never };
+			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			go.LocalRotation = Rotation.FromPitch( 90 );
+			particles = go.AddComponent<Doom3Particles>();
+			particles.Mount = Mount;
+			particles.Particle = particle;
+			particles.TimeOffset = -(float)Time.NowDouble;
+			particles.EntityColor = Color.White;
+		}
 		if ( model.IsValid() && ShaderSpin != 0 )
 		{
 			// Its parms never change after this: shared materials with the parms on the renderer, unless one of its materials
@@ -513,9 +556,11 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// as fast; model_two is kept where the projectile is (0x1008c79c..0x1008c7de). Time is the game's in milliseconds,
 		// here this machine's scene clock. dhewm3's entity trace: -10.5469, -12.041, -13.5352 ... a tic apart.
 		// A trace for one that flies straight: only when there's a model to place (most bullets have none)
-		if ( !model.IsValid() && !modelTwo.IsValid() )
+		if ( !model.IsValid() && !modelTwo.IsValid() && !particles.IsValid() )
 			return;
 		var position = path.Valid ? path.Position : WorldPosition;
+		if ( particles.IsValid() )
+			particles.WorldPosition = position;
 		if ( model.IsValid() )
 		{
 			model.WorldPosition = position;
@@ -639,7 +684,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 				yield return player;
 		}
 		foreach ( var other in Scene.PhysicsWorld.Bodies )
-			if ( other.Component is Collider clip && clip.GameObject.Tags.Has( MapBuilder.PlayerClipTag ) ) yield return other;
+			if ( other.Component is Collider clip && MapBuilder.IsClip( clip.GameObject ) ) yield return other;
 	}
 
 	void RemoveBodyFilters()
@@ -702,7 +747,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// </summary>
 	StraightPath PathNow()
 	{
-		if ( exploded || !FliesStraight || (!model.IsValid() && !modelTwo.IsValid() && Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { Length: > 0 }) )
+		if ( exploded || !FliesStraight || (!model.IsValid() && !modelTwo.IsValid() && !particles.IsValid() && Description?.Effects.GetValueOrDefault( "smoke_fly" ) is not { Length: > 0 }) )
 			return default;
 		using ( ScopePath.Start() )
 		{
@@ -747,7 +792,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	protected override void OnFixedUpdate()
 	{
-		if ( IsProxy || exploded || Description is not { } description )
+		if ( IsProxy || exploded || isHeld || Description is not { } description )
 			return;
 
 		// idProjectile::Launch (gamex86.dll 0x1008F4FA..0x1008F56B, on the server): a fuse above 0 posts the detonation (with
@@ -891,7 +936,11 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 				BaseCombatWeapon.ShootBullet( tr, amount, push, Attacker, Weapon, ["projectile"], !player.IsValid() );
 			}
 			if ( player.IsValid() )
+			{
 				Knockback( player, tr.Direction, damage, IsAttacker( player.GameObject, Attacker ) );
+				Doom3ViewKick.Hurt( player, Attacker, damage, tr.Direction );
+			}
+			Doom3Actor.HasHurt( Attacker, tr.GameObject );
 		}
 		// The BFG ball splashes only when it hit something it damaged directly (then leaving that out): idBFGProjectile's
 		// Explode (gamex86.dll 0x10090AA9..0x10090AB1) sets the "no splash" flag (+0x280 bit 0x10) when it has nothing to
@@ -957,6 +1006,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			model.GameObject.Enabled = false;
 		if ( modelTwo.IsValid() )
 			modelTwo.GameObject.Enabled = false;
+		if ( particles.IsValid() )
+			particles.GameObject.Enabled = false;
 		if ( Application.IsDedicatedServer || Description is not { } description )
 			return;
 		BeamsExploded( description, position );
@@ -1068,7 +1119,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			float distance = closest.Distance( origin );
 			if ( distance >= splash.Radius )
 				continue;
-			var sight = scene.Trace.Ray( origin, center ).WithoutTags( "trigger", "playerclip", "player", "npc", "ragdoll" ).IgnoreGameObjectHierarchy( component.GameObject ).Run();
+			var sight = scene.Trace.Ray( origin, center ).WithoutTags( sightPasses ).IgnoreGameObjectHierarchy( component.GameObject ).Run();
 			if ( sight.Hit && sight.Fraction < 0.99f )
 				continue;
 
@@ -1101,6 +1152,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 				using ( Doom3Damage.Using( splash, projectile ) )
 					target.OnDamage( info );
 			}
+			Doom3Actor.HasHurt( attacker, component.GameObject );
+			if ( player.IsValid() )
+				Doom3ViewKick.Hurt( player, attacker, splash, player.WorldPosition + Vector3.Up * 24 - origin );
 			if ( player.IsValid() )
 				HeadSplash( scene, player, target, origin, splash, power, attacker, weapon, isAttacker );
 		}
@@ -1136,7 +1190,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		float distance = head.Distance( origin );
 		if ( distance >= splash.Radius )
 			return;
-		var sight = scene.Trace.Ray( origin, head ).WithoutTags( "trigger", "playerclip", "player", "npc", "ragdoll" ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
+		var sight = scene.Trace.Ray( origin, head ).WithoutTags( sightPasses ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
 		if ( sight.Hit && sight.Fraction < 0.99f )
 			return;
 		Knockback( player, head + Vector3.Up * 24 - origin, splash, isAttacker );

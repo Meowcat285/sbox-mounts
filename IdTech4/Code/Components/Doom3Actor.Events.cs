@@ -29,7 +29,7 @@ public sealed partial class Doom3Actor
 			return false;
 		// Outside of its own thinking the animations it's given start with the frame being run.
 		script.Now = Scripts.EventTime;
-		bool answered = script.TryCall( ref c ) || TryCall( ref c ) || TryCallSenses( ref c ) || TryCallMove( ref c );
+		bool answered = script.TryCall( ref c ) || TryCall( ref c ) || TryCallSenses( ref c ) || TryCallMove( ref c ) || TryCallAttack( ref c ) || TryCallLook( ref c );
 		// While it thinks this is done once, at the end.
 		if ( answered && lastThink != script.Now )
 			Publish();
@@ -282,7 +282,7 @@ public sealed partial class Doom3Actor
 	// ---- The commands of animations' frames
 
 	/// <summary>
-	/// What the animations' frames between two times do (0x100cf861). Those of attacks and jumps do nothing.
+	/// What the animations' frames between two times do (0x100cf861).
 	/// </summary>
 	void RunCommands( int from, int to )
 	{
@@ -343,6 +343,22 @@ public sealed partial class Doom3Actor
 			case "disablegravity": hasGravity = false; break;
 			case "enableclip": clips = true; break;
 			case "disableclip": clips = false; break;
+			case "melee": AttackByHand( argument ); break;
+			case "direct_damage":
+				if ( EnemyObject is { } hurt )
+					DamageDirectly( argument, hurt );
+				break;
+			case "attack_begin": BeginTouchAttack( argument ); break;
+			case "attack_end": EndTouchAttack(); break;
+			case "muzzle_flash": FlashMuzzle(); break;
+			case "create_missile": HoldMissile( argument ); break;
+			case "launch_missile": FireAt( argument, enemy, true ); break;
+			case "fire_missile_at_target":
+				FireAt( argument, Scripts.Find( command.Arguments.Count > 1 ? command.Arguments[1] : "", GameObject )?.Script, false );
+				break;
+			case "jump": SetFlag( "AI_JUMP", true ); break;
+			case "enableeyefocus": movesEyes = true; break;
+			case "disableeyefocus": movesEyes = false; break;
 		}
 	}
 

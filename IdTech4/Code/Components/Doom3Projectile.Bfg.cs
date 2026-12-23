@@ -27,7 +27,7 @@ namespace IdTech4;
 /// the view's origin, m = normalize( (E − O) × ((E − O) / 2 − (V − O)) ) · width / 2, corners O + m, O − m, E + m, E − m with
 /// texture coordinates (0, 0), (0, 1), (1, 0), (1, 1). Its vertex colours are parms 0 to 3, which duffybolt doesn't use, so a
 /// beam whose target can't be damaged still shows.</para>
-/// <para>Actors are Sandbox's NPCs and players until there are monsters (<see cref="IsBeamTarget"/>), an assumption.
+/// <para>Actors are NPCs, Doom 3's monsters among them, and players (<see cref="IsBeamTarget"/>).
 /// The host picks the targets and they're synced; each machine draws the beams itself, with its own random parm 5.</para>
 /// </remarks>
 public sealed partial class Doom3Projectile
@@ -67,18 +67,18 @@ public sealed partial class Doom3Projectile
 		nextBeamDamage = Time.NowDouble + 0.333;
 	}
 
-	/// <summary>Actors whose bounds touch the box. Stand-in until there are monsters: Sandbox's NPCs and players.</summary>
+	/// <summary>Actors whose bounds touch the box: NPCs and players.</summary>
 	static IEnumerable<GameObject> ActorsTouching( Scene scene, BBox box )
 	{
 		foreach ( var npc in scene.GetAllComponents<BaseNpc>() )
-			if ( npc.GameObject.GetBounds().Overlaps( box ) ) yield return npc.GameObject;
+			if ( (npc.Components.Get<Doom3Actor>()?.Bounds ?? npc.GameObject.GetBounds()).Overlaps( box ) ) yield return npc.GameObject;
 		foreach ( var player in scene.GetAllComponents<PlayerController>() )
 			if ( player.GameObject.GetBounds().Overlaps( box ) ) yield return player.GameObject;
 	}
 
-	/// <summary>Not hidden, takes damage, alive, an actor (stand-in: a Sandbox NPC or player with health).</summary>
+	/// <summary>Not hidden, takes damage and is alive.</summary>
 	static bool IsBeamTarget( GameObject go ) =>
-		go.IsValid() && go.Active && go.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is { Health: > 0 };
+		go.IsValid() && go.Active && go.Components.Get<Doom3Entity>() is not { IsHidden: true } && go.Components.Get<Doom3Actor>() is not { TakesDamage: false } && go.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is { Health: > 0 };
 
 	/// <summary>
 	/// idEntity::CanDamage from a point: here, as the mount's splash damage decides it, a clear line to the middle of its
@@ -87,7 +87,7 @@ public sealed partial class Doom3Projectile
 	static bool CanDamage( Scene scene, Vector3 origin, GameObject target )
 	{
 		var center = target.GetBounds().Center;
-		var sight = scene.Trace.Ray( origin, center ).WithoutTags( "trigger", "playerclip", "player", "npc", "ragdoll" ).IgnoreGameObjectHierarchy( target ).Run();
+		var sight = scene.Trace.Ray( origin, center ).WithoutTags( sightPasses ).IgnoreGameObjectHierarchy( target ).Run();
 		return !sight.Hit || sight.Fraction >= 0.99f;
 	}
 

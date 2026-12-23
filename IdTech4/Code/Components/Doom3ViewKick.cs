@@ -18,8 +18,8 @@ namespace IdTech4;
 /// amplitude 2.5, offset (−1, 0, 0): pitch −3.9062 at its first tic, −2.916 a tic later). The game skips a whole
 /// DamageImpulse while its last one is under 150 ms old: idPlayerView's lastDamageTime (+0x1B8, seconds), when above 0,
 /// as int(lastDamageTime × 1000) + 150 > the game time (0x10087b17..0x10087b53); lastDamageTime is set to now at the end of
-/// every DamageImpulse that isn't skipped (0x10087ee1) and put far in the past by ClearEffects (0x100879e0). The game's
-/// player damage calls DamageImpulse too; the mount has no damage kick yet, so only fx shakes count here.
+/// every DamageImpulse that isn't skipped (0x10087ee1) and put far in the past by ClearEffects (0x100879e0). What monsters
+/// do to a player calls it too (<see cref="Hurt"/>).
 /// </remarks>
 [Title( "Doom 3 View Kick" ), Category( "Doom 3" ), Icon( "vibration" )]
 public sealed class Doom3ViewKick : Component, ICameraModifier
@@ -48,6 +48,23 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 			return go.AddComponent<Doom3ViewKick>();
 		}
 	}
+
+	/// <summary>
+	/// On the host: a player who was hit has their view kicked if they're still alive (idPlayer::Damage, 0x1007533e), by
+	/// which way the hit went as they look, level (their view's yaw).
+	/// </summary>
+	/// <remarks>Only what monsters do: players' own weapons don't kick anybody's view here.</remarks>
+	internal static void Hurt( PlayerController player, GameObject attacker, Formats.DamageDescription damage, Vector3 direction )
+	{
+		if ( damage.KickTime == 0 || attacker?.Components.Get<Doom3Actor>( FindMode.EverythingInSelf ) is null || player.Components.GetInDescendantsOrSelf<IDamageable>() is not { Health: > 0 } )
+			return;
+		var local = Rotation.FromYaw( player.EyeAngles.yaw ).Inverse * direction.Normal;
+		using ( Rpc.FilterInclude( player.Network.Owner ?? Connection.Local ) )
+			SendHurt( local, damage.KickTime, damage.KickAmplitude );
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	static void SendHurt( Vector3 localDirection, float kickTime, float kickAmplitude ) => Impulse( Game.ActiveScene, localDirection, kickTime, kickAmplitude );
 
 	/// <summary>DamageImpulse's kick, for this machine's player.</summary>
 	public static void Impulse( Scene scene, Vector3 localDirection, float kickTime, float kickAmplitude )
@@ -83,13 +100,14 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 		if ( camera != Scene.Camera || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
 			return;
 		var offset = OffsetAt( scripts.GameTimeAt( Time.NowDouble ) );
-		if ( offset == Angles.Zero )
+		// With nothing of Doom 3's left it goes, rather than be asked for every frame from now on by a clock that may stand still.
+		if ( !scripts.HasContent )
 		{
-			// Over, with nothing of Doom 3's left to kick again: it goes, rather than be asked for every frame from now on.
-			if ( !scripts.HasContent )
-				GameObject.Destroy();
+			GameObject.Destroy();
 			return;
 		}
+		if ( offset == Angles.Zero )
+			return;
 		view.Rotation *= Rotation.From( offset );
 	}
 }

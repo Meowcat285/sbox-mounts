@@ -18,7 +18,7 @@ public sealed partial class Doom3Actor
 	const float FloorReach = 64;
 
 	/// <summary>What sight goes past: only the world and its things stop it.</summary>
-	static readonly string[] seesPast = ["trigger", "npc", "player", "playercontroller", "ragdoll", "playerclip", "debris"];
+	static readonly string[] seesPast = ["trigger", "npc", "player", "playercontroller", "ragdoll", "playerclip", MapBuilder.ActorClipTag, "debris"];
 
 	/// <summary>The cosine of half its <c>fov</c>, and how high its eyes are (0x1000f380).</summary>
 	float fieldOfView = 0.7071f, eyeHeight = 64;
@@ -429,8 +429,18 @@ public sealed partial class Doom3Actor
 /// node's reach. Being activated turns it off and on.
 /// </summary>
 [Title( "Doom 3 Combat Node" ), Category( "Doom 3" ), Icon( "track_changes" )]
-public sealed class Doom3CombatNode : Component, IDoom3Activatable, IDoom3Saved
+public sealed class Doom3CombatNode : Component, IDoom3Activatable, IDoom3Saved, IDoom3ScriptEvents
 {
+	/// <summary>Somebody has attacked from it, after which one with <c>use_once</c> is off (0x100b5ad0).</summary>
+	bool IDoom3ScriptEvents.OnScriptEvent( ref ScriptCall c )
+	{
+		if ( c.Name != "markUsed" )
+			return false;
+		if ( Doom3EntitySync.IsAuthority && Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) is { } entity && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "use_once" ) ?? "", true ) != 0 )
+			IsOff = true;
+		return true;
+	}
+
 	/// <summary>How far its reach begins and ends, how high it is around <see cref="Offset"/>, and how wide, in degrees (Spawn, 0x100b5730).</summary>
 	[Property] public float Near { get; set; }
 	[Property] public float Far { get; set; }

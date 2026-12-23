@@ -60,8 +60,19 @@ public sealed partial class Doom3Actor
 		return true;
 	}
 
+	/// <summary>Has it stand as a picture of its prefab shows it, where nothing animates it.</summary>
+	internal void Stand( IdTech4Mount game )
+	{
+		if ( Renderer.Model.AnimationNames.FirstOrDefault( x => x.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ) is { } idle )
+			Renderer.Sequence.Name = idle;
+		if ( HeadRenderer.IsValid() && ActorModel.Find( game, Key( "model" ), false, Doom3EntityEvents.Vector( Key( "offsetModel" ) ) ) is { } body
+			&& body.JointIn( game, "idle", Key( "head_joint" ) is { Length: > 0 } named ? named : DefaultHeadJoint ) is { } neck )
+			HeadRenderer.LocalPosition = neck;
+	}
+
 	static float[] Use( ActorModel model, SkinnedModelRenderer renderer )
 	{
+		renderer.Sequence.Name = null;
 		renderer.Animation.Graph = model.Graph;
 		renderer.UseAnimGraph = true;
 		var parameters = new float[model.ParameterCount];

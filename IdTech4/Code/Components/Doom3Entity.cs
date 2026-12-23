@@ -100,7 +100,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <see cref="Doom3EntitySync"/>. The same rule as <see cref="OnStart"/>'s.
 	/// </summary>
 	internal bool SimulatesHere => Doom3EntitySync.IsAuthority && !IsBound
-		&& (Doom3EntitySync.IsNetworked( GameObject ) || Components.Get<BaseInventoryItem>() is null && Components.Get<Doom3Ammo>() is null);
+		&& (Doom3EntitySync.IsNetworked( GameObject ) || !StaysPut);
+
+	/// <summary>Whether it's a pickup that hangs where it was put, as an idItem does. A weapon that a monster dropped is an idMoveableItem.</summary>
+	bool StaysPut => (Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) && SpawnClass != "idMoveableItem";
 
 	/// <summary>Whether it's bound to another entity: under it, or kept on a joint of it.</summary>
 	internal bool IsBound => Doom3EntitySync.MasterOf( GameObject ) is not null || Components.Get<Doom3JointFollower>() is not null;
@@ -179,7 +182,21 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	public string Key( string key ) => Keys?.GetValueOrDefault( key );
 
-	protected override void OnAwake() => IgnoreKeyCase();
+	protected override void OnAwake()
+	{
+		IgnoreKeyCase();
+		// What the spawner makes is told apart by its number once it's there; this one came with being made at run time: a
+		// prefab's copy, a pasted one or one from the scene's save.
+		if ( IsSpawned && Doom3EntitySync.IsAuthority && !Scene.IsEditor && Doom3Spawner.Get( Scene ) is { } spawner )
+			Adopt( spawner.NextOwnNumber() );
+	}
+
+	/// <summary>On the host: one that no map or script made is known from now on by a number of its own, before anything is told of it.</summary>
+	void Adopt( int number )
+	{
+		Number = number;
+		EntityName = $"{SpawnClass}_{Key( "classname" )}_{number}";
+	}
 
 	/// <summary>
 	/// The game's spawnArgs ignore case ("shaderparm7", "fadeTime" against "fadetime"). The map makes the dictionary so,
@@ -234,7 +251,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		// A loose prop that clients build themselves is moved by the host's copy (see Doom3EntitySync). A pickup that's a
 		// map entity is one bound to another, which it rides everywhere, as its class (idItem) isn't a moveable one. Here
 		// rather than in the map, as the scene it's saved to doesn't keep the flag on a prefab's copy.
-		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || IsBound || Components.Get<BaseInventoryItem>() is not null || Components.Get<Doom3Ammo>() is not null) )
+		if ( Components.Get<Rigidbody>() is { } body && !Doom3EntitySync.IsNetworked( GameObject ) && (!Doom3EntitySync.IsAuthority || IsBound || StaysPut) )
 			body.MotionEnabled = false;
 		if ( IsWorld )
 			Doom3LevelChange.Get( Scene )?.WorldStarted( this );
@@ -665,11 +682,23 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	public static PlayerController PlayerOf( GameObject other ) =>
 		other.IsValid() ? other.Components.GetInAncestorsOrSelf<PlayerController>() : null;
 
+	/// <summary>
+	/// A monster's or a character's, the only one of its components that answers scripts. Those ask it things in every frame,
+	/// where going through a list of the components would make garbage.
+	/// </summary>
+	IDoom3ScriptEvents Actor => Components.Get<Doom3Actor>( FindMode.EverythingInSelf );
+
 	bool IScriptEventHandler.TryCall( ref ScriptCall call )
 	{
-		foreach ( var handler in Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ) )
-			if ( handler.OnScriptEvent( ref call ) )
+		if ( Actor is { } actor )
+		{
+			if ( actor.OnScriptEvent( ref call ) )
 				return true;
+		}
+		else
+			foreach ( var handler in Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ) )
+				if ( handler.OnScriptEvent( ref call ) )
+					return true;
 		if ( Doom3Gui.EntityEvent( this, ref call ) )
 			return true;
 		return Doom3EntityEvents.TryCall( this, ref call );
@@ -706,7 +735,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 
 	string IScriptEventHandler.Kind => string.IsNullOrEmpty( SpawnClass ) ? Key( "classname" ) ?? "?" : SpawnClass;
 
-	bool IScriptEventHandler.IsBusy => Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ).Any( x => x.IsScriptBusy );
+	bool IScriptEventHandler.IsBusy => Actor is { } actor ? actor.IsScriptBusy : Components.GetAll<IDoom3ScriptEvents>( FindMode.EverythingInSelf ).Any( x => x.IsScriptBusy );
 
 	bool IScriptEventHandler.StartWaiting()
 	{

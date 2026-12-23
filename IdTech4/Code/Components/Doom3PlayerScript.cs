@@ -58,12 +58,18 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 		{
 			if ( Slot == 1 )
 				return system.LocalPlayer;
+			if ( found.IsValid() && foundAt == Time.NowDouble )
+				return found;
+			(found, foundAt) = (null, Time.NowDouble);
 			foreach ( var player in system.Scene.GetAllComponents<PlayerController>() )
 				if ( player.IsValid() && player.Network.Owner?.Id == Connection )
-					return player.GameObject;
+					return found = player.GameObject;
 			return null;
 		}
 	}
+
+	GameObject found;
+	double foundAt;
 
 	public bool TryCall( ref ScriptCall c )
 	{

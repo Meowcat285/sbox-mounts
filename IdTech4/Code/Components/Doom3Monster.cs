@@ -19,6 +19,14 @@ public sealed class Doom3Monster : BaseNpc
 	/// </summary>
 	public override string Faction => Actor is { Team: 0 } ? Factions.Ally : Factions.Monster;
 
+	/// <summary>Its actor turns its body, and its animations' frames say when it steps.</summary>
+	protected override void OnAwake()
+	{
+		base.OnAwake();
+		if ( Animation.IsValid() )
+			(Animation.TurnsBody, Animation.EnableFootstepSounds) = (false, false);
+	}
+
 	/// <summary>Nothing: it thinks in the game's frames (<see cref="Doom3Actors"/>), not once per drawn frame.</summary>
 	protected override void Think()
 	{

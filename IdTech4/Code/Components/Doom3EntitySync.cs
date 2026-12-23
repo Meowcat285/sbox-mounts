@@ -425,8 +425,13 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( entity.Number < 0 )
 			return;
 		var t = Track( entity.Number );
-		t.Entity = entity;
 		var go = entity.GameObject;
+		// The next map's network objects come to a client while its last map is still here, whose entities have the same
+		// numbers. The engine takes a removed network object away itself, so one that comes under a removed number, or one
+		// that another still has, is such an object, and what's known of that number isn't about it.
+		if ( !IsAuthority && !Scene.IsEditor && (t.Removed || t.Entity.IsValid() && t.Entity != entity) && IsNetworked( go ) )
+			tracked[entity.Number] = t = new Tracked { Number = entity.Number };
+		t.Entity = entity;
 		// Its own flag, which the map gives what never moves: IsStatic is also true under a static parent, and a
 		// MapInstance's object may be static.
 		t.Turns = entity.Components.Get<Doom3Rotating>() is not null;

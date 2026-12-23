@@ -271,7 +271,7 @@ public sealed class Doom3BrassSystem : GameObjectSystem<Doom3BrassSystem>
 			}
 			foreach ( var other in Scene.PhysicsWorld.Bodies )
 			{
-				if ( other.Component is Collider clip && clip.GameObject.Tags.Has( MapBuilder.PlayerClipTag ) )
+				if ( other.Component is Collider clip && MapBuilder.IsClip( clip.GameObject ) )
 					passed.Add( other );
 			}
 		}

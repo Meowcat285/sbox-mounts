@@ -599,6 +599,12 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <summary>The engine's tag for what only stops players, which shots and projectiles leave out of their traces.</summary>
 	internal const string PlayerClipTag = "playerclip";
 
+	/// <summary>An entity that stops players and monsters but neither sight nor shots (made of the material <c>clip</c>).</summary>
+	internal const string ActorClipTag = "actorclip";
+
+	/// <summary>Whether something is there for players or monsters only.</summary>
+	internal static bool IsClip( GameObject go ) => go.Tags.Has( PlayerClipTag ) || go.Tags.Has( ActorClipTag );
+
 	/// <summary>
 	/// Whether a material only stops players: <c>nonsolid</c> with <c>playerclip</c> (<c>textures/common/clip</c>). Shots
 	/// and projectiles go through it in the game: on Alpha Labs 1 a pistol shot from (-830, 1200) west passes the clip face at
@@ -911,7 +917,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		bool hidden = entity.Bool( "hide" ) || spawnClass is "idExplodable" or "idObjective" or "idObjectiveComplete";
 
 		// Weapons and ammo that can be picked up, as the mount's prefabs of them.
-		if ( mount.FindItemPrefab( className ) is { } itemPath && PrefabFile.Load( $"mount://{mount.Ident}/{itemPath}" ) is { } prefab )
+		var itemPath = mount.FindItemPrefab( className ) ?? (entity.Bool( "dropped" ) ? mount.FindDroppedWeapon( className ) : null);
+		if ( itemPath is not null && PrefabFile.Load( $"mount://{mount.Ident}/{itemPath}" ) is { } prefab )
 		{
 			var item = GameObject.Clone( prefab, new Transform( entity.Origin, entity.Rotation ), startEnabled: false );
 			item.Name = entity.ToString();
@@ -1653,9 +1660,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				AddRicochet( go, ricochet, isStaticCollider );
 			// An unseen barrier for players: as the world's, neither monsters nor shots are stopped by it. Not a mover's, whose
 			// tags what's bound to it would take.
-			if ( spawnClass is "idStaticEntity" && collision?.Models.GetValueOrDefault( key ) is { Count: > 0 } stops
-				&& stops.All( x => IsPlayerClipOnly( x.Material ) && !IsMonsterClip( x.Material ) && Decls.FindMaterial( x.Material ) is { IsGui: false } ) )
+			if ( collision?.Models.GetValueOrDefault( key ) is not { Count: > 0 } stops )
+				return go;
+			if ( spawnClass is "idStaticEntity" && stops.All( x => IsPlayerClipOnly( x.Material ) && !IsMonsterClip( x.Material ) && Decls.FindMaterial( x.Material ) is { IsGui: false } ) )
 				go.Tags.Add( PlayerClipTag, Doom3Navigation.LeftOutTag );
+			// One that stops monsters too: only sight and shots go past it.
+			else if ( spawnClass is "idStaticEntity" && stops.All( x => IsPlayerClipOnly( x.Material ) && Decls.FindMaterial( x.Material ) is { IsGui: false } ) )
+				go.Tags.Add( ActorClipTag );
 		}
 		return go;
 	}
@@ -2091,8 +2102,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		int health = PlayerItems.Atoi( value( "health" ) );
 		npc.Health = npc.MaxHealth = health <= 0 ? 1 : health;
 		npc.EyeHeight = Number( value( "eye_height" ), box.Maxs.z - 6 );
-		npc.Animation.TurnsBody = false;
-		npc.Animation.EnableFootstepSounds = false;
 
 		ModelRenderer AddPart( string partName, string name, string skin )
 		{
@@ -2113,7 +2122,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	}
 
 	/// <summary>What an NPC is called in notices: the game has no names for its monsters, only their classes'.</summary>
-	static string DisplayName( string className )
+	internal static string DisplayName( string className )
 	{
 		const string prefix = "monster_";
 		var name = className.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ? className[prefix.Length..] : className;

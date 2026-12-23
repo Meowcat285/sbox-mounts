@@ -54,6 +54,15 @@ public sealed record DamageDescription
 	/// </summary>
 	public int Knockback { get; init; } = 20;
 
+	/// <summary>
+	/// Which way a monster's attack hits, from the way it faces (<c>kickDir</c>, 0 by default: 0x100b359e and 0x100b942c).
+	/// </summary>
+	public Vector3 KickDirection { get; init; }
+
+	/// <summary>How long (ms) and how hard a player's view is kicked (<c>kick_time</c>, <c>kick_amplitude</c>; see <c>Doom3ViewKick</c>).</summary>
+	public float KickTime { get; init; }
+	public float KickAmplitude { get; init; }
+
 	/// <summary>Sound shaders by key, such as <c>snd_hit</c>, <c>snd_miss</c> and <c>snd_flesh</c>.</summary>
 	public IReadOnlyDictionary<string, string> Sounds { get; init; } = new Dictionary<string, string>();
 
@@ -70,6 +79,9 @@ public sealed record ProjectileDescription
 
 	/// <summary>The path of its model, or null for bullets, which aren't seen.</summary>
 	public string Model { get; init; }
+
+	/// <summary>The particle system that's its model instead (an imp's fireball), or null.</summary>
+	public string ModelParticle { get; init; }
 
 	/// <summary>
 	/// A second model drawn where it is (<c>model_two</c>, the BFG ball's outer arcs): idBFGProjectile::Launch makes it a
@@ -462,6 +474,9 @@ public static class WeaponDecls
 			SelfDamageScale = Number( Value( "selfDamageScale" ), 1 ),
 			// GetInt: atoi of the text, so "0.5" is 0
 			Knockback = (int)Math.Truncate( Number( Value( "knockback" ), 20 ) ),
+			KickDirection = Vector( Value( "kickDir" ) ),
+			KickTime = Number( Value( "kick_time" ) ),
+			KickAmplitude = Number( Value( "kick_amplitude" ) ),
 			Sounds = WithPrefix( decls, entity, "snd_" ),
 			Wounds = WithPrefix( decls, entity, "smoke_wound_" ),
 		};
@@ -501,6 +516,7 @@ public static class WeaponDecls
 		{
 			Name = entity.Name,
 			Model = Loadable( NonEmpty( Value( "model" ) ) ),
+			ModelParticle = NonEmpty( Value( "model" ) )?.Trim() is { } particle && particle.EndsWith( ".prt", StringComparison.OrdinalIgnoreCase ) ? particle : null,
 			ModelTwo = Loadable( NonEmpty( Value( "model_two" ) ) ),
 			Tracers = Number( Value( "tracers" ) ) != 0,
 			TracerModel = Loadable( NonEmpty( Value( "model_tracer" ) ) ),

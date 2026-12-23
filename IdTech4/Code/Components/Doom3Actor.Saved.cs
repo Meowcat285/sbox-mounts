@@ -45,6 +45,7 @@ public sealed partial class Doom3Actor
 		int blinks = state.Value( "nextBlink", nextBlink ), speaks = state.Value( "nextChatter", nextChatter );
 		if ( walks )
 			KeepWalk( state );
+		KeepAttack( state );
 
 		KeepScript( state );
 		KeepAnimations( state, "body", bodyAnimator );
@@ -67,6 +68,7 @@ public sealed partial class Doom3Actor
 		// The ways are looked for again from where it is.
 		moveWay.Made = enemyWay.Made = int.MinValue / 2;
 		(obstacle, roundUntil, nextLook) = (null, 0, 0);
+		couldHitAt = -1;
 		(yaw, idealYaw, turnSpeed, turnRate) = (savedYaw, ideal, turning, rate);
 		(hasGravity, clips, onGround, fallSpeed, floor) = (falls, collides, stands, falling, null);
 		if ( script.Started )
@@ -137,13 +139,24 @@ public sealed partial class Doom3Actor
 		animTurnYaw = state.Value( "animTurnYaw", animTurnYaw );
 	}
 
+	/// <summary>What it does with its hands, its missile and its eyes. A save from before it could fight has none of these.</summary>
+	void KeepAttack( Doom3StateFields state )
+	{
+		touchAttack = state.Value( "touchAttack", touchAttack );
+		HeldAt = state.Value( "heldAt", HeldAt );
+		lookedAt = Known( state, "lookedAt", lookedAt );
+		looksUntil = state.Value( "looksUntil", looksUntil );
+		turnsJoints = !state.Value( "stiff", !turnsJoints );
+		movesEyes = !state.Value( "stares", !movesEyes );
+	}
+
 	/// <summary>An entity that it knows, by its number; null for one that's not there any more.</summary>
 	ScriptEntity Known( Doom3StateFields state, string name, ScriptEntity entity )
 	{
 		int number = state.Value( name, entity?.Handler switch
 		{
 			Doom3PlayerScript player => Doom3PlayerScript.SaveNumberBase + player.Slot,
-			Doom3Entity { Number: > 0 } other => other.Number,
+			Doom3Entity { Number: > 0 } other when !Doom3Spawner.IsOwn( other ) => other.Number,
 			_ => 0,
 		} );
 		if ( !state.IsReading )

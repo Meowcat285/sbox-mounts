@@ -83,13 +83,16 @@ public sealed partial class Doom3SaveState
 	/// <summary>Whether the map is still to be put back, and game time stands still for it.</summary>
 	internal bool HoldsMap => map is not null || reloading;
 
-	/// <summary>The map's entities, by number: not what a player has taken from it, which is the player's.</summary>
+	/// <summary>
+	/// The map's entities, by number: not what a player has taken from it, which is the player's, nor what no map or script
+	/// made (<see cref="Doom3Spawner.IsOwn"/>).
+	/// </summary>
 	Dictionary<int, Doom3Entity> MapEntities()
 	{
 		var found = new Dictionary<int, Doom3Entity>();
 		var scripts = Doom3ScriptSystem.Get( Scene );
 		foreach ( var entity in Scene.Components.GetAll<Doom3Entity>( FindMode.EverythingInSelfAndDescendants ) )
-			if ( entity.Number >= 0 && !Doom3Entity.IsGone( entity.GameObject ) && scripts.WorldOf( entity.GameObject ) == world
+			if ( entity.Number >= 0 && !Doom3Spawner.IsOwn( entity ) && !Doom3Entity.IsGone( entity.GameObject ) && scripts.WorldOf( entity.GameObject ) == world
 				&& entity.Components.GetInAncestors<PlayerController>( true ) is null )
 				found[entity.Number] = entity;
 		return found;

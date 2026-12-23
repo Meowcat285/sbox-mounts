@@ -16,6 +16,9 @@ public sealed partial class Doom3Actor
 	int painThreshold, painDelay, painDebounce;
 	bool takesDamage = true;
 
+	/// <summary>Whether it can be hurt, on the host.</summary>
+	internal bool TakesDamage => takesDamage;
+
 	/// <summary>Whether its entityDef has a ragdoll (<c>ragdoll</c> names its articulated figure).</summary>
 	internal bool HasRagdoll => !string.IsNullOrEmpty( Key( "ragdoll" ) );
 
@@ -74,6 +77,9 @@ public sealed partial class Doom3Actor
 		var (_, scale) = ZoneOf( e.DamageInfo );
 		if ( scale != 1 )
 			amount = (int)MathF.Ceiling( amount * scale );
+		// 0x100b3450: what it launched itself hurts it half as much.
+		if ( e.Instigator == GameObject && Doom3Damage.Projectile is not null )
+			amount = (amount + 1) / 2;
 		if ( amount <= 0 )
 			e.Cancelled = true;
 		e.AcceptedDamage = amount;
@@ -153,8 +159,8 @@ public sealed partial class Doom3Actor
 
 	/// <summary>
 	/// Killed: it falls silent, its targets are activated by its killer, it lets go of what it's bound to, and its script's
-	/// next state is <c>state_Killed</c>, whose animations' end tells it when to burn away. What it drops isn't dropped, and
-	/// one that's blown apart in the game (<c>gib</c>) falls down like any other.
+	/// next state is <c>state_Killed</c>, whose animations' end tells it when to burn away. It drops what it carried. One
+	/// that's blown apart in the game (<c>gib</c>) falls down like any other.
 	/// </summary>
 	internal void Killed( Component.IDamageable.DeathEvent e )
 	{
@@ -179,7 +185,10 @@ public sealed partial class Doom3Actor
 		StopMove( MoveStatus.Done );
 		ClearEnemy();
 		IsDead = true;
+		HeldAt = null;
+		EndTouchAttack();
 		RemoveAttachments();
+		Drop();
 		SetFlag( "AI_DEAD", true );
 		takesDamage = false;
 		if ( Entity.IsBound )
@@ -191,6 +200,54 @@ public sealed partial class Doom3Actor
 		script.SetState( "state_Killed" );
 		script.WaitsFor = "";
 		Publish();
+	}
+
+	/// <summary>How long what it drops lies there, in seconds (0x1004c74b).</summary>
+	const float DropLifetime = 300;
+
+	/// <summary>
+	/// What it leaves behind as it dies: each <c>def_dropDeathItem*</c> where its <c>dropDeathItem*Joint</c> is, turned and
+	/// moved from there by its <c>…Rotation</c> and <c>…Offset</c>, after which its skin doesn't show it any more
+	/// (<c>skin_dropDeath</c>; 0x1004ca20, as its ragdoll starts), and each <c>def_drops*</c> where it stands (0x100bc960).
+	/// </summary>
+	void Drop()
+	{
+		const string dropped = "def_drops", item = "def_dropDeathItem";
+		foreach ( var key in Doom3EntityEvents.KeysOf( Entity ).Where( x => x.StartsWith( "def_drop", StringComparison.OrdinalIgnoreCase ) ).ToArray() )
+		{
+			if ( Key( key ) is not { Length: > 0 } what )
+				continue;
+			if ( key.StartsWith( dropped, StringComparison.OrdinalIgnoreCase ) )
+				DropItem( what, new Transform( WorldPosition ) );
+			else if ( key.StartsWith( item, StringComparison.OrdinalIgnoreCase ) )
+			{
+				var name = key["def_".Length..];
+				if ( !TryGetJoint( Key( $"{name}Joint" ) ?? "", out var joint ) )
+					joint = new Transform( Bounds.Center, WorldRotation );
+				var turned = Doom3EntityEvents.Vector( Key( $"{name}Rotation" ) );
+				DropItem( what, new Transform( joint.Position + Doom3EntityEvents.Vector( Key( $"{name}Offset" ) ), joint.Rotation * Rotation.From( turned.x, turned.y, turned.z ) ) );
+			}
+		}
+		if ( Key( "skin_dropDeath" ) is { Length: > 0 } skin )
+			SetSkin( skin );
+	}
+
+	/// <summary>
+	/// An entity like any other that's made as the game runs, so a level change and a save treat it as the map's. A weapon is
+	/// the mount's prefab of it (see <see cref="MapBuilder"/>), which is one no longer once somebody has it: then nothing
+	/// removes it any more.
+	/// </summary>
+	void DropItem( string className, Transform at )
+	{
+		var angles = at.Rotation.Angles();
+		var made = Doom3Spawner.Get( Scene )?.SpawnKeys( Entity, new()
+		{
+			["classname"] = className, ["dropped"] = "1", ["nodrop"] = "1",
+			["origin"] = FormattableString.Invariant( $"{at.Position.x} {at.Position.y} {at.Position.z}" ),
+			["angles"] = FormattableString.Invariant( $"{angles.pitch} {angles.yaw} {angles.roll}" ),
+		}, Entity.Game );
+		if ( made.IsValid() )
+			Scripts.Post( made, DropLifetime, Doom3PostedEvents.ImmediateRemove );
 	}
 
 	/// <summary>The posted <c>kill</c> (0x100c2460): it dies by nobody's hand.</summary>

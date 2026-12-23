@@ -12,8 +12,8 @@ namespace IdTech4;
 /// <remarks>
 /// <para>From base gamex86.dll, each rule with its address where it's done here. dhewm3's traces of zombies and imps (idle,
 /// hit, killed, triggered) gave the order within a frame: the script's thread, the torso's, the legs', then frame commands.</para>
-/// <para>Whom it sees is in Doom3Actor.Senses.cs and where it goes in Doom3Actor.Move.cs. It doesn't attack: what its script
-/// asks about that isn't answered.</para>
+/// <para>Whom it sees is in Doom3Actor.Senses.cs, where it goes in Doom3Actor.Move.cs, how it fights in Doom3Actor.Attack.cs
+/// and what it looks at in Doom3Actor.Look.cs.</para>
 /// </remarks>
 [Title( "Doom 3 Actor" ), Category( "Doom 3" ), Icon( "accessibility_new" )]
 public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Animated, IDoom3Saved
@@ -107,7 +107,11 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 
 	protected override void OnDisabled() => Doom3Actors.Get( Scene )?.Remove( this );
 
-	protected override void OnDestroy() => script?.Stop();
+	protected override void OnDestroy()
+	{
+		script?.Stop();
+		EndAttack();
+	}
 
 	protected override void OnStart()
 	{
@@ -128,7 +132,8 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		bodyAnimator = new ActorAnimator( bodyModel.Clips, random );
 		if ( headModel is not null )
 			headAnimator = new ActorAnimator( headModel.Clips, random );
-		script = new ActorScript( runtime, Entity.Script, system.WorldOf( GameObject ), bodyAnimator, headAnimator,
+		// One that no map made stays when the map goes, and so do its threads.
+		script = new ActorScript( runtime, Entity.Script, Doom3Spawner.IsOwn( Entity ) ? null : system.WorldOf( GameObject ), bodyAnimator, headAnimator,
 			text => Log.Warning( $"Doom 3: {text}" ) );
 		yaw = idealYaw = MathX.NormalizeDegrees( WorldRotation.Yaw() );
 		turnRate = Number( "turn_rate", 360 );
@@ -137,6 +142,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		SetUpDamage();
 		SetUpSenses();
 		SetUpMove();
+		SetUpAttack();
 		// hide, teleport and trigger_anim have it wait to be triggered, unseen (0x100be1a0)
 		if ( scenes == 0 && !IsDead )
 		{
@@ -255,6 +261,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 			SetFlag( painField, false );
 			SetFlag( specialDamageField, false );
 			SetFlag( pushedField, false );
+			PublishLook();
 		}
 		Publish();
 	}

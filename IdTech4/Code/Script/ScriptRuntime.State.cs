@@ -15,6 +15,9 @@ public interface IScriptStateNames
 	/// <summary>An entity's number, or -1 if the save has no way to name it.</summary>
 	int NumberOf( ScriptEntity entity );
 
+	/// <summary>Whether an entity is none of the save's business, nor are the threads that began on it and what's posted for it.</summary>
+	bool LeavesOut( ScriptEntity entity );
+
 	/// <summary>The entity with a number, or null if it isn't there.</summary>
 	ScriptEntity FindEntity( int number );
 
@@ -87,7 +90,7 @@ public sealed partial class ScriptRuntime
 			throw new ScriptStateException( "scripts are running: their state can only be written or read between game frames" );
 		// A weapon's: what it's doing belongs to the weapon, which makes its thread again. A monster's belong to the map, and
 		// the monster finds them by their numbers.
-		if ( threadsByNumber.Values.FirstOrDefault( x => x.HostDriven && (x.Owner is null || names.NumberOfOwner( x.Owner ) < 0) ) is { } driven )
+		if ( threadsByNumber.Values.FirstOrDefault( x => x.HostDriven && !names.LeavesOut( x.depth > 0 ? x.frames[0].Self : null ) && (x.Owner is null || names.NumberOfOwner( x.Owner ) < 0) ) is { } driven )
 			throw new ScriptStateException( $"thread {driven} is run by its host, which a save can't hold" );
 	}
 
@@ -191,11 +194,12 @@ public sealed partial class ScriptRuntime
 
 			var threads = new JsonArray();
 			foreach ( var thread in runtime.threads )
-				if ( thread is { IsDone: false } )
+				if ( thread is { IsDone: false } && !LeavesOut( thread ) )
 					threads.Add( (JsonNode)(thread.IsPosted ? Posted( thread ) : Thread( thread )) );
 			// Those that their host runs aren't in the list that the frames go through.
 			foreach ( var thread in runtime.threadsByNumber.Values.Where( x => x is { HostDriven: true, IsDone: false } ).OrderBy( x => x.Number ) )
-				threads.Add( (JsonNode)Thread( thread ) );
+				if ( !LeavesOut( thread ) )
+					threads.Add( (JsonNode)Thread( thread ) );
 
 			var entities = new JsonArray();
 			// One that counts as removed but has a number is only disabled: it keeps its object, for when it's enabled again.
@@ -217,6 +221,8 @@ public sealed partial class ScriptRuntime
 				["removed"] = new JsonArray( removed.Select( x => Text( x.Name ) ).ToArray() ),
 			};
 		}
+
+		bool LeavesOut( ScriptThread thread ) => names.LeavesOut( thread.IsPosted ? thread.postedFor : thread.depth > 0 ? thread.frames[0].Self : null );
 
 		JsonObject Thread( ScriptThread thread )
 		{

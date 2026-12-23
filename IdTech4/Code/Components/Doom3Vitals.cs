@@ -31,7 +31,7 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 	/// The game's <c>g_skill</c>. Only the host's counts: damage and the rest are worked out there. Kept in saves, as the
 	/// game's are (SaveGame, base 0x10039a1e; a load sets it, 0x1003e9dd).
 	/// </summary>
-	[ConVar( "doom3_skill", ConVarFlags.Saved, Min = 0, Max = 3, Help = "Doom 3 skill level, as the original's g_skill: 0 Recruit, 1 Marine (default), 2 Veteran, 3 Nightmare. Scales the damage Doom 3 weapons deal to players, sets the health floor at a level's start and Nightmare's health drain. The host's setting counts, and a save keeps it" )]
+	[ConVar( "doom3_skill", ConVarFlags.Saved, Min = 0, Max = 3, Help = "Doom 3 skill level, as the original's g_skill: 0 Recruit, 1 Marine (default), 2 Veteran, 3 Nightmare. Scales the damage Doom 3 weapons and monsters deal to players, sets the health floor at a level's start and Nightmare's health drain. The host's setting counts, and a save keeps it" )]
 	public static int SkillSetting { get; set; } = 1;
 
 	/// <summary><see cref="SkillSetting"/>, held to 0..3.</summary>
@@ -52,6 +52,9 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 
 		/// <summary>Nightmare's next drain (ms of the game clock), or -1 until it's set.</summary>
 		public int NextHealthTake = -1;
+
+		/// <summary>When a monster's blow was last made to miss (+0x1250), or null.</summary>
+		public int? SavedAt;
 	}
 
 	readonly Dictionary<GameObject, PlayerState> players = [];
@@ -100,6 +103,28 @@ public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
 		if ( points <= 0 )
 			return 0;
 		return PlayerDamage.Final( points, vitals.StateOf( player.GameObject ).Protection.Hit( vitals.Now, Skill ) );
+	}
+
+	/// <summary>
+	/// Whether a monster's blow is made to miss because it would kill (base 0x100b930c..0x100b937f): below Veteran, all of
+	/// them for a second, once in 5 s.
+	/// </summary>
+	internal bool IsSaved( PlayerController player, DamageDescription damage )
+	{
+		if ( Skill >= 2 || player.Components.GetInDescendantsOrSelf<IDamageable>() is not { } vitals )
+			return false;
+		// Armour is Sandbox's, which takes all it can.
+		int points = PlayerDamage.Points( damage.Points, Skill, false, 1, false, damage.SelfDamageScale );
+		if ( vitals.Health > points - vitals.Armour )
+			return false;
+		int now = Now;
+		var state = StateOf( player.GameObject );
+		// A clock that went back is a new map's.
+		int since = state.SavedAt is { } saved && saved <= now ? now - saved : int.MaxValue;
+		if ( since <= 5000 )
+			return since < 1000;
+		state.SavedAt = now;
+		return true;
 	}
 
 	/// <summary>

@@ -223,7 +223,7 @@ sealed class Doom3PostedEvents
 	static Doom3Entity EntityOf( GameObject go ) => go.Components.Get<Doom3Entity>( FindMode.EverythingInSelf );
 
 	static bool IsIn( Doom3Entity world, Doom3Entity entity ) =>
-		entity is not null && Doom3ScriptSystem.Get( world.Scene )?.WorldOf( entity.GameObject ) == world;
+		entity is not null && !Doom3Spawner.IsOwn( entity ) && Doom3ScriptSystem.Get( world.Scene )?.WorldOf( entity.GameObject ) == world;
 
 	static void WriteArgument( JsonObject saved, object argument )
 	{

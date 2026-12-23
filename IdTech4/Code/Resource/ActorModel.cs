@@ -68,17 +68,35 @@ sealed class ActorModel
 	/// <summary>The channel that has the root joint, whose animations move whoever plays them.</summary>
 	public int RootChannel => rig.RootChannel;
 
+	readonly Dictionary<ActorClip, Vector3> launchOffsets = [];
+
+	/// <summary>
+	/// Where an animation launches its first missile, from the origin of who plays it: the joint of its first
+	/// <c>launch_missile</c> in that frame, or the origin for one that launches none (0x100b8330).
+	/// </summary>
+	internal Vector3 LaunchOffset( IdTech4Mount game, ActorClip clip )
+	{
+		if ( launchOffsets.TryGetValue( clip, out var offset ) )
+			return offset;
+		var launch = clip.Animation.Commands.Where( x => x.Command == "launch_missile" ).OrderBy( x => x.Frame ).FirstOrDefault();
+		if ( launch is { Arguments: [var joint, ..] } && JointIn( game, clip, joint, launch.Frame - 1 ) is { } at )
+			offset = at;
+		return launchOffsets[clip] = offset;
+	}
+
 	/// <summary>Where a joint is from the origin of what's drawn with the model as an animation begins, or null without such a joint or animation.</summary>
-	internal Vector3? JointIn( IdTech4Mount game, string animation, string joint )
+	internal Vector3? JointIn( IdTech4Mount game, string animation, string joint ) =>
+		Clips.FirstOrDefault( x => x.Animation.BaseName.Equals( animation, StringComparison.OrdinalIgnoreCase ) ) is { } clip ? JointIn( game, clip, joint, 0 ) : null;
+
+	Vector3? JointIn( IdTech4Mount game, ActorClip clip, string joint, int frame )
 	{
 		var joints = rig.Mesh.Joints;
 		int at = 0;
 		while ( at < joints.Count && !joints[at].Name.Equals( joint, StringComparison.OrdinalIgnoreCase ) )
 			at++;
-		if ( at == joints.Count || Clips.FirstOrDefault( x => x.Animation.BaseName.Equals( animation, StringComparison.OrdinalIgnoreCase ) ) is not { } clip
-			|| game.ReadAnimation( clip.Animation.Path, rig.Mesh ) is not { } read )
+		if ( at == joints.Count || game.ReadAnimation( clip.Animation.Path, rig.Mesh ) is not { } read )
 			return null;
-		var pose = read.ReadFrame( 0 );
+		var pose = read.ReadFrame( Math.Clamp( frame, 0, read.FrameCount - 1 ) );
 		pose[0].Position = Vector3.Zero;
 		return Md5Anim.ToModel( pose, x => joints[x].Parent )[at].Position + rig.Offset;
 	}

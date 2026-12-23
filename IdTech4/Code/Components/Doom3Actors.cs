@@ -252,7 +252,7 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 
 	void FallsOn( PlayerController player, Vector3 from, Vector3 by )
 	{
-		var hit = Scene.Trace.Ray( from, from + by ).IgnoreGameObjectHierarchy( player.GameObject ).WithoutTags( "trigger", "playerclip", "ragdoll", "debris" ).Run();
+		var hit = Scene.Trace.Ray( from, from + by ).IgnoreGameObjectHierarchy( player.GameObject ).WithoutTags( "trigger", "playerclip", "ragdoll", "debris", MapBuilder.ActorClipTag ).Run();
 		float reach = hit.Hit ? hit.Distance : by.Length;
 		var ray = new Ray( from, by.Normal );
 		foreach ( var volume in touched )
@@ -308,15 +308,23 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 
 	void PlaceOnJoints()
 	{
-		if ( Scene.IsEditor || withHeads.Count == 0 && followers.Count == 0 )
+		if ( Scene.IsEditor || actors.Count == 0 && followers.Count == 0 )
 			return;
 		using var profile = ScopePlace.Start();
+		int now = Doom3ScriptSystem.Get( Scene )?.GameTime ?? 0;
+		// Where it looks turns the joints that all the rest goes on.
+		foreach ( var actor in actors )
+			if ( actor.IsValid() && actor.Looks )
+				actor.PlaceLook( now );
 		foreach ( var actor in withHeads )
 			if ( actor.IsValid() )
 				actor.PlaceHead();
 		for ( int i = followers.Count - 1; i >= 0; i-- )
 			if ( followers[i].IsValid() )
 				followers[i].Place();
+		foreach ( var actor in actors )
+			if ( actor.IsValid() && actor.ShowsAttack )
+				actor.PlaceAttack();
 	}
 
 	// ---- Who's dormant

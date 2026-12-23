@@ -1150,17 +1150,29 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	{
 		get
 		{
-			PlayerController first = null;
-			foreach ( var player in Scene.GetAllComponents<PlayerController>() )
-			{
-				if ( !player.IsValid() )
-					continue;
-				first ??= player;
-				if ( Networking.IsActive && player.Network.Owner == Connection.Local )
-					return player.GameObject;
-			}
-			return first?.GameObject;
+			// Every monster asks for its enemy many times in a frame.
+			if ( localPlayer.IsValid() && localPlayerAt == Time.NowDouble )
+				return localPlayer;
+			localPlayerAt = Time.NowDouble;
+			return localPlayer = FindLocalPlayer();
 		}
+	}
+
+	GameObject localPlayer;
+	double localPlayerAt;
+
+	GameObject FindLocalPlayer()
+	{
+		PlayerController first = null;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( !player.IsValid() )
+				continue;
+			first ??= player;
+			if ( Networking.IsActive && player.Network.Owner == Connection.Local )
+				return player.GameObject;
+		}
+		return first?.GameObject;
 	}
 
 	/// <summary>

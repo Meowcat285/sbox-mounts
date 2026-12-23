@@ -248,6 +248,14 @@ public sealed class Doom3ShaderParms : Component, IDoom3Animated, IDoom3Saved
 			Apply();
 	}
 
+	/// <summary>A monster's shot starts its model's muzzle flash over by parms 4 and 5, which every machine sets itself as it's told of the shot.</summary>
+	internal void SetFlash( float start, float random )
+	{
+		var p = Stored;
+		(p[4], p[5]) = (start, random);
+		Apply();
+	}
+
 	/// <summary>
 	/// What being activated does to an idStaticEntity's parms (gamex86.dll 0x10052fd0): 4 becomes minus the game time in
 	/// seconds, 5 whether it's now active (it toggles, from not), and 7 becomes 1 if it was 0, else 0.

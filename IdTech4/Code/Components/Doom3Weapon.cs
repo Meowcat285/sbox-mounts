@@ -1374,7 +1374,7 @@ public sealed partial class Doom3Weapon : BaseCombatWeapon
 	static readonly Sandbox.Diagnostics.ProfileScope ScopeFlashLight = new( "Doom3Weapon.FlashLight" );
 
 	/// <summary>What the lights' placing traces pass through, as one array (a <c>params</c> list would be a new one every frame).</summary>
-	static readonly string[] LightPassesTags = ["trigger", "playerclip"];
+	static readonly string[] LightPassesTags = ["trigger", "playerclip", MapBuilder.ActorClipTag];
 
 	/// <summary>When the light of the last shot goes out, on the weapon clock (for traces).</summary>
 	int flashUntilMs = -1;

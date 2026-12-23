@@ -24,8 +24,8 @@ namespace IdTech4;
 /// <para>KillTarget: speed × 0.65, on its way back from then; with an actor as its enemy, the smoke of the kill
 /// (<c>smoke_kill</c>) for 1.5 s at its centre, the enemy's health given to the owner's health pool (unless the enemy is a
 /// <c>boss</c>; see <see cref="Doom3SoulCube"/>), <c>def_damage</c> to the enemy and <c>snd_explode</c>.</para>
-/// <para>What an actor and an enemy are: Doom 3's monsters aren't in the mount yet; until then Sandbox's NPCs stand in for them
-/// (<see cref="IsActor"/>, <see cref="SeekPoint"/>, <see cref="EnemyWithMostHealth"/>), an assumption, not the game.</para>
+/// <para>Actors are Doom 3's monsters, of the other side by their team, and the engine's other NPCs, which are taken for enemies
+/// by whether they're hostile (<see cref="IsActor"/>, <see cref="IsEnemyOf"/>, <see cref="EnemyWithMostHealth"/>).</para>
 /// </remarks>
 public sealed partial class Doom3Projectile
 {
@@ -100,26 +100,27 @@ public sealed partial class Doom3Projectile
 	GameObject FindEnemy( Vector3 origin, Vector3 direction )
 	{
 		var eye = Attacker?.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is { } player ? player.EyePosition : origin;
-		var trace = Scene.Trace.Ray( eye, eye + direction * 1000 ).WithoutTags( PassedTags ).IgnoreGameObjectHierarchy( GameObject );
+		var trace = Scene.Trace.Ray( eye, eye + direction * 1000 ).IgnoreGameObjectHierarchy( GameObject );
 		if ( Attacker.IsValid() )
 			trace = trace.IgnoreGameObjectHierarchy( Attacker );
-		var tr = trace.Run();
+		var tr = Hit( Scene, trace );
 		var looked = tr.Hit ? tr.GameObject?.Components.GetInAncestorsOrSelf<BaseNpc>()?.GameObject : null;
 		if ( IsActor( looked ) && IsEnemyOf( looked, Attacker ) )
 			return looked;
 		return EnemyWithMostHealth( Scene, Attacker );
 	}
 
-	/// <summary>Whether something is an actor (idActor). Stand-in until there are monsters: a Sandbox NPC that's alive.</summary>
-	static bool IsActor( GameObject go ) => go.IsValid() && go.Components.Get<BaseNpc>() is { Health: > 0 };
+	/// <summary>Whether something is an actor (idActor) that's alive and there: a monster of a map may be hidden.</summary>
+	static bool IsActor( GameObject go ) => go.IsValid() && go.Components.Get<BaseNpc>() is { Health: > 0 } && go.Components.Get<Doom3Entity>() is not { IsHidden: true };
 
-	/// <summary>Whether an actor is on another side than the owner (the game's team). Stand-in: an NPC hostile to it.</summary>
+	/// <summary>Whether an actor is on another side than the player who owns the cube: by the game's team, or for the engine's NPCs by their being hostile.</summary>
 	static bool IsEnemyOf( GameObject actor, GameObject owner ) =>
-		actor.Components.Get<BaseNpc>() is { } npc && owner.IsValid() && npc.GetDisposition( owner ) == Disposition.Hostile;
+		actor.Components.Get<Doom3Actor>() is { } monster ? monster.Team != 0
+		: actor.Components.Get<BaseNpc>() is { } npc && owner.IsValid() && npc.GetDisposition( owner ) == Disposition.Hostile;
 
 	/// <summary>
 	/// EnemyWithMostHealth (0x100104F0): of the actors whose enemy the owner is (its enemy list), the one with the most health.
-	/// Stand-in: NPCs hostile to the owner that see it.
+	/// The engine's NPCs have no such list: those hostile to the owner that see it.
 	/// </summary>
 	static GameObject EnemyWithMostHealth( Scene scene, GameObject owner )
 	{
@@ -129,9 +130,14 @@ public sealed partial class Doom3Projectile
 		float most = 0;
 		foreach ( var npc in scene.GetAllComponents<BaseNpc>() )
 		{
-			if ( npc.Health <= most || !IsEnemyOf( npc.GameObject, owner ) )
+			if ( npc.Health <= most || !IsActor( npc.GameObject ) || !IsEnemyOf( npc.GameObject, owner ) )
 				continue;
-			if ( npc.Senses is { } senses && !senses.VisibleHostiles.Any( x => x == owner || x.IsDescendant( owner ) || owner.IsDescendant( x ) ) )
+			if ( npc.Components.Get<Doom3Actor>() is { } monster )
+			{
+				if ( !IsAttacker( Doom3EntityEvents.ObjectOf( monster.Enemy ), owner ) )
+					continue;
+			}
+			else if ( npc.Senses is { } senses && !senses.VisibleHostiles.Any( x => x == owner || x.IsDescendant( owner ) || owner.IsDescendant( x ) ) )
 				continue;
 			best = npc.GameObject;
 			most = npc.Health;
@@ -140,8 +146,7 @@ public sealed partial class Doom3Projectile
 	}
 
 	/// <summary>
-	/// The guided GetSeekPos (0x1008B2D0) for an enemy: an actor's eye 12 units down; anything else its origin. Stand-in for
-	/// the eye: a Sandbox NPC's <c>EyePosition</c>.
+	/// The guided GetSeekPos (0x1008B2D0) for an enemy: an actor's eye 12 units down; anything else its origin.
 	/// </summary>
 	static Vector3 SeekPoint( GameObject enemy ) =>
 		enemy.Components.Get<BaseNpc>() is { } npc ? npc.EyePosition + Vector3.Down * 12 : enemy.WorldPosition;

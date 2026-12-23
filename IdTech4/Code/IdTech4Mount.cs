@@ -122,6 +122,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		AddModels( context );
 		AddSounds( context );
 		AddWeapons( context );
+		AddMonsters( context );
 		AddMaps( context );
 		AddHiddenFolders( context );
 
@@ -659,6 +660,18 @@ public abstract class IdTech4Mount : BaseGameMount
 		return projectile;
 	}
 
+	readonly Dictionary<string, DamageDescription> damages = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>A damageDef by its name, or null if there's none.</summary>
+	internal DamageDescription FindDamage( string name )
+	{
+		if ( string.IsNullOrWhiteSpace( name ) || Decls is null )
+			return null;
+		if ( !damages.TryGetValue( name, out var damage ) )
+			damages[name] = damage = WeaponDecls.ReadDamage( Decls, name );
+		return damage;
+	}
+
 	/// <summary>Every kind of ammo players carry (the <c>max_ammo_</c> keys of the player's entityDef).</summary>
 	internal IEnumerable<BaseAmmoResource> AmmoTypes() => AmmoNames.Select( FindAmmo ).Where( x => x is not null );
 
@@ -686,6 +699,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		spriteJoints.Clear();
 		guiScreens.Clear();
 		projectiles.Clear();
+		damages.Clear();
 		var slots = WeaponDecls.ReadSlots( Decls );
 		string ReadScript( string path ) => Files.Has( path ) ? Files.ReadText( path ) : null;
 		foreach ( var entity in WeaponDecls.Find( Decls ) )
@@ -737,6 +751,13 @@ public abstract class IdTech4Mount : BaseGameMount
 		}
 	}
 
+	/// <summary>The monsters for the spawn menu, which finds them by their tag; the other game's are listed by that game.</summary>
+	void AddMonsters( MountContext context )
+	{
+		foreach ( var entity in Decls.Entities.Values.Where( x => IsOwn( Decls.EntitySources.GetValueOrDefault( x.Name.ToLowerInvariant() ) ) && MonsterPrefabLoader.IsListed( this, x ) ) )
+			context.Add( ResourceType.PrefabFile, MonsterPrefabLoader.PathOf( entity.Name ), new MonsterPrefabLoader( entity.Name ) { Tags = { "npc" } } );
+	}
+
 	/// <summary>The prefab that an entity of the map is, if it's an item that's made into one: its path in the mount, or null.</summary>
 	internal string FindItemPrefab( string className )
 	{
@@ -748,6 +769,11 @@ public abstract class IdTech4Mount : BaseGameMount
 			&& GivesOneAmmo( entity ) && Decls.ValueOf( entity, "model" ) is { Length: > 0 }
 			? AmmoPrefabPath( className ) : null;
 	}
+
+	/// <summary>The prefab of the weapon that something a monster drops is (<c>moveable_item_pistol</c>), as its path in the mount, or null if it's none.</summary>
+	internal string FindDroppedWeapon( string className ) =>
+		Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is { } entity && Decls.ValueOf( entity, "spawnclass" ) == "idMoveableItem"
+			&& Decls.ValueOf( entity, "inv_weapon" ) is { Length: > 0 } weapon && weapons.ContainsKey( weapon ) ? WeaponPath( weapon ) : null;
 
 	/// <summary>
 	/// Whether an item gives one ammo type and nothing else, so the mount's ammo prefab of it gives what it does. Others
@@ -1164,6 +1190,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		builtMaterials.Clear();
 		weapons.Clear();
 		projectiles.Clear();
+		damages.Clear();
 		animationLengths.Clear();
 		animations.Clear();
 		Actors = new();

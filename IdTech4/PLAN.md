@@ -6576,6 +6576,159 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5c: monsters attack; zombies, imps and security zombies complete; spawn menu (2026-12-23; committed)
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3).
+
+- **Blows**: reach `TestMelee` 0x100b8fe0, `AttackMelee` 0x100b9280 (on skill 0 and 1 a blow that would kill a player misses, once in 5 s), `directDamage`
+  0x100b34d0, to a joint 0x100c2c70, from a joint 0x100c0350, what it hurt 0x100b3450.
+- **Touch attacks** of leaps and charges: `attackBegin` 0x100adc70, `attackEnd` 0x100adca0, tested after moving (0x100bae1f, 0x100bb644).
+- **Missiles**: in the hand 0x100c0150, muzzle 0x100b38f0, launch 0x100b84c0 (swept from its own box to the hand, a sway of its own for each
+  monster, held within its cone), aim 0x100b2f40, arcs 0x100c6bd0 and 0x100c63f0, flash 0x100b3a90.
+- **Tests**: `canHitEnemy` 0x100c2fb0, from a joint 0x100c3750, from an animation 0x100c3200, `entityInAttackCone` 0x100c0b90,
+  `testChargeAttack` 0x100c3bd0, `testAnimAttack` 0x100c1950. **Leaps**: `getJumpVelocity` 0x100c0930, `chargeAttack` 0x100c1160.
+- **Looking**: `lookAt` 0x100c20d0, `lookAtEnemy` 0x100c21c0, heads and shoulders 0x100b4340. A death leaves the turn alone (Killed
+  0x100bc640), so it eases back during a death animation; a ragdoll starts from the turned pose and takes over (0x10004950, 0x100d2d40).
+- **Drops**: `def_drops*` 0x100bc960. `DropItem` posts the removal of whatever it makes, weapons included (0x1004c743 to 0x1004c75a), after 300 s if no
+  time is given.
+- **Launches**: a projectile leaves straight along the aim at the length of its `velocity`, whose direction doesn't count (run: `projectile_grenade`,
+  "300 0 40", leaves at (0, 479.4, 0) after a short hold and (0, 908.0, 0) after a long one: 302.65 times 1.584 and 3).
+- A monster hurt by its own missile takes half.
+- Run: imp near and far, zombies with bare hands, a wrench and a pipe, security zombies with pistol, shotgun and machinegun; the player
+  standing and walking; skills 1 and 3, with armor; pain, the player's death, infighting.
+
+#### What was built
+
+- `Doom3Actor.Attack.cs`: blows, touch attacks, missiles, aiming, tests, leaps and charges. The missile in the hand is synced as the joint that holds it.
+- `Doom3Actor.Look.cs`: heads and shoulders turn to what a monster looks at, on every machine. While they do, the joints between the
+  ragdoll's parts are put where their animation has them: the engine draws those as the mesh has them once one bone is overridden.
+- `MonsterPrefabs.cs`: 39 monsters in the spawn menu (32 of Doom 3, 7 of Resurrection of Evil), with undo and cleanup. The list loads no models. Left out:
+  `monster_zombie_base` (no monster by itself), the chainsaw zombies (5d), classes that never turn, classes whose mesh wasn't shipped.
+- A monster's hit kicks the player's view (`idPlayer::Damage`, 0x1007533e). The kick runs on the hit player's own machine.
+- What a monster carries is dropped when it dies (weapons, wrench, flashlight, shield), and goes after 300 s unless it's taken, a spawn-menu monster's
+  too. A dropped weapon is an entity made at run time, with the mount's weapon prefab: the map's state saves it with the time it has left, and it goes with
+  its map at a level change.
+- The soul cube, its charging by kills and the BFG's beams work on monsters.
+- Shots pass `func_static` barriers made of `clip`; players and monsters are stopped.
+- Map state stays at version 7 with new optional values. 5, 6 and 7 are still read.
+
+**Where the game's rules were mapped onto s&box's:**
+- Damage goes through `IDamageable` with the monster as attacker, so Sandbox's kill feed and credit work.
+- Players' armor and skill go by the rules of Phase 4. `doom3_skill` counts for monsters too.
+- Knockback is a velocity on the player. Sandbox's friction ends the slide.
+- Engine NPCs can be hit, and are never kicked away like loose props.
+- For the soul cube, an engine NPC is an enemy if it's hostile. A Doom 3 monster is one by `team`.
+- A spawn-menu monster belongs to no map. It isn't in the map's state; Sandbox's save brings it back, and its script begins anew.
+
+#### Defects found while testing, fixed
+
+- Loading a save with a monster that had an enemy started the map over.
+- A spawn-menu monster in a Doom 3 map made the map's saved state unusable.
+- Older: after a level change, clients missed network objects whose number had been removed in the map before (1 to 3 of them).
+- A spawn-menu monster whose map is gone fell forever and went on shooting. It's removed below -262144.
+- Guards and hell knights stood with hips and legs in the mesh's pose while they looked aside (feet up to 9 and 38 units off).
+- One that died without a ragdoll kept its head turned for good.
+- Every script call of a monster made garbage. That halved the median garbage of a frame in a fight.
+
+#### Changes in play
+
+- Monsters attack players, hostile NPCs and, by accident, each other, in Doom 3's maps and outside them.
+- Shots go through the `clip` barriers above.
+- The BFG's beams and the soul cube find monsters.
+- Hits by monsters kick the player's view.
+- All projectiles leave straight along the aim at the length of their `velocity`, the player's too. Of the player's, in both games, only the thrown hand
+  grenade has one that isn't purely forward: it loses its upward part and is 0.9% faster, as in the game.
+
+#### Checked
+
+**On the final code** (sbox-public checkout, packaged game):
+
+- Build `--no-incremental`: 0 errors, 79 warnings (all CS1573). No shader changed.
+- Fights with god mode at up to 15 places a map: alphalabs1 (20 of the monsters attacked), mars_city2 (23), erebus1 (5, imps), erebus3 (18, zombies among
+  them). No exceptions and no script errors, only the missing natives below.
+- Against dhewm3 with a walking player: imp, zombie, pistol guard. First attacks at 2.27 s (game 2.25), 13.77 (13.75) and 1.65 (1.63). Later ones differ, as
+  the scripts choose at random.
+- Sounds of a monster against dhewm3 (imp, zombie, shotgun guard): the same ones, once each, at the same spacing.
+- Heads: the player 60 degrees to either side, the look turns by 60. A picture shows the head turned.
+- Look and death, host and client: killed while looking 60 degrees aside, the ragdoll takes all joints over within a frame; without a ragdoll the look eases
+  to 0 in about a second. Hidden and shown again, no joint stays behind. Pictures of a guard and a zombie looking aside, and the head on its joint in
+  every frame but the one it's spawned in.
+- Dropped weapons, a map's guard and a spawn-menu guard: taken away on time; one that's taken stays; a save loaded twice, and once after restarting s&box, has
+  each once, in place, with its time left; none in the next map; with `doom3_save_map 0` not saved. The client has them at the same places and can take
+  one. On flatgrass: dropped, removed, taken.
+- An attack of an imp, a zombie and a machinegun guard, and a save in the middle of an imp's throw loaded, after the last change.
+- Joints that don't look while one looks aside, the 7 of Resurrection of Evil: at most 0.03 units off their animation.
+- Ten of the player's weapons hurt a monster (fired as an NPC fires them, not by their scripts). Five kills charge the soul cube, which then killed an imp and healed the player. The BFG's beams hurt three
+  monsters at once.
+- 5b's senses, zombie and imp: from behind 46 and 48 tics after the alert (game, mount; zombie), round a corner within 6 tics.
+- A body goes after 30.1 s. On phobos3 a shot's trace passes a `clip` barrier and the player's box is stopped. A kick moves a crate, not an NPC.
+- Fresh game on flatgrass without Doom 3 content: nothing listed, no new profiler scope, no log line.
+- Saves: ball in hand, mid-blow and mid-leap go on where they were. Versions 5, 6 and 7 (5b's) load.
+- Host and 2 clients: an imp and a machinegun guard against a client, each attack, ball, flash, hit and sound once. 27 shots, 27 sounds. A late joiner in a
+  fight has the monster in place and in the right animation. A client's kill counts. A client's own spawn, a save loaded, two level changes and a
+  `path_corner` route are the same on all three. Network objects: 123, 185, 186 and 187, no difference.
+- Memory: eight loads in a row stay at 6.4 to 6.6 GB, managed heap 1.2 GB.
+
+The tours, the comparisons, 2 clients, memory and the older saves ran before looks and dropped weapons were changed last; the code they test is the same.
+
+**On earlier code of this package**, not repeated (the attack code hasn't changed since):
+
+- A thrown grenade against dhewm3: 479.4 and 908.0 units/s, both flat, as there. Its path runs 10 to 13 units behind the game's (1 to 1.5 tics) and starts
+  about 4 units lower (Sandbox's eyes are at 64, the game's at 68).
+- Joints that don't look, about 30 classes of Doom 3: at most 0.19 units and 0.5 degrees off.
+- Against dhewm3 with a standing player: times, distances, hit frames, damage. Fireball 3.15 s (3.13), 498 units/s, 11 damage; leap from 249 units (236); zombies 14 and
+  19; 7 pellets, bursts of 10. Skill 3 with armor: fireball 42 (33 health, 9 armor), leap 28, zombie 52. Pain breaking an attack, the player's
+  death, infighting: as there.
+- Pictures of an attack of each class.
+- Flatgrass: spawn, kills with Sandbox's USP and Doom 3's shotgun, credit, undo, copies, all drops picked up, a guard killing a scientist and
+  then the player. All 39 prefabs were built again on the final code.
+- A client's undo.
+- Twenty monsters fighting on alphalabs1: 1.95 ms a frame for all of them (95% under 2.7), CPU work 4.9 to 7.3-7.9 ms.
+  Garbage was measured again on the final code: median 12 KiB a frame (27 before the fix, 5 at rest), but the mean is still 31 with its peaks.
+
+#### Not checked, assumptions
+
+- `construct` and other maps with a navmesh of their own: not in the checkout.
+- d3xp's dll wasn't read for these rules. They are taken to be the base game's.
+- The view's kick by a monster's hit has no recorded check of its own, neither here nor against dhewm3.
+- Hurt triggers and falls of players weren't tried by themselves. A map's `trigger_hurt` did hurt players and monsters during the tests.
+- The charge and the arc of a missile with gravity: read and built, but none of the three families uses them.
+
+#### Open defects
+
+- Eyes don't turn in the head. That's a shader's work (`deform eyeBall`).
+- In a fight there is still garbage in every frame: ways, sounds, particles, network state.
+- Fireballs start up to about 5 units off the game's place. Thrown from inside a player's body, one starts past them; that only happened with a
+  player moved there by a script.
+- A hit slides the player about 45 units, not 28 (Sandbox's friction).
+- `clip` on movers and doors still stops shots.
+- What a monster dropped outside a Doom 3 map isn't in a save, as nothing holds a map's state there.
+- A client draws a new monster in the mesh's pose for its first frames (2 to 5 seen).
+- Spawn-menu monsters stay after a level change, and begin anew after a load, killed ones too. After a restart of s&box they come back at 0,0,0: the engine gives mount
+  prefabs new ids in each session, which affects all mounts.
+- Aiming a spawn at a thin wall puts it behind it (Sandbox's placement).
+- A late joiner may log "@liveN.vmat not found" once (older).
+- Copies log "Error loading ... .actor.ag_c". GoldSrc's do too.
+- No gibs, no blood over the view.
+
+#### Put to the user, not answered
+
+- Whether spawn-menu monsters should go when the level changes. They stay, as other spawned things do, until the user says otherwise.
+
+#### For later packages
+
+- 5d: chainsaw zombies (`setSmokeVisibility`), `setFlyOffset`, `setOwner`, `setAngularVelocity`, `getJointPos`, `getProjectileState`, `findActorsInBounds`,
+  `vagary_ChooseObjectToThrow`, `vagary_ThrowObjectAtEnemy`, `stopRagdoll`, `setDamageCap`, `sys.radiusDamage`; in RoE `randomTarget`. erebus1's flying forgottens have no
+  'teleport' animation.
+- 5e, 5f (characters, sentry, turret): `getHead`, `getTalkTarget`, `setTalkState`, `setTalkTarget`, `pushPointIntoAAS`, `becomeRagdoll`, `setSyncedAnimWeight`, `distanceToPoint`,
+  `closestEnemyToPoint`, `travelDistanceToEntity`, `travelDistanceBetweenPoints`, `nextEnemy`. Which package takes which is a guess.
+- 5g: the grabber on monsters.
+- The list of natives comes from a search of the scripts for names that the code doesn't have, plus what the tours logged.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings). It sent back three points: looks left over at death, the launch direction of the player's projectiles, and how long dropped weapons lie; all are settled above. It ran nothing in the game: the results are the subagent's.
+
 ### Package 5b: monsters notice, hear, find their way and walk (2026-12-23; committed)
 
 #### In the original
@@ -6697,7 +6850,6 @@ Read from base gamex86.dll unless marked as run (dhewm3).
 
 #### Open defects
 
-- `Doom3Actor.Kick` also pushes the engine's NPCs that have a moving body, which it shouldn't (found in review; 5c fixes it).
 - **Wandering monsters can run off a ledge** (maggots on alphalabs4, 176 and 192 units down). They look 48 units ahead, pick another way, and
   run on along their facing while they turn. dhewm3's maggot moves along its facing in turns too, but never came near that ledge in three runs, so whether
   the original's falls isn't known.
@@ -6878,8 +7030,10 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
 
 1. **5a, bodies, animation and life (done 2026-12-22).** Every `idAI` entity of a map is a `Doom3Monster`: the def's size and health, hidden and shown, activated; animation channels with blends, frame commands and the animation natives; its script object constructed and its states run; hurt (damage zones, pain), killed, ragdoll, burn-away; dormancy. They stand where they are and never see anyone.
 2. **5b, senses and movement (done 2026-12-23).** Finding enemies (sight, field of view, hearing, teams, the engine's dispositions), the navmesh, turning, root-motion walking, the `move*` natives, `idPathCorner` paths, `idCombatNode`, obstacles, monsters touching triggers and opening doors. Monsters come for the player and can't hurt them yet.
-3. **5c, attacks, and the first complete classes.** Melee, missiles (`create_missile` / `launch_missile`), attack cones and jumps, damage and skill scaling, monsters fighting each other. Zombies, imps and security zombies complete and compared with dhewm3; spawn-menu prefabs that fight on Sandbox's maps. The stand-ins for monsters in the soul cube, BFG and grabber become real.
-4. **5d, the rest of base Doom 3's monsters.** Trites, maggots, pinkies, wraiths, commandos, revenants, mancubi, hell knights, archviles, flyers (cacodemon, lost soul, cherub), turrets.
+3. **5c, attacks, and the first complete classes (done 2026-12-23).** Melee, missiles (`create_missile` / `launch_missile`), attack cones and jumps, damage and skill scaling, monsters fighting each other. Zombies, imps and security zombies complete and compared with dhewm3; spawn-menu prefabs that fight on Sandbox's maps. The stand-ins for monsters in the soul cube, BFG and grabber become real.
+4. **5d, the rest of base Doom 3's monsters,** split on 2026-12-23:
+   - **5d1, on the ground:** trites, maggots, pinkies, wraiths, both commandos, chainsaw zombies, revenants, mancubi, hell knights. Decides whether the big ones need a navmesh of their own.
+   - **5d2, the rest:** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters.** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses.** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
 7. **5g, Resurrection of Evil's.** Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.

@@ -180,11 +180,26 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 	int NextNumber( Doom3Entity world )
 	{
 		int floor = world.IsValid() && world.MapEntityCount > 0 ? world.MapEntityCount
-			: Math.Max( OutsideMapNumbers, Scene.GetAllComponents<Doom3Entity>().Select( x => x.Number ).DefaultIfEmpty( -1 ).Max() + 1 );
+			: Math.Max( OutsideMapNumbers, Scene.GetAllComponents<Doom3Entity>().Select( x => x.Number ).Where( x => x < OwnNumbers ).DefaultIfEmpty( -1 ).Max() + 1 );
 		int number = Math.Max( nextNumber, floor );
 		nextNumber = number + 1;
 		return number;
 	}
+
+	const int OwnNumbers = OutsideMapNumbers * 2;
+	int nextOwnNumber = OwnNumbers;
+
+	/// <summary>
+	/// A number for one that neither a map nor its scripts made, such as a monster from the spawn menu: past all of those,
+	/// which a save of the map has by their numbers.
+	/// </summary>
+	internal int NextOwnNumber() => nextOwnNumber++;
+
+	/// <summary>
+	/// Whether an entity has such a number. A save of the map leaves it out: the scene's own save has it, and what comes back
+	/// from that gets another number and begins anew.
+	/// </summary>
+	internal static bool IsOwn( Doom3Entity entity ) => entity.Number >= OwnNumbers;
 
 	/// <summary>
 	/// Build an entity made at run time on this machine: the host as it spawns it, a client from the host's record (once:

@@ -18,7 +18,7 @@ sealed class Doom3ScriptNames : IScriptStateNames
 		this.world = world;
 		this.system = system;
 		foreach ( var entity in world.Scene.Components.GetAll<Doom3Entity>( FindMode.EverythingInSelfAndDescendants ) )
-			if ( entity.Number >= 0 && !Doom3Entity.IsGone( entity.GameObject ) && system.WorldOf( entity.GameObject ) == world )
+			if ( entity.Number >= 0 && !Doom3Spawner.IsOwn( entity ) && !Doom3Entity.IsGone( entity.GameObject ) && system.WorldOf( entity.GameObject ) == world )
 				entities[entity.Number] = entity;
 	}
 
@@ -31,6 +31,8 @@ sealed class Doom3ScriptNames : IScriptStateNames
 	public int NumberOf( ScriptEntity entity ) =>
 		entity.Handler is Doom3PlayerScript player ? Doom3PlayerScript.SaveNumberBase + player.Slot
 		: entity.Handler is Doom3Entity owner && entities.GetValueOrDefault( owner.Number ) == owner ? owner.Number : -1;
+
+	public bool LeavesOut( ScriptEntity entity ) => entity?.Handler is Doom3Entity owner && Doom3Spawner.IsOwn( owner );
 
 	public ScriptEntity FindEntity( int number )
 	{
