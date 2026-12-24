@@ -20,7 +20,8 @@ namespace IdTech4;
 /// <para>
 /// Events answered: <c>getHealth</c> and <c>setHealth</c> (idEntity's, base gamex86.dll; <c>enableDamage</c> is only
 /// idMoveable's), the key events from the <c>player_doommarine</c> def (spawnclass <c>idPlayer</c>), origin, angles, view
-/// angles, velocity, <c>isPowerupActive</c>, <c>startSoundShader</c>, <c>giveInventoryItem</c> and
+/// angles, velocity, whose enemy the player is (<c>hasEnemies</c>, <c>nextEnemy</c>, <c>closestEnemyToPoint</c>),
+/// <c>isPowerupActive</c>, <c>startSoundShader</c>, <c>giveInventoryItem</c> and
 /// <c>removeInventoryItem</c>, and through the held weapon's script what weapon scripts
 /// ask of their owner. <c>remove</c>, <c>hide</c>, <c>show</c> and binding are ignored (no map script does them to the
 /// player; alphalabs3's crane checks the spawnclass before it removes). Anything else is left unanswered and counted under
@@ -147,6 +148,16 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 			}
 			case "getLinearVelocity":
 				c.Return( controller?.Velocity ?? Vector3.Zero );
+				return true;
+			// idActor's (0x10012090, 0x100120a0 and 0x10012170): whose enemy the player is, which characters who help them ask.
+			case "hasEnemies":
+				c.Return( Doom3Actors.Get( system.Scene )?.HasEnemies( Script ) == true );
+				return true;
+			case "nextEnemy":
+				c.Return( Doom3Actors.Get( system.Scene )?.NextEnemy( Script, c.Entity( 0 ) ) );
+				return true;
+			case "closestEnemyToPoint":
+				c.Return( Doom3Actors.Get( system.Scene )?.ClosestEnemy( Script, c.Vector( 0 ) ) );
 				return true;
 			// d3xp 0x1007A870; the mount's power numbers are the game's.
 			case "isPowerupActive":

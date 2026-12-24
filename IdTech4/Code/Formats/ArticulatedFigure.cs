@@ -110,6 +110,30 @@ public sealed class FigureBody
 		lexer.Expect( ")" );
 	}
 
+	/// <summary>
+	/// Where the body itself is with the model at rest, which is what a map's <c>body</c> keys tell of it: in its middle,
+	/// which a cone has a quarter of the way up from its base, its top being at the origin; and a bone's points along it.
+	/// </summary>
+	/// <param name="find">Finds where a joint is.</param>
+	/// <remarks>Read off the maps (see <see cref="PlacedFigure"/>): Rloleg's knee is 15.75 above its cone of 21 in all.</remarks>
+	public Transform Rest( Func<string, Vector3?> find )
+	{
+		var origin = Origin.ToPosition( find );
+		if ( Shape == FigureShape.Bone )
+		{
+			var along = (Max.ToPosition( find ) - Min.ToPosition( find )).Normal;
+			var side = new Vector3( -along.y, along.x, 0 ).Normal;
+			if ( side.IsNearlyZero() )
+				side = Vector3.Forward;
+			// Its x, y and z are side, across and along: forward is x, and up is z.
+			return new Transform( origin, Rotation.LookAt( side, along ) );
+		}
+		var rotation = Rotation.From( Angles.x, Angles.y, Angles.z );
+		if ( Shape == FigureShape.Cone )
+			origin += rotation * new Vector3( 0, 0, -0.75f * (Max.Value.z - Min.Value.z) );
+		return new Transform( origin, rotation );
+	}
+
 	/// <summary>The points of the shape's hull, in the model.</summary>
 	/// <param name="find">Finds where a joint is.</param>
 	public Vector3[] BuildHull( Func<string, Vector3?> find )

@@ -14,7 +14,9 @@ namespace IdTech4;
 /// </remarks>
 sealed class Doom3PostedEvents
 {
+	public const string ActivateSelf = "activate";
 	public const string ActivateTargets = "activateTargets";
+	public const string AnimationDone = "<AnimDone>";
 	public const string Explode = "<explode>";
 	public const string GotoFloor = "gotoFloor";
 	public const string ImmediateRemove = "<immediateremove>";
@@ -55,6 +57,8 @@ sealed class Doom3PostedEvents
 	/// <summary>Every event there is. One that isn't here is an error, when it runs and when it's put back from a save.</summary>
 	static readonly Dictionary<string, Handler[]> handlers = new( StringComparer.Ordinal )
 	{
+		[ActivateSelf] = [On<Doom3Entity>( ( entity, _ ) => entity.Activate( entity.GameObject ) )],
+		[AnimationDone] = [On<Doom3Animated>( ( animated, place ) => animated.Done( (int)place ) )],
 		[ActivateTargets] = [On<Doom3Entity>( ( entity, activator ) => entity.ActivateTargets( (GameObject)activator ) )],
 		[Explode] = [On<Doom3Damageable>( ( barrel, _ ) => barrel.ExplodeEvent() )],
 		[GotoFloor] = [On<Doom3Elevator>( ( elevator, floor ) => elevator.GotoFloor( (int)floor ) )],

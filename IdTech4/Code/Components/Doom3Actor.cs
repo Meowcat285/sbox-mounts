@@ -12,8 +12,8 @@ namespace IdTech4;
 /// <remarks>
 /// <para>From base gamex86.dll, each rule with its address where it's done here. dhewm3's traces of zombies and imps (idle,
 /// hit, killed, triggered) gave the order within a frame: the script's thread, the torso's, the legs', then frame commands.</para>
-/// <para>Whom it sees is in Doom3Actor.Senses.cs, where it goes in Doom3Actor.Move.cs, how it fights in Doom3Actor.Attack.cs
-/// and what it looks at in Doom3Actor.Look.cs.</para>
+/// <para>Whom it sees is in Doom3Actor.Senses.cs, where it goes in Doom3Actor.Move.cs, how it fights in Doom3Actor.Attack.cs,
+/// what it looks at in Doom3Actor.Look.cs and how it's talked to in Doom3Actor.Talk.cs.</para>
 /// </remarks>
 [Title( "Doom 3 Actor" ), Category( "Doom 3" ), Icon( "accessibility_new" )]
 public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Activatable, IDoom3Animated, IDoom3Saved
@@ -145,6 +145,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		SetUpMove();
 		SetUpAttack();
 		SetUpSmoke();
+		SetUpTalk();
 		// hide, teleport and trigger_anim have it wait to be triggered, unseen (0x100be1a0)
 		if ( scenes == 0 && !IsDead )
 		{

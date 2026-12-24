@@ -487,6 +487,16 @@ public abstract class IdTech4Mount : BaseGameMount
 		return (Count( "numFrames" ), Count( "frameRate" ));
 	} );
 
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyDictionary<string, string>> sequences = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// What the sequences of a mesh's model are called, by the paths of their animations, or null while its model hasn't
+	/// been loaded: every declaration with the mesh has its animations in it, and two can have one of the same name.
+	/// </summary>
+	internal IReadOnlyDictionary<string, string> SequencesOf( string mesh ) => mesh is null ? null : sequences.GetValueOrDefault( mesh );
+
+	internal void SetSequences( string mesh, IReadOnlyDictionary<string, string> names ) => sequences[mesh] = names;
+
 	/// <summary>Animations that were read and are still used: a model and what animates it (<see cref="ActorModel"/>) read the same ones.</summary>
 	readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<Md5Anim>> animations = new();
 

@@ -46,6 +46,9 @@ public sealed partial class Doom3Actor
 		if ( walks )
 			KeepWalk( state );
 		KeepAttack( state );
+		// Of a save from before anyone talked, as its keys have it.
+		TalkState = state.Value( "talkState", TalkState );
+		talkTarget = Known( state, "talksTo", talkTarget );
 
 		KeepScript( state );
 		KeepAnimations( state, "body", bodyAnimator );
@@ -221,11 +224,11 @@ public sealed partial class Doom3Actor
 		{
 			var playing = animator.Channels[channel];
 			var blends = state.List( $"{name}{channel}", playing == default ? null : Enumerable.Range( 0, ActorChannel.Count ).Select( x => playing[x] ),
-				x => new JsonArray( animator.ClipOf( x )?.Name ?? "", x.Start, x.End, x.FadeStart, x.FadeTime, x.From, x.To, x.IsCopy ),
+				x => new JsonArray( animator.ClipOf( x )?.Name ?? "", x.Start, x.End, x.FadeStart, x.FadeTime, x.From, x.To, x.IsCopy, x.Side ),
 				x => new ActorBlend
 				{
 					Clip = ClipCalled( animator, (string)x[0] ), Start = (int)x[1], End = (int)x[2], FadeStart = (int)x[3], FadeTime = (int)x[4],
-					From = (float)x[5], To = (float)x[6], IsCopy = (bool)x[7],
+					From = (float)x[5], To = (float)x[6], IsCopy = (bool)x[7], Side = x is JsonArray { Count: > 8 } ? (float)x[8] : 0,
 				} );
 			if ( !state.IsReading )
 				continue;

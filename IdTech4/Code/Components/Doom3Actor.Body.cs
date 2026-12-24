@@ -42,7 +42,7 @@ public sealed partial class Doom3Actor
 			return true;
 		if ( failed || Entity is not { } e || e.Game is not { } game || !Renderer.IsValid() )
 			return false;
-		bodyModel = ActorModel.Find( game, Key( "model" ), false, Doom3EntityEvents.Vector( Key( "offsetModel" ) ) );
+		bodyModel = ActorModel.Find( game, Key( "model" ), false, Doom3EntityEvents.Vector( Key( "offsetModel" ) ), Whole( "num_cinematics" ) > 0 );
 		if ( bodyModel is null )
 		{
 			failed = true;
@@ -55,6 +55,8 @@ public sealed partial class Doom3Actor
 			headParameters = Use( headModel, HeadRenderer );
 			shownHead = new ActorChannel[ActorAnimator.ChannelCount];
 			SetUpHead();
+			// A client who changes level builds it enabled, before it has its head
+			Doom3Actors.Get( Scene )?.Add( this );
 		}
 		hasGravity = Whole( "animate_z" ) == 0;
 		SetUpLean();
@@ -100,13 +102,32 @@ public sealed partial class Doom3Actor
 
 	bool IsShown => Entity is { IsHidden: false } && !IsDormant;
 
+	/// <summary>
+	/// Whether it's dormant and drawn as it stands. A machine that hasn't seen it awake, as a client who joins or one that
+	/// has just loaded a save, has to pose it once first: it may be in sight, as from behind a window.
+	/// </summary>
+	internal bool IsAtRest => IsDormant && (restingFrames >= RestAfter || Entity is not { IsHidden: false });
+
+	/// <summary>How many frames a dormant one's pose takes to be drawn, and what's on its joints to follow.</summary>
+	const int RestAfter = 4;
+	int restingFrames;
+	(ActorChannel, ActorChannel, ActorChannel) posedAs;
+
 	/// <summary>Its pose by the game's clock, on every machine, until it's dead: then its ragdoll has it, or it stays as it is.</summary>
 	bool IDoom3Animated.Animate( int time )
 	{
 		if ( !this.IsValid() || !Active || IsDead || failed )
 			return false;
-		if ( !SetUp() || !IsShown )
+		if ( !SetUp() || Entity is not { IsHidden: false } )
 			return true;
+		var plays = bodyAnimator?.Channels is { } own ? (own[ActorAnimator.All], own[ActorAnimator.Torso], own[ActorAnimator.Legs]) : (WholeChannel, TorsoChannel, LegsChannel);
+		if ( !IsDormant || posedAs != plays )
+			restingFrames = 0;
+		else if ( restingFrames < RestAfter )
+			restingFrames++;
+		if ( IsDormant && restingFrames > 0 )
+			return true;
+		posedAs = plays;
 		// The box stays square to the map as its owner turns, as the game's does.
 		if ( Hull.IsValid() && Hull.WorldRotation != Rotation.Identity )
 			Hull.WorldRotation = Rotation.Identity;
@@ -165,10 +186,11 @@ public sealed partial class Doom3Actor
 	// ---- Its head, a model of its own on a joint of the body (0x10013740)
 
 	/// <summary>
-	/// A joint of the head's that isn't where its own animation has it: which its parent is among these (-1 for one that's
-	/// where the mesh has it), where it is in that, and the body's joint it copies, if any.
+	/// A joint of the head's that isn't where its own animation has it: its parent (null for none), which that is among these
+	/// (-1 for one that's where the animation has it), and the body's joint it copies, if any: where that is on its own
+	/// parent, or in the world.
 	/// </summary>
-	sealed record HeadJoint( string Name, int Parent, Transform ParentPose, Transform Local, string CopiedFrom );
+	sealed record HeadJoint( string Name, string Parent, int ParentAt, string CopiedFrom, bool CopiesWorld );
 
 	readonly List<HeadJoint> headJoints = [];
 	Transform[] headPose;
@@ -176,33 +198,42 @@ public sealed partial class Doom3Actor
 	Rotation headJointRest;
 
 	/// <summary>
-	/// The joints that copy the body's (<c>copy_joint &lt;body's&gt;</c> names the head's, 0x1000e990), with all that's on them:
-	/// a zombie's neck and head turn with its body's.
+	/// The joints that copy the body's (<c>copy_joint &lt;body's&gt;</c> names the head's, 0x1000e990), and those between two of
+	/// them: a zombie's neck and head turn with its body's. What's on them (jaw, lips, lids) isn't among them, as the engine
+	/// has that follow with the head's own animation. <c>copy_joint_world</c> puts one where the body's is instead: the eyes
+	/// of a head on whose skeleton they aren't on the head's joint.
 	/// </summary>
 	void SetUpHead()
 	{
 		headJoint = Key( "head_joint" ) is { Length: > 0 } named ? named : DefaultHeadJoint;
 		headJointRest = bodyModel.JointOf( headJoint )?.Rotation ?? Rotation.Identity;
-		var copies = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
-		const string prefix = "copy_joint ";
-		foreach ( var key in Doom3EntityEvents.KeysOf( Entity ).Where( x => x.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ) )
+		var copies = new Dictionary<string, (string From, bool IsWorld)>( StringComparer.OrdinalIgnoreCase );
+		const string prefix = "copy_joint ", worldPrefix = "copy_joint_world ";
+		foreach ( var key in Doom3EntityEvents.KeysOf( Entity ) )
 		{
-			var from = key[prefix.Length..].Trim();
-			copies[Key( key ) is { Length: > 0 } to ? to : from] = from;
+			bool isWorld = key.StartsWith( worldPrefix, StringComparison.OrdinalIgnoreCase );
+			if ( !isWorld && !key.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			var from = key[(isWorld ? worldPrefix : prefix).Length..].Trim();
+			if ( bodyModel.JointOf( from ) is not null )
+				copies[Key( key ) is { Length: > 0 } to ? to : from] = (from, isWorld);
 		}
 		var joints = headModel.Mesh.Joints;
+		var hasCopies = new bool[joints.Count];
+		for ( int i = joints.Count - 1; i >= 0; i-- )
+			if ( (hasCopies[i] |= copies.ContainsKey( joints[i].Name )) && joints[i].Parent >= 0 )
+				hasCopies[joints[i].Parent] = true;
 		var places = new int[joints.Count];
 		for ( int i = 0; i < joints.Count; i++ )
 		{
 			var joint = joints[i];
 			int parent = joint.Parent < 0 ? -1 : places[joint.Parent];
-			var from = copies.GetValueOrDefault( joint.Name );
+			var (from, isWorld) = copies.GetValueOrDefault( joint.Name );
 			places[i] = -1;
-			if ( parent < 0 && from is null )
+			if ( from is null && (parent < 0 || !hasCopies[i]) )
 				continue;
 			places[i] = headJoints.Count;
-			var parentPose = joint.Parent < 0 ? global::Transform.Zero : joints[joint.Parent].Pose;
-			headJoints.Add( new HeadJoint( joint.Name, parent, parentPose, joint.Parent < 0 ? joint.Pose : parentPose.ToLocal( joint.Pose ), from ) );
+			headJoints.Add( new HeadJoint( joint.Name, joint.Parent < 0 ? null : joints[joint.Parent].Name, parent, from, isWorld ) );
 		}
 		headPose = new Transform[headJoints.Count];
 	}
@@ -210,17 +241,34 @@ public sealed partial class Doom3Actor
 	/// <summary>Puts the head on the body, on every machine once the body's joints are where they're drawn this frame.</summary>
 	internal void PlaceHead()
 	{
-		if ( headModel is null || !IsShown || !HeadRenderer.IsValid() || !Renderer.TryGetBoneTransform( headJoint, out var joint ) )
+		if ( headModel is null || IsAtRest || Entity is not { IsHidden: false } || !HeadRenderer.IsValid() || !Renderer.TryGetBoneTransform( headJoint, out var joint ) )
 			return;
-		HeadRenderer.WorldTransform = new Transform( joint.Position, joint.Rotation * headJointRest.Inverse );
+		var was = HeadRenderer.WorldTransform;
+		var now = new Transform( joint.Position, joint.Rotation * headJointRest.Inverse );
+		// Where its animation has them is told in the world, from where the model was.
 		for ( int i = 0; i < headJoints.Count; i++ )
 		{
 			var at = headJoints[i];
-			var local = at.CopiedFrom is { } from && Renderer.TryGetBoneTransformLocal( from, out var copied ) ? copied : at.Local;
-			headPose[i] = (at.Parent < 0 ? at.ParentPose : headPose[at.Parent]).ToWorld( local );
-			if ( HeadRenderer.Model.Bones.GetBone( at.Name ) is { } bone )
-				HeadRenderer.SetBoneTransform( bone, headPose[i] );
+			if ( at.CopiesWorld )
+			{
+				if ( Renderer.TryGetBoneTransform( at.CopiedFrom, out var place ) )
+					headPose[i] = now.ToLocal( place );
+				continue;
+			}
+			var parent = global::Transform.Zero;
+			if ( at.Parent is not null && HeadRenderer.TryGetBoneTransformAnimation( at.Parent, out var animatedParent ) )
+				parent = was.ToLocal( animatedParent );
+			var local = global::Transform.Zero;
+			if ( at.CopiedFrom is { } from )
+				Renderer.TryGetBoneTransformLocal( from, out local );
+			else if ( HeadRenderer.TryGetBoneTransformAnimation( at.Name, out var animated ) )
+				local = parent.ToLocal( was.ToLocal( animated ) );
+			headPose[i] = (at.ParentAt < 0 ? parent : headPose[at.ParentAt]).ToWorld( local );
 		}
+		HeadRenderer.WorldTransform = now;
+		for ( int i = 0; i < headJoints.Count; i++ )
+			if ( HeadRenderer.Model.Bones.GetBone( headJoints[i].Name ) is { } bone )
+				HeadRenderer.SetBoneTransform( bone, headPose[i] );
 	}
 
 	/// <summary>Whether it has a head to be placed each frame.</summary>

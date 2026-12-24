@@ -60,6 +60,7 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 	{
 		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var added = new HashSet<string>();
+		var sequences = new Dictionary<string, string>();
 		// Those that have the most are what it's mostly for.
 		foreach ( var (decl, animations) in decls.Select( x => (x, Host.Decls.Resolve( x ).Animations) ).OrderByDescending( x => x.Animations.Count ) )
 		{
@@ -77,6 +78,7 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 					var unique = paths.Count > 1 ? $"{name}_{i + 1}" : name;
 					if ( !names.Add( unique ) && !names.Add( unique = $"{decl.Name}_{unique}" ) )
 						continue;
+					sequences[paths[i]] = unique;
 
 					// The game moves whatever is animated by its origin, other than in scripted scenes.
 					bool isScene = paths[i].Contains( "/cinematics/" );
@@ -90,6 +92,7 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 				}
 			}
 		}
+		Host.SetSequences( path, sequences );
 	}
 
 	void AddFigure( ModelBuilder builder, Md5Mesh mesh )

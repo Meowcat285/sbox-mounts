@@ -107,6 +107,12 @@ public record struct ActorBlend
 	/// <summary>A copy of another channel's, whose frame commands are left to that one.</summary>
 	public bool IsCopy { get; set; }
 
+	/// <summary>
+	/// How much of another of the animation's files is mixed into its first: of the second as it is, of the third below 0.
+	/// Scripts only ever mix one of them in at a time.
+	/// </summary>
+	public float Side { get; set; }
+
 	public readonly float WeightAt( int now )
 	{
 		int since = now - FadeStart;
@@ -277,6 +283,21 @@ public sealed class ActorAnimator
 		SetWeight( ref mine, other.To, now, blendMs );
 		mine.IsCopy = true;
 		Channels[channel].Newest = mine;
+	}
+
+	/// <summary>
+	/// How much one of its files counts in a channel's newest animation (0x100d5b60). What the first one's told is left out:
+	/// it's what the others leave, as scripts give weights that make 1.
+	/// </summary>
+	public void SetSide( int channel, int file, float weight )
+	{
+		ref var c = ref Channels[channel];
+		float side = c.Newest.Side;
+		if ( file == 1 && (weight > 0 || side > 0) )
+			side = Math.Clamp( weight, 0, 1 );
+		else if ( file == 2 && (weight > 0 || side < 0) )
+			side = -Math.Clamp( weight, 0, 1 );
+		c.Newest = c.Newest with { Side = side };
 	}
 
 	/// <summary>

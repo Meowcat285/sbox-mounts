@@ -132,11 +132,13 @@ public enum AnimationFlags
 /// <summary>An animation of a model as it is after all that it's based on (see <see cref="Decls.ResolveActor"/>).</summary>
 /// <param name="Name">Its full name.</param>
 /// <param name="BaseName">Its name without the number at the end.</param>
-/// <param name="Path">Its first file. Others are played along with it, mixed by scripts, which the mount only does for how far one that turns has turned.</param>
+/// <param name="Path">Its first file.</param>
 /// <param name="Flags">How it plays.</param>
 /// <param name="Commands">What happens on its frames, in their order.</param>
-/// <param name="FarPath">The second file of one that turns, which turns further than the first; null for others.</param>
-public sealed record ActorAnimation( string Name, string BaseName, string Path, AnimationFlags Flags, IReadOnlyList<FrameCommand> Commands, string FarPath = null );
+/// <param name="FarPath">The second file of one that turns, which turns further than the first; null for others. Of the two the mount only mixes how far they have turned.</param>
+/// <param name="SidePaths">The other files of one that doesn't turn, which play along with the first and are mixed into it by scripts (<c>setSyncedAnimWeight</c>); null for one with no others.</param>
+public sealed record ActorAnimation( string Name, string BaseName, string Path, AnimationFlags Flags, IReadOnlyList<FrameCommand> Commands, string FarPath = null,
+	IReadOnlyList<string> SidePaths = null );
 
 /// <summary>
 /// Lists of joints as the game's model declarations and damage zones have them: names, each with <c>*</c> before it for
@@ -787,9 +789,14 @@ public sealed class Decls
 	public (IReadOnlyList<ActorAnimation> Animations, IReadOnlyList<(string Channel, string Joints)> Channels) ResolveActor( ModelDecl model )
 	{
 		var chain = ChainOf( model );
-		var animations = AnimationsOf( chain ).Select( x => new ActorAnimation( x.Name, ModelDecl.BaseName( x.Name ), x.Paths[0],
-			x.From.Flags.GetValueOrDefault( x.Name ), x.From.FrameCommands.TryGetValue( x.Name, out var commands ) ? commands.OrderBy( y => y.Frame ).ToArray() : [],
-			x.From.Flags.GetValueOrDefault( x.Name ).HasFlag( AnimationFlags.Turns ) && x.Paths.Count > 1 ? x.Paths[1] : null ) ).ToArray();
+		var animations = AnimationsOf( chain ).Select( x =>
+		{
+			var flags = x.From.Flags.GetValueOrDefault( x.Name );
+			bool turns = flags.HasFlag( AnimationFlags.Turns ), hasMore = x.Paths.Count > 1;
+			return new ActorAnimation( x.Name, ModelDecl.BaseName( x.Name ), x.Paths[0], flags,
+				x.From.FrameCommands.TryGetValue( x.Name, out var commands ) ? commands.OrderBy( y => y.Frame ).ToArray() : [],
+				turns && hasMore ? x.Paths[1] : null, !turns && hasMore ? [.. x.Paths.Skip( 1 )] : null );
+		} ).ToArray();
 		var channels = new List<(string Channel, string Joints)>();
 		foreach ( var decl in Enumerable.Reverse( chain ) )
 		{

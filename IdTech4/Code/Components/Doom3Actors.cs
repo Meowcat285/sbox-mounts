@@ -8,6 +8,7 @@ namespace IdTech4;
 interface IDoom3TouchedByActors
 {
 	BBox TouchedIn { get; }
+	bool Touches( BBox box ) => TouchedIn.Overlaps( box );
 	void TouchedBy( Doom3Actor actor );
 }
 
@@ -213,7 +214,7 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 		var box = actor.Bounds;
 		touchedNow.Clear();
 		foreach ( var volume in touched )
-			if ( volume.TouchedIn.Overlaps( box ) )
+			if ( volume.Touches( box ) )
 				touchedNow.Add( volume );
 		// Those first, as touching one may add or remove others.
 		foreach ( var volume in touchedNow )
@@ -265,6 +266,38 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 			woken.Activate( player.GameObject );
 	}
 
+	readonly List<(Doom3Actor Actor, PlayerController Player)> pushed = [];
+
+	/// <summary>Who walks into them, on the host: a player whose body is at one's box and who wants to go that way (0x10071480).</summary>
+	void Push()
+	{
+		const float Gap = 2;
+		pushed.Clear();
+		foreach ( var player in players )
+		{
+			if ( !player.IsValid() || player.WishVelocity.WithZ( 0 ) is not { LengthSquared: > 1 } wish )
+				continue;
+			var feet = player.WorldPosition;
+			float height = player.BodyHeight, reach = player.BodyRadius + Gap;
+			foreach ( var actor in actors )
+			{
+				if ( !actor.IsValid() || !actor.IsInTheWay )
+					continue;
+				var box = actor.Bounds;
+				if ( feet.z > box.Maxs.z || feet.z + height < box.Mins.z )
+					continue;
+				var toward = (box.ClosestPoint( feet ) - feet).WithZ( 0 );
+				if ( toward.LengthSquared <= reach * reach && Vector3.Dot( wish.Normal, toward.Normal ) > 0.1f )
+					pushed.Add( (actor, player) );
+			}
+		}
+		// Those first, as one that wakes may bring others or take them away.
+		foreach ( var (actor, player) in pushed )
+			if ( actor.IsValid() && player.IsValid() )
+				actor.PushedBy( player.GameObject );
+		pushed.Clear();
+	}
+
 	/// <summary>One game frame on the host.</summary>
 	internal void Think( int now, int previous, Action<string, Exception> failed )
 	{
@@ -275,6 +308,7 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 		UpdateAreas();
 		searches = 0;
 		Shine( now );
+		Push();
 		// From a copy: one may come or go as another thinks.
 		thinking.Clear();
 		thinking.AddRange( actors );
@@ -317,6 +351,21 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 			isPast |= one == after;
 		}
 		return null;
+	}
+
+	/// <summary>The one nearest to a place of those that have an entity for an enemy and aren't hidden (0x10010440), or null.</summary>
+	internal ScriptEntity ClosestEnemy( ScriptEntity of, Vector3 to )
+	{
+		ScriptEntity closest = null;
+		float nearest = float.MaxValue;
+		foreach ( var actor in actors )
+		{
+			if ( !actor.IsValid() || actor.IsDead || actor.Enemy != of || actor.WorldPosition.Distance( to ) is var distance && distance >= nearest
+				|| actor.Components.Get<Doom3Entity>() is not { IsHidden: false } one )
+				continue;
+			(closest, nearest) = (one.Script, distance);
+		}
+		return closest;
 	}
 
 	/// <summary>What's bound to an actor's joints.</summary>
@@ -502,7 +551,7 @@ public sealed class Doom3JointFollower : Component
 
 	internal void Place()
 	{
-		if ( MasterNumber >= 0 && IsProxy || actor.IsValid() && actor.IsDormant || Space() is not { } space )
+		if ( MasterNumber >= 0 && IsProxy || actor.IsValid() && actor.IsAtRest || Space() is not { } space )
 			return;
 		var at = space.ToWorld( Offset );
 		if ( Components.Get<Doom3BindPosition>() is { } kept )

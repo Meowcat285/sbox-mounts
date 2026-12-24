@@ -29,7 +29,8 @@ public sealed partial class Doom3Actor
 			return false;
 		// Outside of its own thinking the animations it's given start with the frame being run.
 		script.Now = Scripts.EventTime;
-		bool answered = script.TryCall( ref c ) || TryCall( ref c ) || TryCallSenses( ref c ) || TryCallMove( ref c ) || TryCallAttack( ref c ) || TryCallLook( ref c );
+		bool answered = script.TryCall( ref c ) || TryCall( ref c ) || TryCallSenses( ref c ) || TryCallMove( ref c ) || TryCallAttack( ref c ) || TryCallLook( ref c )
+			|| TryCallTalk( ref c );
 		// While it thinks this is done once, at the end.
 		if ( answered && lastThink != script.Now )
 			Publish();
@@ -316,15 +317,6 @@ public sealed partial class Doom3Actor
 		var argument = command.Arguments.Count > 0 ? command.Arguments[0] : "";
 		switch ( command.Command )
 		{
-			case "sound": PlaySound( argument, 0 ); break;
-			case "sound_voice": PlaySound( argument, 1 ); break;
-			case "sound_voice2": PlaySound( argument, 2 ); break;
-			case "sound_body": PlaySound( argument, 3 ); break;
-			case "sound_body2": PlaySound( argument, 4 ); break;
-			case "sound_body3": PlaySound( argument, 5 ); break;
-			case "sound_weapon": PlaySound( argument, 6 ); break;
-			case "sound_item": PlaySound( argument, 7 ); break;
-			case "sound_global": PlaySound( argument, 0, SoundFlags.Global ); break;
 			// 0x100b3e10: not a dead one, and with nobody to fight not one with no_idle_chatter.
 			case "sound_chatter":
 				if ( !IsDead && (enemy is not null || Whole( "no_idle_chatter" ) == 0) )
@@ -333,23 +325,8 @@ public sealed partial class Doom3Actor
 			case "footstep" or "leftfoot" or "rightfoot":
 				Footstep();
 				break;
-			case "fx":
-				Doom3Fx.StartFx( Entity, argument );
-				break;
 			case "skin":
 				SetSkin( argument.Equals( "none", StringComparison.OrdinalIgnoreCase ) ? "" : argument );
-				break;
-			// Whoever it's named, activated by this one.
-			case "trigger":
-				Doom3Entity.Activate( Scene, argument, GameObject, triggerGuis: true, signal: true );
-				break;
-			// A function of the scripts, given this one as its argument; a method of its script object.
-			case "call":
-			case "object_call":
-				CallFromFrame( argument, command.Command == "object_call" );
-				break;
-			case "event":
-				CallEvent( argument );
 				break;
 			case "enablegravity": hasGravity = true; break;
 			case "disablegravity": hasGravity = false; break;
@@ -371,42 +348,11 @@ public sealed partial class Doom3Actor
 			case "jump": SetFlag( "AI_JUMP", true ); break;
 			case "enableeyefocus": movesEyes = true; break;
 			case "disableeyefocus": movesEyes = false; break;
+			default: Doom3FrameCommands.Run( Entity, command ); break;
 		}
 	}
 
-	void CallFromFrame( string name, bool isMethod )
-	{
-		var runtime = Scripts.RuntimeFor( Entity );
-		var function = isMethod ? script.Entity.ObjectType?.FindMethod( name ) : runtime.Program.FindFunction( name );
-		if ( function is null )
-		{
-			Log.Warning( $"Doom 3: Function '{name}' not found on entity '{Entity.EntityName}' for a frame command" );
-			return;
-		}
-		ScriptValue[] arguments = !isMethod && function.Parameters.Length > 0 ? [ScriptValue.FromEntity( script.Entity )] : [];
-		runtime.Call( function, isMethod ? script.Entity : null, arguments, Scripts.WorldOf( GameObject ) );
-	}
-
-	void CallEvent( string name )
-	{
-		var runtime = Scripts.RuntimeFor( Entity );
-		if ( runtime.Program.FindEvent( name ) is not { Parameters.Length: 0 } found )
-			return;
-		var call = new ScriptCall { Runtime = runtime, Event = found, Target = script.Entity };
-		((IScriptEventHandler)Entity).TryCall( ref call );
-	}
-
-	/// <summary>A sound shader, or the one that a <c>snd_*</c> key of its own names.</summary>
-	void PlaySound( string name, int channel, SoundFlags flags = SoundFlags.None )
-	{
-		if ( name.StartsWith( "snd_", StringComparison.OrdinalIgnoreCase ) )
-		{
-			if ( Key( name ) is not { Length: > 0 } shader )
-				return;
-			name = shader;
-		}
-		Doom3SoundEmitter.For( Entity )?.StartShader( name, channel, flags );
-	}
+	void PlaySound( string name, int channel ) => Doom3FrameCommands.PlaySound( Entity, name, channel );
 
 	/// <summary>0x10010cb0: by what it stands on, else <c>snd_footstep</c>.</summary>
 	void Footstep()

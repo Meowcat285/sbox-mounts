@@ -114,7 +114,7 @@ public sealed class Doom3GuiFocus : GameObjectSystem<Doom3GuiFocus>, Component.I
 	/// <summary>The GUI the local player has focused, if any.</summary>
 	public Doom3Gui Focused => focused;
 
-	PlayerController LocalPlayer()
+	internal PlayerController LocalPlayer()
 	{
 		if ( player.IsValid() && !player.IsProxy )
 			return player;

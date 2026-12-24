@@ -156,6 +156,9 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		public int Number;
 		public Doom3Entity Entity;
 
+		/// <summary>The one that had the number last, though it may have gone since.</summary>
+		public Doom3Entity Last;
+
 		/// <summary>Its func_mover or door, which moves in the scripts' frames rather than on fixed updates, if it is one.</summary>
 		public IDoom3Physics Mover;
 
@@ -428,10 +431,10 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		var go = entity.GameObject;
 		// The next map's network objects come to a client while its last map is still here, whose entities have the same
 		// numbers. The engine takes a removed network object away itself, so one that comes under a removed number, or one
-		// that another still has, is such an object, and what's known of that number isn't about it.
-		if ( !IsAuthority && !Scene.IsEditor && (t.Removed || t.Entity.IsValid() && t.Entity != entity) && IsNetworked( go ) )
+		// that another has or had, is such an object, and what's known of that number isn't about it.
+		if ( !IsAuthority && !Scene.IsEditor && (t.Removed || t.Last is not null && t.Last != entity) && IsNetworked( go ) )
 			tracked[entity.Number] = t = new Tracked { Number = entity.Number };
-		t.Entity = entity;
+		t.Entity = t.Last = entity;
 		// Its own flag, which the map gives what never moves: IsStatic is also true under a static parent, and a
 		// MapInstance's object may be static.
 		t.Turns = entity.Components.Get<Doom3Rotating>() is not null;
@@ -1619,8 +1622,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 						if ( t.Entity.IsValid() )
 						{
 							(t.Entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
-							if ( key.Equals( "anim", StringComparison.OrdinalIgnoreCase ) )
-								t.Entity.SetAnimation( !full );
+							if ( key == Doom3Animated.StateKey )
+								t.Entity.Components.Get<Doom3Animated>()?.Apply();
 						}
 						break;
 					}
@@ -1765,8 +1768,8 @@ public sealed class Doom3EntitySync : GameObjectSystem<Doom3EntitySync>
 		if ( t.SetKeys is not null )
 			foreach ( var (key, value) in t.SetKeys )
 				(t.Entity.Keys ??= new( StringComparer.OrdinalIgnoreCase ))[key] = value;
-		if ( t.SetKeys?.ContainsKey( "anim" ) == true )
-			t.Entity.SetAnimation( false );
+		if ( t.SetKeys?.ContainsKey( Doom3Animated.StateKey ) == true )
+			t.Entity.Components.Get<Doom3Animated>()?.Apply();
 		if ( t.HasTarget )
 			MoveTo( t, true );
 		if ( t.Hidden >= 0 )

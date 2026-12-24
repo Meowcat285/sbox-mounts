@@ -27,6 +27,8 @@ namespace IdTech4;
 /// carry (<c>invPickup</c>), PDAs, video disks, emails and security (GivePDA 0x10082410 and the rest, see
 /// <see cref="Doom3Progression"/>). Opening the PDA takes the icons for a new PDA and video away (TogglePDA 0x1007b690).</item>
 /// <item>Audio logs (<c>audioLogUp</c>, <c>audioLogDown</c>), which go on with the PDA closed (<see cref="Doom3Pda"/>).</item>
+/// <item>Characters' names (UpdateFocus 0x10071fec): <c>npc</c> and <c>showNPC</c>, or <c>hideNPC</c> once the player looks
+/// away (<see cref="Doom3Talk"/>). Resurrection of Evil's also has what can be done, <c>npc_action</c> (d3xp 0x1007ee40).</item>
 /// </list>
 /// Map events and what's found for the session reach every machine (the host broadcasts them), and each machine's notice is
 /// its own player's: their movement and attack close it. A player's air is theirs, and so are the names of the health,
@@ -47,7 +49,8 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 
 	/// <summary>
 	/// The windows drawn that are always visible, and see-through but while a timeline runs (see <see cref="Raise"/>): an item
-	/// to carry, the names of what's picked up, and the boxes and texts of a new PDA, email, security and video.
+	/// to carry, the names of what's picked up, the boxes and texts of a new PDA, email, security and video, and whom the
+	/// player looks at.
 	/// </summary>
 	static readonly string[] DrawnWhileBusy =
 	[
@@ -55,6 +58,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		"PDABox1", "PDABox2", "PDABox1alt", "PDABox2alt", "PDABox3", "PDABox4", "PDABox5", "PDANameDone", "PDANewMail",
 		"PDAName1a", "PDAName1", "PDAName2a", "PDAName2", "PDAName3a", "PDAName3",
 		"VidBox1", "VidBox2", "VidBox3", "VidBox4", "VidNameDone", "VidName1a", "VidName1",
+		"NPCName2a", "NPCName2", "NPCName1a", "NPCName1",
 	];
 
 	/// <summary>The windows that only run the notices' timelines (the named events reset them), which are run but not drawn.</summary>
@@ -106,7 +110,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 	RealTimeUntil busy;
 
 	// The notices' state, each the local player's (the game's idPlayer +0x1CD8 and +0x1CD9).
-	bool tipUp, objectiveUp, airShown;
+	bool tipUp, objectiveUp, airShown, characterShown;
 	int airPercent = -1;
 	bool airEventAgain;
 	/// <summary>A watch for the player's moving away: from when (game time, ms) it takes their place, then looks every 100 ms.</summary>
@@ -193,6 +197,8 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 
 	bool AnythingShown()
 	{
+		if ( characterShown )
+			return true;
 		foreach ( var window in showing )
 			if ( window.Visible[0] != 0 )
 				return true;
@@ -266,7 +272,7 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 		failed = false;
 		world = null;
 		mount = null;
-		tipUp = objectiveUp = airShown = false;
+		tipUp = objectiveUp = airShown = characterShown = false;
 		airPercent = -1;
 		airEventAgain = false;
 		tipWatch = objectiveWatch = null;
@@ -658,6 +664,17 @@ public sealed class Doom3Hud : GameObjectSystem<Doom3Hud>
 			return;
 		Raise( "pdaPickupHide" );
 		Raise( "videoPickupHide" );
+	}
+
+	/// <summary>The name of the character that the player looks at now, or null for none.</summary>
+	internal void ShowCharacter( string name )
+	{
+		if ( name is null ? gui is null : Ready() is null )
+			return;
+		characterShown = name is not null;
+		gui.State.Set( "npc", name ?? "" );
+		gui.State.Set( "npc_action", name is null ? "" : mount.Localize( "#str_02036" ) );
+		Raise( characterShown ? "showNPC" : "hideNPC" );
 	}
 
 	/// <summary>An audio log started or stopped playing.</summary>

@@ -189,17 +189,19 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>The corners of a way from where it stands that there's room for it on.</summary>
-	Doom3Navigation.Answer FindWayTo( Vector3 to, List<Vector3> corners )
+	Doom3Navigation.Answer FindWayTo( Vector3 to, List<Vector3> corners ) =>
+		moveType == MoveType.Fly && Doom3Navigation.Get( Scene ) is { } navigation ? FindFlight( navigation, to, corners ) : FindWay( WorldPosition, to, corners );
+
+	/// <summary>The same from anywhere on a floor.</summary>
+	Doom3Navigation.Answer FindWay( Vector3 from, Vector3 to, List<Vector3> corners )
 	{
 		if ( Doom3Navigation.Get( Scene ) is not { } navigation )
 			return Doom3Navigation.Answer.NoMesh;
-		if ( moveType == MoveType.Fly )
-			return FindFlight( navigation, to, corners );
 		if ( navigation.AreasOf( areasName ) is { } areas )
-			return navigation.Find( areas, Box.Maxs.x, WorldPosition, to, corners );
-		var answer = navigation.Find( WorldPosition, to, corners );
+			return navigation.Find( areas, Box.Maxs.x, from, to, corners );
+		var answer = navigation.Find( from, to, corners );
 		if ( answer == Doom3Navigation.Answer.Way )
-			navigation.MakeRoom( WorldPosition, corners, Box.Maxs.x );
+			navigation.MakeRoom( from, corners, Box.Maxs.x );
 		return answer;
 	}
 
@@ -219,9 +221,13 @@ public sealed partial class Doom3Actor
 			return null;
 		if ( answer == Doom3Navigation.Answer.NoMesh )
 			return WorldPosition.Distance( to );
+		return LengthOf( WorldPosition, triedWay );
+	}
+
+	static float LengthOf( Vector3 from, List<Vector3> corners )
+	{
 		float length = 0;
-		var from = WorldPosition;
-		foreach ( var corner in triedWay )
+		foreach ( var corner in corners )
 		{
 			length += from.Distance( corner );
 			from = corner;

@@ -1498,12 +1498,34 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return trigger;
 	}
 
-	/// <summary>A trigger collider over the box of a trigger's brushes, if it has any.</summary>
+	/// <summary>
+	/// A trigger collider for each of a trigger's brushes, if it has any: the game touches it where they are, not between
+	/// them (dhewm3: mars_city1's <c>stepontrigger</c> is two squares, and standing between them does nothing).
+	/// </summary>
 	void AddTriggerBox( GameObject go, string brushModel )
 	{
-		if ( brushModel is not null && collision?.Models.GetValueOrDefault( brushModel ) is { Count: > 0 } polygons )
+		if ( brushModel is null || collision?.Models.GetValueOrDefault( brushModel ) is not { Count: > 0 } polygons )
+			return;
+		if ( collision.Pieces.GetValueOrDefault( brushModel ) is not { } brushes )
 		{
-			var box = BBox.FromPoints( polygons.SelectMany( x => x.Points ) );
+			AddBox( BBox.FromPoints( polygons.SelectMany( x => x.Points ) ) );
+			return;
+		}
+		foreach ( var brush in brushes )
+		{
+			if ( brush.Planes.All( x => MathF.Abs( x.Normal.x ) + MathF.Abs( x.Normal.y ) + MathF.Abs( x.Normal.z ) < 1.001f ) )
+			{
+				AddBox( brush.Bounds );
+				continue;
+			}
+			var hull = go.AddComponent<HullCollider>();
+			hull.Type = HullCollider.PrimitiveType.Points;
+			hull.Points = brush.Corners();
+			hull.IsTrigger = true;
+		}
+
+		void AddBox( BBox box )
+		{
 			var collider = go.AddComponent<BoxCollider>();
 			collider.Center = box.Center;
 			collider.Scale = box.Size;
@@ -1940,10 +1962,46 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		return new Transform( middle, rotation, new Vector3( 1, across.Length / unitsAcross, down.Length / unitsDown ) );
 	}
 
+	/// <summary>
+	/// A corpse, gib or lamp that lies or hangs as the map's <c>body</c> keys have it (<see cref="PlacedFigure"/>), with its
+	/// head if that's a model of its own (idAFEntity_WithAttachedHead: <c>def_head</c> on <c>head_joint</c>). The game's rest
+	/// until something hits them; here they're scenery that stays as it is. Null for one that has no such keys.
+	/// </summary>
+	GameObject AddPlacedFigure( MapEntity entity, string path, string name, Func<string, string> value )
+	{
+		if ( value( "articulatedFigure" ) is not { Length: > 0 } figureName || !Decls.Models.TryGetValue( name.ToLowerInvariant(), out var decl )
+			|| !Decls.Figures.TryGetValue( System.IO.Path.GetFileNameWithoutExtension( figureName ).ToLowerInvariant(), out var figure )
+			|| SkinnedMeshOf( path ) is not { } mesh || PlacedFigure.Joints( mount, entity, mesh, figure, decl ) is not { } joints )
+			return null;
+
+		var go = Place( entity, false );
+		var space = go.WorldTransform;
+		SkinDecl Skin( string skin, string model ) => SkinOf( skin, model ) is { Length: > 0 } worn ? Decls.Skins.GetValueOrDefault( DeclName.Normalize( worn ) ) : null;
+		var surfaces = PlacedFigure.Bend( mesh, joints.Select( x => space.ToLocal( x ) ).ToArray(), Skin( value( "skin" ), name ) ).ToList();
+
+		if ( value( "def_head" ) is { Length: > 0 } headModel && FindModel( headModel ) is { IsSkinned: true } headFound && SkinnedMeshOf( headFound.Path ) is { } head
+			&& mesh.Joints.ToList().FindIndex( x => x.Name.Equals( value( "head_joint" ), StringComparison.OrdinalIgnoreCase ) ) is >= 0 and var neck )
+		{
+			// As a living one's is put on it (Doom3Actor.PlaceHead).
+			var at = space.ToLocal( new Transform( joints[neck].Position, joints[neck].Rotation * mesh.Joints[neck].Pose.Rotation.Inverse ) );
+			surfaces.AddRange( PlacedFigure.Bend( head, head.Joints.Select( x => at.ToWorld( x.Pose ) ).ToArray(), Skin( null, headModel ) ) );
+		}
+
+		if ( BuildModel( $"{prefix}/figure_{entity.Name}", surfaces, null ) is not { } model )
+			return go;
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = model;
+		BakeParms( entity, go, renderer );
+		renderer.RenderType = ShadowsOf( mount, renderer, value( "noshadows" ), false );
+		return go;
+	}
+
 	GameObject AddModelEntity( MapEntity entity, string name, Func<string, string> value )
 	{
 		if ( FindModel( name ) is not { } found )
 			return null;
+		if ( found.IsSkinned && AddPlacedFigure( entity, found.Path, name, value ) is { } figure )
+			return figure;
 		var model = Model.Load( $"mount://{mount.Ident}/{found.Path}.vmdl" );
 		if ( model is null || model.IsError )
 			return null;
@@ -1984,11 +2042,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var skinned = go.AddComponent<SkinnedModelRenderer>();
 			skinned.Model = model;
 			skinned.UseAnimGraph = false;
-			if ( model.AnimationNames.FirstOrDefault( x => x.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ) is { } idle )
+			if ( spawnClass == "idAnimated" )
+				go.AddComponent<Doom3Animated>();
+			else if ( model.AnimationNames.FirstOrDefault( x => x.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ) is { } idle )
 				skinned.Sequence.Name = idle;
-			else if ( spawnClass == "idAnimated" && value( "anim" ) is { Length: > 0 } pose && IsPose( value( "model" ), pose )
-				&& model.AnimationNames.FirstOrDefault( x => x.Equals( pose, StringComparison.OrdinalIgnoreCase ) ) is { } held )
-				skinned.Sequence.Name = held;
 			renderer = skinned;
 		}
 		else
@@ -2012,7 +2069,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		if ( isActor && SkinnedMeshOf( found.Path ) is { } actorMesh )
 		{
-			AddActor( entity, go, (SkinnedModelRenderer)renderer, value );
+			AddActor( entity, go, (SkinnedModelRenderer)renderer, actorMesh, value );
 			actors[go] = (actorMesh, found.Offset + (new MapEntity( new() { ["offset"] = value( "offsetModel" ) ?? "" } ).Vector( "offset" ) ?? Vector3.Zero));
 			return go;
 		}
@@ -2060,7 +2117,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	/// <c>mins</c> and <c>maxs</c>), what's hit of it, its head if that's a model of its own (<c>def_head</c>), and what it
 	/// carries (<c>def_attach*</c>, base gamex86.dll 0x10014800).
 	/// </summary>
-	void AddActor( MapEntity entity, GameObject go, SkinnedModelRenderer renderer, Func<string, string> value )
+	void AddActor( MapEntity entity, GameObject go, SkinnedModelRenderer renderer, Md5Mesh mesh, Func<string, string> value )
 	{
 		go.Tags.Add( "npc", Doom3Actor.Tag );
 		// Its actor has it animated, once it's there.
@@ -2082,6 +2139,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( value( "def_head" ) is { Length: > 0 } headModel && AddPart( "head", headModel, null ) is SkinnedModelRenderer head )
 			actor.HeadRenderer = head;
 
+		Transform[] attachPose = null;
 		var def = Decls.Entities.GetValueOrDefault( entity.ClassName.ToLowerInvariant() );
 		foreach ( var key in (def is null ? [] : Decls.KeysOf( def )).Concat( entity.Values.Keys ).Distinct( StringComparer.OrdinalIgnoreCase )
 			.Where( x => x.StartsWith( "def_attach", StringComparison.OrdinalIgnoreCase ) ).ToArray() )
@@ -2093,7 +2151,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			var angles = place.Vector( "angles" ) ?? Vector3.Zero;
 			var follower = drawn.GameObject.AddComponent<Doom3JointFollower>();
 			follower.Joint = Decls.ValueOf( part, "joint" );
-			follower.Offset = new Transform( place.Origin, Rotation.From( angles.x, angles.y, angles.z ) );
+			// "origin" is along the actor's axes, not the joint's (0x10014b02), from where the joint is as it's attached: in
+			// AttachPose's first frame, which the game has just put it in (0x100154d5). From then on it's kept so on the joint
+			// (0x10021ba0).
+			attachPose ??= PoseOf( mesh, value( "model" ), AttachPose );
+			int joint = mesh.Joints.TakeWhile( x => !x.Name.Equals( follower.Joint, StringComparison.OrdinalIgnoreCase ) ).Count();
+			var turn = joint < attachPose.Length ? attachPose[joint].Rotation : Rotation.Identity;
+			follower.Offset = new Transform( turn.Inverse * place.Origin, Rotation.From( angles.x, angles.y, angles.z ) );
 			follower.GoesAtDeath = Flag( Decls.ValueOf( part, "remove" ) );
 		}
 
@@ -2117,21 +2181,36 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		}
 	}
 
+	/// <summary>What the game puts monsters and characters in before it attaches what they carry.</summary>
+	const string AttachPose = "ik_pose";
+
+	/// <summary>Where a mesh's joints are in the first frame of a model's animation, or as the mesh has them if it hasn't got it.</summary>
+	Transform[] PoseOf( Md5Mesh mesh, string model, string animation )
+	{
+		var path = Decls.Models.GetValueOrDefault( model?.ToLowerInvariant() ?? "" ) is { } decl
+			? Decls.Resolve( decl ).Animations.Where( x => x.Name == animation ).SelectMany( x => x.Paths ).FirstOrDefault() : null;
+		return path is not null && mount.ReadAnimation( path, mesh ) is { } read
+			? Md5Anim.ToModel( read.ReadFrame( 0 ), x => mesh.Joints[x].Parent ) : mesh.Joints.Select( x => x.Pose ).ToArray();
+	}
+
 	static BBox ActorBox( Func<string, string> value )
 	{
 		var keys = new MapEntity( new() { ["size"] = value( "size" ) ?? "", ["mins"] = value( "mins" ) ?? "", ["maxs"] = value( "maxs" ) ?? "" } );
-		return keys.Vector( "size" ) is { } size && !size.IsNearlyZero() ? new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) )
+		return keys.Vector( "size" ) is { } size ? new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) )
 			: keys.Vector( "mins" ) is { } mins && keys.Vector( "maxs" ) is { } maxs ? new BBox( mins, maxs )
 			: new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 64 ) );
 	}
 
-	/// <summary>The box that an actor stands and stops others with.</summary>
+	/// <summary>
+	/// The box that an actor stands and stops others with. A <c>size</c> of "0 0 0" is one without a size in the game too
+	/// (0x100db213), for those who stand in others or in furniture; a collider can't be, so it's the smallest that's sound.
+	/// </summary>
 	internal static BoxCollider AddHull( GameObject go, Func<string, string> value )
 	{
 		var box = ActorBox( value );
 		var collider = go.AddComponent<BoxCollider>();
-		collider.Center = box.Center;
-		collider.Scale = box.Size;
+		collider.Scale = box.Size.ComponentMax( Vector3.One );
+		collider.Center = box.Center.WithZ( box.Mins.z + collider.Scale.z * 0.5f );
 		collider.Surface = Surface.FindByName( "flesh" );
 		return collider;
 	}
@@ -2158,16 +2237,6 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var name = className.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ? className[prefix.Length..] : className;
 		return string.Join( ' ', name.Split( '_', StringSplitOptions.RemoveEmptyEntries ).Select( x => char.ToUpperInvariant( x[0] ) + x[1..] ) );
 	}
-
-	/// <summary>
-	/// Whether a model's animation is a single frame, which is how RoE's power cell generators stand open or closed until a
-	/// script animates them (<see cref="Doom3Entity.SetAnimation"/>). Longer ones aren't played: when the game starts, repeats
-	/// and ends those of an idAnimated is its class's own logic, which the mount doesn't have.
-	/// </summary>
-	bool IsPose( string model, string animation ) =>
-		Decls.Models.GetValueOrDefault( model?.ToLowerInvariant() ?? "" ) is { } decl
-		&& Decls.Resolve( decl ).Animations.FirstOrDefault( x => x.Name.Equals( animation, StringComparison.OrdinalIgnoreCase ) ).Paths is { Count: 1 } paths
-		&& mount.AnimationLength( paths[0] ).Frames == 1;
 
 	/// <summary>A light, or null for those that aren't lights in the engine.</summary>
 	GameObject AddLight( MapEntity entity )

@@ -284,10 +284,9 @@ static class Doom3EntityEvents
 			case "getEntityKey":
 				c.Return( Doom3ScriptSystem.Get( entity.Scene )?.Find( Value( entity, c.String( 0 ) ), go )?.Script );
 				return true;
-			// RoE's.
+			// RoE's: only names it, and the entity's next activation plays it (dhewm3, erebus1's generators).
 			case "setAnimation" when entity.SpawnClass == "idAnimated":
 				Doom3EntitySync.SetKey( entity, "anim", c.String( 0 ) );
-				entity.SetAnimation( true );
 				return true;
 			// 0x1001cc30: spawnArgs.Set and nothing else.
 			case "setKey":
@@ -402,6 +401,8 @@ static class Doom3EntityEvents
 			return ricochet is { } r ? collided.PhysicsBounds.AddBBox( r ) : collided.PhysicsBounds;
 		if ( ricochet is { } only )
 			return only;
+		if ( go.Components.Get<Doom3TriggerBase>() is { TouchedIn: { Size.Length: > 0 } touched } )
+			return touched.Transform( go.WorldTransform.ToLocal( Transform.Zero ) );
 		if ( go.Components.Get<BoxCollider>() is { } box )
 			return new BBox( box.Center - box.Scale * 0.5f, box.Center + box.Scale * 0.5f );
 		if ( go.Components.Get<ModelRenderer>() is { Model: { } drawn } )

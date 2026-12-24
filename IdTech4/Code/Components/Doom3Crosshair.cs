@@ -27,8 +27,9 @@ namespace IdTech4;
 /// dhewm3 draws it at 16:9 (the crosshair 15 by 15 pixels at 960 by 540: not stretched).</item>
 /// </list>
 /// Not done: the "hitTime" named event (idPlayer 0x10077160 sends it when the player's attack hurts something: the
-/// red flash), and talkcursor (no characters to talk to here). In third person the GUI is moved to where the weapon
-/// aims, as Sandbox's crosshairs are (the game has no third-person crosshair).
+/// red flash). In third person the GUI is moved to where the weapon aims, as Sandbox's crosshairs are (the game has no
+/// third-person crosshair). While the player looks at a character with a name it's drawn whatever they hold, as the name on
+/// the HUD is beside its ring for that (talkcursor, UpdateFocus 0x10071fec).
 /// </remarks>
 public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 {
@@ -97,12 +98,14 @@ public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 
 	void Update()
 	{
-		if ( wantedBy is null )
+		var character = Doom3Talk.Get( Scene )?.Focused is { IsValid: true } focused ? focused : null;
+		if ( wantedBy is null && character is null && !IsShown )
 			return;
 		using var _ = ScopeUpdate.Start();
-		bool show = !Scene.IsEditor && wantedTime == Time.NowDouble && wantedBy.IsValid()
+		bool isHeld = wantedTime == Time.NowDouble && wantedBy.IsValid();
+		bool show = !Scene.IsEditor && (isHeld || character is not null)
 			&& Doom3GuiFocus.Get( Scene )?.Focused is null && Doom3Pda.Get( Scene )?.IsOpen != true;
-		if ( !show || wantedBy.Game is not { Guis: { } resources } game )
+		if ( !show || (isHeld ? wantedBy.Game : character.Game) is not { Guis: { } resources } game )
 		{
 			if ( screen.IsValid() && screen.Enabled )
 				screen.Enabled = false;
@@ -110,7 +113,8 @@ public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 			wantedBy = null;
 			return;
 		}
-		if ( mount != game || gui is null )
+		// The next map takes its screen with the scene's other objects; this system stays.
+		if ( mount != game || gui is null || !screen.IsValid() )
 		{
 			Destroy();
 			mount = game;
@@ -121,19 +125,24 @@ public sealed class Doom3Crosshair : GameObjectSystem<Doom3Crosshair>
 			gui.State.Set( "talkcursor", "0" );
 			gui.State.Set( "itemcursor", "0" );
 			gui.State.Set( "guicursor", "0" );
+			// The game's has always run without a character in view first: only from there does it change for one
+			gui.State.Set( "combatcursor", "1" );
+			gui.State.Set( "grabbercursor", "0" );
+			gui.Tick( Time.Now * 1000 );
 			Build( resources );
 			changed = true;
 		}
-		if ( !screen.IsValid() )
-			return;
 		screen.Enabled = true;
 
-		bool grabbing = wantedBy.GrabberShowsCursor;
-		string combat = grabbing ? "0" : "1", grabber = grabbing ? "1" : "0";
-		if ( gui.State.Get( "combatcursor" ) != combat || gui.State.Get( "grabbercursor" ) != grabber )
+		if ( !isHeld )
+			wantedAt = Screen.Size * 0.5f;
+		bool grabbing = isHeld && wantedBy.GrabberShowsCursor;
+		string combat = grabbing ? "0" : "1", grabber = grabbing ? "1" : "0", talk = character is null ? "0" : "1";
+		if ( gui.State.Get( "combatcursor" ) != combat || gui.State.Get( "grabbercursor" ) != grabber || gui.State.Get( "talkcursor" ) != talk )
 		{
 			gui.State.Set( "combatcursor", combat );
 			gui.State.Set( "grabbercursor", grabber );
+			gui.State.Set( "talkcursor", talk );
 			changed = true;
 		}
 

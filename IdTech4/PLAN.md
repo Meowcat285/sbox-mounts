@@ -6576,6 +6576,143 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5e: characters, sentry bot, the alphalabs2 scientist (2026-12-24; committed)
+
+Characters talk with moving mouths, tell their names on the HUD, walk their paths, make way and cower. The sentry leads and fights, alphalabs2's scientist leads with his lamp. Placed corpses lie as the maps have them.
+idAnimated entities (cabinets, airlock doors, the figures of scripted scenes) play their animations, and triggers have the shape of their brushes.
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3) or as from the maps.
+
+- **Whom the player looks at** (UpdateFocus 0x100715a0): 80 units (0x101b0a98), stays 300 ms, and with attack held nobody new (0x100715bd). The HUD gets `npc` and `npc_action`, "Joe" for one without a
+  name (0x10071fec). Resurrection of Evil's action text: d3xp 0x1007ee40.
+- **Talking**: attack talks and lowers the weapon (0x1007a250, 0x1007a5bd). States 0x100b2850, at the start 0x100bcf20, `setTalkState` 0x100bf390, TalkTo 0x100b27d0, `setTalkTarget` 0x100c0dd0,
+  `getTalkTarget` 0x100c0e60, `getHead` 0x10012270.
+- **Being pushed** (0x100bfbb0): sent only by the player's own move (0x10071480), cleared at 0x100be4c7. A monster without an enemy wakes from it.
+- **Others**: `becomeRagdoll` 0x100bf0e0 and 0x10012570, `pushPointIntoAAS` 0x100bf990, travel distances 0x100af630 (a time in the areas; about 0.37 of the distance, run), `closestEnemyToPoint` 0x10012170,
+  `distanceToPoint` 0x1001cd80, `setSyncedAnimWeight` 0x10011850 and 0x100d5b60.
+- **A head's joints** (0x1000e990): `copy_joint` copies the body's joint on its parent, `copy_joint_world` its place. The jaw, lips and lids follow the head's own animation.
+- **Held things**: the actor stands in the first frame of `ik_pose` (0x100154d5..0x100154f1) while its `def_attach` things are bound (0x100154fb), so their offsets are from that pose and not from the mesh's.
+- **Cinematic animations** lose their origin's offset (RemoveOriginOffset 0x100cb8a0 from 0x100bd0db; root zeroed 0x100d0a46), and an actor whose size is 0 0 0 collides with nothing (0x100db213).
+- **Idle channels**: an idle legs channel follows the torso and the other way round, not the head (0x10011643); clearing a body's channel leaves its animation on (0x10010a3b, 0x10010ad4).
+- **idAnimated**: spawn 0x10055e36..0x10056088, activation 0x100523f0 and 0x10052490, the next of `num_anims` 0x10052060, done 0x100522d0, shader parm 4 0x1005227f. RoE's `setAnimation` only names the
+  animation; the next activation plays it (run, erebus1).
+- **Placed corpses** (from the maps): a `body` key is the place of one body of the articulated figure in the world; the entity's own origin says nothing. A bone's body points along the bone. A cone's middle
+  is a quarter of the way up from its base and its top is at the figure's `origin`. The waist's anchor to the chest is up to 7 units from where the shipped figure has it, so those keys are older than the
+  figure; the game's physics pulls it together. A trigger shows a hidden one (0x100076c0) and does nothing to a visible one (run).
+- **The scientist's death** (run): the `killme` animation kills him on its frame 18, 0.72 s in, so his script's `becomeRagdoll` isn't reached. The mount does the same.
+
+#### What was built
+
+- `Doom3Actor.Talk.cs` (new): talk states, talking, being pushed, travel distances, `pushPointIntoAAS`, going limp.
+- `Doom3Talk.cs` (new): whom the local player looks at, and the use key.
+- `Doom3Animated.cs` (new): idAnimated, and the frame commands it shares with actors. What plays is in a key of the entity's, `<animation>`, so clients, late joiners and saves get it.
+- `PlacedFigure.cs` (new), `ArticulatedFigure.cs`, `MapLoader.cs`: placed corpses, gibs and lamps are posed from the maps' keys, with their heads, and baked into plain models.
+- `CollisionMap.cs`, `MapLoader.cs`, `Doom3Trigger.cs`: one collider per brush of a trigger.
+- `Doom3Hud.cs`, `Doom3Crosshair.cs`: the name, "Talk" and the ring cursor, also with a Sandbox weapon in hand.
+- `Doom3Actors.cs`: players who walk into actors; the closest enemy to a point. `Doom3PlayerScript.cs`: `hasEnemies`, `nextEnemy`, `closestEnemyToPoint` of a player.
+- `ActorAnimator.cs`, `ActorScript.cs`, `ActorModel.cs`, `Decls.cs`: animations made of several files, mixed by scripts (the sentry's).
+- `Doom3Actor.Saved.cs`: new optional values (talk state, whom it talks to, the mix). The version stays at 7.
+
+**Where the game's rules were mapped onto s&box's:**
+- Talking is on the use key, as the GUIs are. Attack stays the weapon's, which stays up, so it shoots whoever is in focus.
+- Whoever presses use is who's talked to. The host checks that they are near.
+- `$player1` is the host's player, so the sentry and the scientist lead the host.
+- Travel distances are lengths of ways, not times. Scripts only compare two of them.
+- `getHead` gives the actor itself, as the head is no entity here. So the voice comes from its feet and not its head.
+- Placed corpses are scenery: they don't move when shot, stop no shots and can't be gibbed. The waist is kept where the map has it.
+- A slanted trigger brush is a hull for players, its box for monsters, as for them the mount compares boxes.
+- The spawn menu has no characters and no sentry. A sentry waits to be triggered, which nobody does by hand; more would be new behaviour.
+
+#### Defects found by the user, fixed
+
+- **A. No lip animation.** The head's joints between a copied one and the root were all overwritten with the body's, the jaw among them. Now only the copied ones and those between two of them are.
+- **B. Held things far off.** Their offset was worked out in the mesh's pose instead of `ik_pose`'s first frame.
+- **C. The mars_city1 airlock guard** kept asking for the player on the square. Two causes: `target_ai_followalternatepath1/2/3` take their `call` from the class, which wasn't read; and `stepontrigger`
+  is two brushes, which the mount had made one box of, so it went off before the player was there and was spent.
+  **Brooks and the gear in mc_underground** had the first cause: he never went on after the pickup.
+- **D. The med bay's doctor and guard in mars_city1** stood in the wrong place: cinematic animations kept their origin's offset, and the two pushed each other away although their size is 0.
+- **E. The one before the retracting bridge ("ian") in a T-pose** until the player came near: `gui_operate` is put on the torso only, and the idle legs didn't follow it. Clients had it too, for another
+  reason: they never posed anyone who was dormant when they joined. Now everybody is posed once on every machine.
+- **F. No crosshair after a level change.** The crosshair's system lives on across a scene load, its panel doesn't, and it was only built again if the mount had changed. Older than 5e. The HUD, fade, PDA,
+  power screen, view kick, objective shot and talk focus were looked through for the same mistake; none has it.
+- **G. The figures in the mars_city2 lobby only stood there.** idAnimated had been a still model.
+
+#### Other defects found, fixed
+
+- Corpses of mars_city2, admin and others stood upright without heads: their `body` keys and `def_head` weren't read. A trigger didn't show hidden ones.
+- **On clients after a level change** (older): every separate head lay at its body's feet, as the client's actor was listed before it had its head.
+- **On clients after a level change** (older): monsters were invisible if the last map had hidden the entity of the same number (three on mars_city2 after mc_underground).
+
+#### Changes in play that reach others
+
+- **Triggers:** each brush counts for itself. 2553 brush triggers in both games' maps (multiplayer maps included), 174 of them slanted or of several brushes: 100 slanted brushes in 83 triggers in the base game's
+  maps, 74 in 61 in Resurrection of Evil's. The others are the same box as before.
+- **idAnimated:** cabinets, airlock doors and all figures of that class now move, make their sounds and activate their targets.
+- A sleeping monster that a player walks into wakes up, as in the game.
+- All entities with `body` keys are drawn differently: 314 in the base maps, 256 in Resurrection of Evil's, among them 28 swinging lamps. They're plain models now and no longer skinned ones.
+- The use key is taken by a character in focus who can be talked to; Sandbox's own use doesn't see it then.
+- `getSize`, `getMins` and `getMaxs` of any trigger go round all of its brushes.
+
+#### Checked
+
+Three fixes came last, all for clients or for how sleeping actors are posed: posing everybody once, heads after a level change, hidden states after a level change. What's marked (*) ran before them, on code that is otherwise the final one.
+
+- Build `--no-incremental`: 0 errors, 79 warnings. No shader file changed; the packaged compiled shaders are byte for byte the repository's.
+- **A:** (*) R. Cooper's and M. Caseon's mouths against the animation files: mean error under 0.007 units, on a client 0.002. Kelly's head (eyes copied from the body): picture only.
+- **B:** (*) In dhewm3's own record of mars_city1 the things of six holders are at exactly our offset from the hand joint, at a frame of the animation they hold. The record's things of actors the player
+  doesn't see are out of date, which was the difference of 1.5 to 3.3 units seen before. The labcoat's PDA couldn't be settled that way. Pictures: PDA, flashlight zombie, the scientist's lamp.
+- **C:** (*) The airlock against dhewm3, straight onto the square and waiting first: within 35 ms. Brooks' scene in three orders, and with saves. With a client on the square, and a client picking up the gear.
+- **D:** (*) Against dhewm3: same animations within 20 ms, places within 2 units.
+- **E:** Nobody in the bind pose on mc_underground, mars_city1, mars_city2 (host, and after loading a save), and on a client of mc_underground. (*) alphalabs1, host.
+- **F:** (*) With a weapon in hand after `target_endLevel`, a map from the console, a loaded save and a checkpoint (Resurrection of Evil); pickup notice, fade and PDA after each of the first three;
+  berserk's screen and the grabber's cursor in Resurrection of Evil. A client through a level change.
+- **G:** (*) The reception and the hallway against dhewm3, saves before and during, a cabinet, erebus1's generator. The reception on a client. (*) A save of the code before, with the generator opened: it
+  stands open.
+- **Triggers:** (*) 8619 random points in and round every trigger of caverns1 and alphalabs1: all in or out as the map's planes say. Hurt triggers hurt the player and an imp in a brush and not between two;
+  all four `anyTouch` triggers tried go off by a monster.
+- **Multiplayer**, host and one client: (*) a client talks, the host and a client talk at once, holding use asks once. A client who joins while the sentry leads sees it walk and fight; a level change during
+  the lead leaves nothing behind and nobody differently hidden (2460 entities compared). Placed corpses on delta2a: 34 in the same places, shown, removed and dragged on both.
+- **Saves:** two of version 7 made with 5d2, in a talk, the sentry leading, the scientist walking and waiting. All go on.
+- **Regressions:** an imp, a maintenance zombie, a lost soul and an archvile hurt the player; a GUI used with the key (an elevator); a shot with somebody in focus fires; nothing listed or logged without Doom 3 content.
+- **Speed**, mars_city1, against 5d2's code run in turn: 4.1 to 4.2 ms of CPU a frame with both. With all 39 awake 4.1 before, 4.3 and 4.8 after (one sample each). Physics takes 0.06 ms more.
+- **Load times:** hell1, commoutside, hell1 again: 14.0, 14.4 and 3.8 s before, 13.5, 14.1 and 4.2 s after.
+- **Before A to G** (older code): tour of 13 maps with everybody awake, no exception and nobody stuck; the characters at rest on six maps against dhewm3; paths on mars_city1; pushing and cowering; the whole
+  leads of the sentry and the scientist; hidden, bound and removed corpses on delta2a, hell1, enpro, mc_underground, alphalabs2 and recycling1.
+
+#### Not checked, assumptions
+
+- Two clients at once. All multiplayer was one host and one client.
+- `trigger_once_entityname` and `trigger_entityname` weren't set off as a test of their own (none of their brushes is slanted or several).
+- Monsters against a sentry as a test of its own; the sentry fought them while it led.
+- Resurrection of Evil's use of held things and cinematic animations, and hellhole's, against the original.
+- comm1's and hellhole's spawners weren't set off.
+- The late part of the scientist's lead has no reference: in dhewm3's run he cowered to the end.
+- `delta2a_scientist`, `enpro_wounded_player` and the players of mc_underground's cutscene hold things but have no `ik_pose`; the mesh's pose is used for them.
+- An old save made while an idAnimated of the base game was at work starts that one from its first pose.
+- Characters who are only in cutscenes stay hidden or in their first pose until phase 6.
+
+#### Open defects
+
+- **GPU hang of the test game**, 2026-12-24 15:15:42, mars_city1, frame 153650, after half an hour and 15 map loads, while standing still. Device lost without a memory fault, 2.6 of 16 GB used, RX 9070 XT,
+  driver 26.12.1. The log names only "Borealis segment", no draw. No newly compiled shader was running. The PC stayed up. Cause unknown; whether this package has a part in it isn't known either.
+  It hasn't come back since, with the game restarted every few maps.
+- `unbind` on a placed corpse (hell1's `drop_corpse1`, `3`, `5`, `6`): in the game it falls, 130 units in 1.5 s; here it stays hanging. `init_velocity` of mc_underground's `env_ragdoll_maint_0` isn't used.
+- idAnimated: `blend_in`, `ragdoll` and launchMissiles aren't done.
+- The s&box player is 16 units wide where the game's is 32, so he touches triggers about 8 units later. In the airlock the door behind him closes earlier for it. Older.
+- `marscity_suit_young2_1` stops dead at the end of a walk, where in dhewm3 he drifts about 10 units on while the walk fades out. Cause not found.
+- `FigureBody.BuildHull` has cones centred on their origin, but the maps show that their top is there. So ragdolls' lower legs would collide 10.5 units too high. Older, not changed.
+- Voices come from the feet (see above).
+
+#### For later packages
+
+- 5f: `setDamageCap`. Phase 6: the cutscene characters.
+- Corpses that move when shot and can be gibbed.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings). An earlier round sent back one fix (walking into an actor went through a list that could change meanwhile); the last round sent back nothing.
+Read in the engine for it: a trigger's enter and exit are counted per object over all of its colliders, so a player who steps from one brush into another stays in. The addresses in the dll weren't checked again, and it ran nothing in the game: the results are the subagent's.
+
 ### Package 5d2: flyers, archvile, turrets (2026-12-24; committed)
 
 Lost soul, cacodemon, cherub, archvile and the turrets (`monster_turret`, `monster_turret_light`). None was left out. The turret isn't in the spawn menu, by choice: it can't be hurt, hangs from a
@@ -7312,7 +7449,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
 4. **5d, the rest of base Doom 3's monsters,** split on 2026-12-23:
    - **5d1, on the ground (done 2026-12-23):** trites, maggots, pinkies, wraiths, both commandos, chainsaw zombies, revenants, mancubi, hell knights. The big ones go by the game's own areas instead of a navmesh of their own.
    - **5d2, the rest (done 2026-12-24):** flyers (cacodemon, lost soul, cherub), archviles, turrets.
-5. **5e, characters.** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
+5. **5e, characters (done 2026-12-24).** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses.** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
 7. **5g, Resurrection of Evil's.** Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
 8. **5h, a sweep.** Every campaign map run with its monsters awake: script errors, unanswered natives, frame time, what's stuck.

@@ -264,7 +264,9 @@ public sealed class ActorScript
 		}
 		if ( found == 0 )
 		{
-			target.Clear( targetChannel, Now, blendMs );
+			// The head then plays nothing; the body goes on with what it plays (0x10010a3b, 0x10010ad4)
+			if ( target == head )
+				target.Clear( targetChannel, Now, blendMs );
 			return;
 		}
 		if ( playing.End < 0 )
@@ -367,7 +369,9 @@ public sealed class ActorScript
 				else if ( torso.IsIdle )
 				{
 					Follow( ActorAnimator.Head, ActorAnimator.Legs, Ms( state.Blend ) );
-					FollowBlending( ActorAnimator.Torso, ActorAnimator.Head );
+					// The legs too, not the head, which may have no animation like theirs (0x10011643)
+					torso.Blend = state.LastBlend;
+					Follow( ActorAnimator.Torso, ActorAnimator.Legs, Ms( state.LastBlend ) );
 				}
 				else
 					Follow( ActorAnimator.Head, ActorAnimator.Torso, Ms( state.Blend ) );
@@ -423,6 +427,20 @@ public sealed class ActorScript
 					FollowBlending( ActorAnimator.Head, ActorAnimator.Torso );
 				break;
 		}
+	}
+
+	/// <summary>
+	/// <c>setSyncedAnimWeight</c> (0x10011850): for the channel and those that follow it. Only a body's animations have more
+	/// than one file.
+	/// </summary>
+	void SetSide( int channel, int file, float weight )
+	{
+		if ( channel == ActorAnimator.Head )
+			return;
+		body.SetSide( channel, file, weight );
+		int other = channel == ActorAnimator.Torso ? ActorAnimator.Legs : ActorAnimator.Torso;
+		if ( Channels[other].IsIdle )
+			body.SetSide( other, file, weight );
 	}
 
 	/// <summary>Whether a channel's animation is done, or will be in so many frames (0x1000e8d0): never while one goes round.</summary>
@@ -538,6 +556,10 @@ public sealed class ActorScript
 				return true;
 			case "animDistance":
 				c.Return( FindAnimation( (int)c.Float( 0 ), c.String( 1 ), out var moving ) is > 0 and var far ? moving.Clips[far - 1].Movement.Length : 0f );
+				return true;
+			case "setSyncedAnimWeight":
+				if ( IsChannel( channel = (int)c.Float( 0 ) ) )
+					SetSide( channel, (int)c.Float( 1 ), c.Float( 2 ) );
 				return true;
 			// 0x10010dd0
 			case "getPainAnim":

@@ -568,8 +568,6 @@ public sealed partial class Doom3SaveState
 			keepsTurn?.Destroy();
 		foreach ( var (key, value) in KeysOf( record["keys"] ) )
 			Doom3EntitySync.SetKey( entity, key, value );
-		if ( record["keys"]?["anim"] is not null )
-			entity.SetAnimation( false );
 		if ( (string)record["model"] is { } model )
 			spawner.SetModel( entity, model );
 		bool hidden = (bool?)record["hidden"] ?? entity.StartHidden;
@@ -577,6 +575,8 @@ public sealed partial class Doom3SaveState
 			sync.RestoreHidden( entity, hidden );
 		foreach ( var component in components )
 			Doom3StateFields.Read( component, record[component.StateName] as JsonObject );
+		if ( record["keys"]?["anim"] is not null && record[Doom3Animated.SavedAs] is null )
+			entity.Components.Get<Doom3Animated>( FindMode.EverythingInSelf )?.ShowEnd();
 		bool on = (bool?)record["off"] != true;
 		if ( go.Enabled != on )
 			go.Enabled = on;

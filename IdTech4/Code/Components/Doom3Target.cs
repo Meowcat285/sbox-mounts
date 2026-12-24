@@ -300,7 +300,8 @@ public sealed class Doom3Target : Component, IDoom3Activatable
 
 	static void CallObjectFunction( Doom3Entity entity, Doom3ScriptSystem scripts )
 	{
-		var name = entity.Key( "call" ) ?? "";
+		// Often the class's: target_ai_followalternatepath1 has "follow_alternate_path1".
+		var name = Doom3EntityEvents.Value( entity, "call" ) ?? "";
 		foreach ( var target in entity.TargetEntities().ToArray() )
 		{
 			var script = target.Script;
@@ -353,10 +354,7 @@ public sealed class Doom3Activator : Component, IDoom3Activatable, IDoom3Saved
 			// Only those it could set off: others may touch them, or they look for a name.
 			if ( !trigger.IsValid() || !trigger.Touchable || !trigger.TouchOther && trigger.EntityNameFilter is null )
 				continue;
-			if ( trigger.Components.Get<BoxCollider>() is not { IsTrigger: true } collider )
-				continue;
-			var bounds = new BBox( collider.Center - collider.Scale * 0.5f, collider.Center + collider.Scale * 0.5f ).Transform( trigger.WorldTransform );
-			if ( !bounds.Overlaps( box ) )
+			if ( !trigger.Touches( box ) )
 				continue;
 			touched = true;
 			trigger.Touch( GameObject, false );

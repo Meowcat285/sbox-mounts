@@ -40,6 +40,9 @@ public sealed class CollisionMap
 {
 	public const string World = "worldmap";
 
+	/// <summary>What entities' models are made of, by their names as in <see cref="Models"/>: a trigger is touched in these.</summary>
+	public readonly Dictionary<string, List<CollisionBrush>> Pieces = [];
+
 	/// <summary>Polygons by the name of their model, which is in lower case.</summary>
 	public readonly Dictionary<string, List<CollisionPolygon>> Models = [];
 
@@ -66,11 +69,11 @@ public sealed class CollisionMap
 			scanner.Expect( "collisionModel" );
 			var name = scanner.Next().ToLowerInvariant();
 			scanner.Expect( '{' );
-			Models[name] = ReadModel( scanner, name == World );
+			Models[name] = ReadModel( scanner, name );
 		}
 	}
 
-	List<CollisionPolygon> ReadModel( Scanner scanner, bool isWorld )
+	List<CollisionPolygon> ReadModel( Scanner scanner, string name )
 	{
 		var vertices = Array.Empty<Vector3>();
 		var edges = Array.Empty<(int From, int To)>();
@@ -108,10 +111,21 @@ public sealed class CollisionMap
 					while ( !scanner.TryTake( '}' ) )
 						polygons.Add( ReadPolygon( scanner, vertices, edges ) );
 					break;
-				// Entities' brushes don't have anything that their polygons don't.
-				case "brushes" when isWorld:
+				case "brushes":
 					while ( !scanner.TryTake( '}' ) )
-						ReadBrush( scanner );
+					{
+						var (brush, contents) = ReadBrush( scanner );
+						if ( name != World )
+						{
+							if ( !Pieces.TryGetValue( name, out var pieces ) )
+								Pieces[name] = pieces = [];
+							pieces.Add( brush );
+						}
+						else if ( contents.Contains( "monsterclip" ) && !contents.Contains( "solid" ) )
+							MonsterClips.Add( brush );
+						else if ( contents.Contains( "aas_solid" ) )
+							WaySolids.Add( brush );
+					}
 					break;
 				default:
 					// The tree that polygons are sorted into.
@@ -122,7 +136,7 @@ public sealed class CollisionMap
 		return polygons;
 	}
 
-	void ReadBrush( Scanner scanner )
+	static (CollisionBrush Brush, string[] Contents) ReadBrush( Scanner scanner )
 	{
 		var planes = new (Vector3 Normal, float Distance)[scanner.ReadInt()];
 		scanner.Expect( '{' );
@@ -131,11 +145,7 @@ public sealed class CollisionMap
 		scanner.Expect( '}' );
 		var bounds = new BBox( scanner.ReadVector3(), scanner.ReadVector3() );
 		// What it is to what collides with it, separated by commas.
-		var contents = scanner.Next().Split( ',' );
-		if ( contents.Contains( "monsterclip" ) && !contents.Contains( "solid" ) )
-			MonsterClips.Add( new CollisionBrush( planes, bounds ) );
-		else if ( contents.Contains( "aas_solid" ) )
-			WaySolids.Add( new CollisionBrush( planes, bounds ) );
+		return (new CollisionBrush( planes, bounds ), scanner.Next().Split( ',' ));
 	}
 
 	static CollisionPolygon ReadPolygon( Scanner scanner, Vector3[] vertices, (int From, int To)[] edges )

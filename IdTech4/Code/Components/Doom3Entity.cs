@@ -566,6 +566,8 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <item>idLight (0x1004eda0): see <see cref="Doom3Light.Activate"/>.</item>
 	/// <item>idMoveable and idBarrel (0x1005a4a0): shown, its physics woken (unless <c>notPushable</c>) and given its
 	/// <c>init_velocity</c>, after <c>init_velocityDelay</c> seconds if that's set. <c>init_avelocity</c> isn't done.</item>
+	/// <item>idAFEntity_Generic and idAFEntity_WithAttachedHead (0x100076c0): shown. The game then throws them by the same
+	/// keys, but here they're scenery (<see cref="PlacedFigure"/>).</item>
 	/// </list>
 	/// </summary>
 	public void Activate( GameObject activator )
@@ -595,6 +597,9 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 						Doom3ScriptSystem.Get( Scene )?.Post( this, delay, Doom3PostedEvents.SetLinearVelocity, velocity );
 				}
 				break;
+			case "idAFEntity_Generic" or "idAFEntity_WithAttachedHead":
+				Doom3EntitySync.Hide( this, false );
+				break;
 			// idExplodingBarrel (0x100577f0): killed, by the activator.
 			case "idExplodingBarrel":
 				Components.Get<Doom3Damageable>()?.Activated( activator );
@@ -605,23 +610,6 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 		foreach ( var activatable in Components.GetAll<IDoom3Activatable>().ToArray() )
 			if ( activatable is not Component c || c.Components.GetInAncestorsOrSelf<Doom3Entity>() == this )
 				activatable.Activate( activator );
-	}
-
-	/// <summary>
-	/// RoE's <c>setAnimation</c>, by the <c>anim</c> key that it sets, on this machine: the animation plays once and stays at
-	/// its end. In the game the event only names it and the entity's next activation plays it (dhewm3, erebus1's generators);
-	/// every script that calls it activates the entity in the same frame, so here it plays at once.
-	/// </summary>
-	/// <param name="play">From its start, or else at its end, for a player who joins or a save that's loaded later.</param>
-	internal void SetAnimation( bool play )
-	{
-		if ( SpawnClass != "idAnimated" || Components.Get<SkinnedModelRenderer>( FindMode.EverythingInSelf ) is not { Model: { } model } renderer
-			|| model.AnimationNames.FirstOrDefault( x => x.Equals( Key( "anim" ), StringComparison.OrdinalIgnoreCase ) ) is not { } name )
-			return;
-		renderer.Sequence.Name = name;
-		renderer.Sequence.Looping = false;
-		if ( renderer.SceneModel.IsValid() )
-			renderer.Sequence.TimeNormalized = play ? 0 : 1;
 	}
 
 	/// <summary>Wakes its physics and gives it a velocity, for the posted event (see <see cref="Activate(GameObject)"/>).</summary>

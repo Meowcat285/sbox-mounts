@@ -26,7 +26,7 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 	/// <summary>Whether touching it does anything (the trigger contents).</summary>
 	[Property] public bool Touchable { get; set; } = true;
 
-	/// <summary>Its box in the world, worked out again where it has moved with what it's bound to; empty without brushes.</summary>
+	/// <summary>The box in the world round all of it, worked out again where it has moved with what it's bound to; empty without brushes.</summary>
 	public BBox TouchedIn
 	{
 		get
@@ -34,17 +34,33 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 			if ( touchedAt == WorldTransform )
 				return touchedIn;
 			touchedAt = WorldTransform;
-			return touchedIn = Components.Get<Collider>( FindMode.EverythingInSelf ) switch
-			{
-				BoxCollider box => BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform ),
-				HullCollider round => BBox.FromPositionAndSize( round.Center, new Vector3( round.Radius * 2, round.Radius * 2, round.Height ) ).Translate( WorldPosition ),
-				_ => default,
-			};
+			pieces = [.. Components.GetAll<Collider>( FindMode.EverythingInSelf ).Where( x => x.IsTrigger ).Select( x => LocalBox( x ).Transform( WorldTransform ) )];
+			return touchedIn = pieces.Length > 0 ? BBox.FromBoxes( pieces ) : default;
 		}
 	}
 
+	/// <summary>Whether a box in the world is in one of its brushes, each taken as its box.</summary>
+	public bool Touches( BBox box )
+	{
+		if ( !TouchedIn.Overlaps( box ) )
+			return false;
+		foreach ( var piece in pieces )
+			if ( piece.Overlaps( box ) )
+				return true;
+		return false;
+	}
+
+	static BBox LocalBox( Collider collider ) => collider switch
+	{
+		BoxCollider box => BBox.FromPositionAndSize( box.Center, box.Scale ),
+		HullCollider { Type: HullCollider.PrimitiveType.Points } hull => BBox.FromPoints( hull.Points ),
+		HullCollider round => BBox.FromPositionAndSize( round.Center, new Vector3( round.Radius * 2, round.Radius * 2, round.Height ) ),
+		_ => default,
+	};
+
 	Transform? touchedAt;
 	BBox touchedIn;
+	BBox[] pieces = [];
 
 	/// <summary>The game time now, in milliseconds (the game's gameLocal.time).</summary>
 	protected int Now => Doom3ScriptSystem.Get( Scene )?.EventTime ?? 0;
