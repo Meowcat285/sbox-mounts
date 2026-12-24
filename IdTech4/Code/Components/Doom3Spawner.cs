@@ -51,7 +51,7 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 	/// Where numbers of entities spawned outside a single map start: past any map's, as a map's entities are numbered by
 	/// their place in its file, and the game's maps hold a few thousand at most.
 	/// </summary>
-	const int OutsideMapNumbers = 1 << 20;
+	internal const int OutsideMapNumbers = 1 << 20;
 
 	/// <summary>
 	/// The key that names the mount of an entity spawned outside any map, sent with its keys so that clients can build it

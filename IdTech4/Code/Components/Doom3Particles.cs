@@ -34,6 +34,9 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// <summary>Parms 0 to 3, which stages with <c>entityColor</c> take as their colour.</summary>
 	[Property] public Color EntityColor { get; set; } = Color.White;
 
+	/// <summary>Where in its object's space it's drawn, as a monster's <c>offsetModel</c> has whatever model it has.</summary>
+	[Property] public Vector3 Offset { get; set; }
+
 	/// <summary>The clock it's drawn by, in milliseconds (the game's renderView time); null for the scene's.</summary>
 	internal Func<int> Clock { get; set; }
 
@@ -157,7 +160,9 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 	/// The box around its stages' (<see cref="ParticleSim.Bounds"/>), in the world. The game has it only in the map areas this
 	/// touches (the model's bounds, 0x4a7a40); in those, each stage is culled by its own box (see <see cref="Frame"/>).
 	/// </summary>
-	internal BBox WorldBounds => localBounds.Transform( WorldTransform.WithScale( 1 ) );
+	internal BBox WorldBounds => localBounds.Transform( Place );
+
+	Transform Place => WorldTransform.WithScale( 1 ).ToWorld( new Transform( Offset ) );
 
 	/// <summary>The scene time at which its object is destroyed (a detonation's effect), or below 0 for never.</summary>
 	public double DestroyAt { get; set; } = -1;
@@ -212,7 +217,7 @@ public sealed class Doom3Particles : Component, IDoom3Activatable
 			parms[8] = stopTime;
 		}
 		MakeDraws();
-		var tx = WorldTransform.WithScale( 1 );
+		var tx = Place;
 		var context = Doom3ParticleSystem.Context( tx, color );
 		float clockOffset = ClockOffset();
 		Frustum? localView = view is { } v ? ToLocal( v, tx ) : null;

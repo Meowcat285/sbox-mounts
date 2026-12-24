@@ -132,7 +132,15 @@ public sealed partial class Doom3Actor
 				return true;
 			// 0x100c3bd0: how far its enemy is if it could run there in a second without meeting anything else, else 0.
 			case "testChargeAttack":
-				c.Return( EnemyObject is { } charged && RunsInto( charged.WorldPosition - WorldPosition, out float far ) ? far : 0 );
+				if ( moveType == MoveType.Fly )
+				{
+					// In the air to where it would charge at.
+					var over = EnemyObject is { } sought ? EyesOf( sought ) + Vector3.Up * flyOffset : WorldPosition;
+					FlightTo( WorldPosition, over - WorldPosition, out var met );
+					c.Return( met is null || IsPartOf( met, EnemyObject ) ? WorldPosition.Distance( over ) : 0 );
+				}
+				else
+					c.Return( EnemyObject is { } charged && RunsInto( charged.WorldPosition - WorldPosition, out float far ) ? far : 0 );
 				return true;
 			// 0x100c1950: whether an attack that carries it ends at its enemy.
 			case "testAnimAttack":
@@ -283,11 +291,13 @@ public sealed partial class Doom3Actor
 
 	void EndTouchAttack() => touchAttack = null;
 
-	/// <summary>Once it has moved (0x100bae1f).</summary>
-	void HurtByTouch()
+	/// <summary>Once it has moved (0x100bae1f). Gives whether it came near enough.</summary>
+	bool HurtByTouch()
 	{
-		if ( touchAttack is not null && CanReachByHand() )
-			DamageDirectly( touchAttack, EnemyObject );
+		if ( touchAttack is null || !CanReachByHand() )
+			return false;
+		DamageDirectly( touchAttack, EnemyObject );
+		return true;
 	}
 
 	// ---- With a missile
@@ -563,8 +573,9 @@ public sealed partial class Doom3Actor
 		if ( EnemyObject is not { } go )
 			return;
 		BeginTouchAttack( name );
-		MoveDirectly( moveType == MoveType.Fly ? EyesOf( go ) : go.WorldPosition );
-		TurnToward( go.WorldPosition );
+		var to = moveType == MoveType.Fly ? EyesOf( go ) + Vector3.Up * flyOffset : go.WorldPosition;
+		MoveDirectly( to );
+		TurnToward( to );
 	}
 
 	/// <summary>

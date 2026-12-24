@@ -1178,7 +1178,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				// Resurrection of Evil's Touch (0x100b3bd0) reads these two; Doom 3's doesn't.
 				hurt.PlayerOnly = mount is ResurrectionOfEvilMount && Flag( value( "playerOnly" ) );
 				hurt.KickFromCenter = mount is ResurrectionOfEvilMount && Flag( value( "kick_from_center" ) );
-				AddTriggerBox( go, brushModel );
+				if ( brushModel is null && Number( value( "cylinder" ), 0 ) is >= 3 and var sides )
+					AddTriggerCylinder( go, ActorBox( value ), (int)sides );
+				else
+					AddTriggerBox( go, brushModel );
 				behavior = hurt;
 				break;
 			}
@@ -1506,6 +1509,15 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			collider.Scale = box.Size;
 			collider.IsTrigger = true;
 		}
+	}
+
+	/// <summary>One without brushes that has a <c>size</c> and as many sides as its <c>cylinder</c> says, as an archvile's flames.</summary>
+	static void AddTriggerCylinder( GameObject go, BBox box, int sides )
+	{
+		var collider = go.AddComponent<HullCollider>();
+		collider.Type = HullCollider.PrimitiveType.Cylinder;
+		(collider.Center, collider.Height, collider.Radius, collider.Slices) = (box.Center, box.Size.z, box.Size.x / 2, sides);
+		collider.IsTrigger = true;
 	}
 
 	GameObject Place( MapEntity entity, bool isStatic )
@@ -2057,24 +2069,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		hitboxes.Renderer = renderer;
 		hitboxes.Target = go;
 
-		var keys = new MapEntity( new() { ["size"] = value( "size" ) ?? "", ["mins"] = value( "mins" ) ?? "", ["maxs"] = value( "maxs" ) ?? "" } );
-		var box = keys.Vector( "size" ) is { } size && !size.IsNearlyZero() ? new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) )
-			: keys.Vector( "mins" ) is { } mins && keys.Vector( "maxs" ) is { } maxs ? new BBox( mins, maxs )
-			: new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 64 ) );
 		var hull = new GameObject( go, true, "collider" );
 		// They go round each other as they come to it: a navmesh would keep holes where they stood when it was made.
 		hull.Tags.Add( Doom3Navigation.LeftOutTag );
 		// Shots go past it to the hitboxes, as past a player's; with no hitboxes it's the box that they hit.
 		if ( renderer.Model.HitboxSet is { All.Count: > 0 } )
 			hull.Tags.Add( "playercontroller" );
-		var collider = hull.AddComponent<BoxCollider>();
-		collider.Center = box.Center;
-		collider.Scale = box.Size;
-		collider.Surface = Surface.FindByName( "flesh" );
 
 		var actor = go.AddComponent<Doom3Actor>();
 		actor.Renderer = renderer;
-		actor.Hull = collider;
+		actor.Hull = AddHull( hull, value );
 		if ( value( "def_head" ) is { Length: > 0 } headModel && AddPart( "head", headModel, null ) is SkinnedModelRenderer head )
 			actor.HeadRenderer = head;
 
@@ -2093,15 +2097,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			follower.GoesAtDeath = Flag( Decls.ValueOf( part, "remove" ) );
 		}
 
-		// Only for what the engine's NPCs hear: whom it sees is the actor's. An NPC takes the senses that are there before it.
-		go.AddComponent<Sandbox.Npcs.Layers.SensesLayer>().Targets = Sandbox.Npcs.Layers.SensesLayer.SenseTargets.None;
-		var npc = go.AddComponent<Doom3Monster>();
-		npc.Renderer = renderer;
-		npc.DisplayName = DisplayName( entity.ClassName );
-		// One without any has 1 (0x100bce2b).
-		int health = PlayerItems.Atoi( value( "health" ) );
-		npc.Health = npc.MaxHealth = health <= 0 ? 1 : health;
-		npc.EyeHeight = Number( value( "eye_height" ), box.Maxs.z - 6 );
+		AddNpc( renderer, entity.ClassName, value );
 
 		ModelRenderer AddPart( string partName, string name, string skin )
 		{
@@ -2119,6 +2115,40 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			drawn.RenderType = ShadowsOf( mount, drawn, value( "noshadows" ), false );
 			return drawn;
 		}
+	}
+
+	static BBox ActorBox( Func<string, string> value )
+	{
+		var keys = new MapEntity( new() { ["size"] = value( "size" ) ?? "", ["mins"] = value( "mins" ) ?? "", ["maxs"] = value( "maxs" ) ?? "" } );
+		return keys.Vector( "size" ) is { } size && !size.IsNearlyZero() ? new BBox( new Vector3( -size.x / 2, -size.y / 2, 0 ), new Vector3( size.x / 2, size.y / 2, size.z ) )
+			: keys.Vector( "mins" ) is { } mins && keys.Vector( "maxs" ) is { } maxs ? new BBox( mins, maxs )
+			: new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 64 ) );
+	}
+
+	/// <summary>The box that an actor stands and stops others with.</summary>
+	internal static BoxCollider AddHull( GameObject go, Func<string, string> value )
+	{
+		var box = ActorBox( value );
+		var collider = go.AddComponent<BoxCollider>();
+		collider.Center = box.Center;
+		collider.Scale = box.Size;
+		collider.Surface = Surface.FindByName( "flesh" );
+		return collider;
+	}
+
+	/// <summary>What makes an actor one of the engine's NPCs, for as long as it lives.</summary>
+	internal static Doom3Monster AddNpc( SkinnedModelRenderer renderer, string className, Func<string, string> value )
+	{
+		// Only for what the engine's NPCs hear: whom it sees is the actor's. An NPC takes the senses that are there before it.
+		renderer.AddComponent<Sandbox.Npcs.Layers.SensesLayer>().Targets = Sandbox.Npcs.Layers.SensesLayer.SenseTargets.None;
+		var npc = renderer.AddComponent<Doom3Monster>();
+		npc.Renderer = renderer;
+		npc.DisplayName = DisplayName( className );
+		// One without any has 1 (0x100bce2b).
+		int health = PlayerItems.Atoi( value( "health" ) );
+		npc.Health = npc.MaxHealth = health <= 0 ? 1 : health;
+		npc.EyeHeight = Number( value( "eye_height" ), ActorBox( value ).Maxs.z - 6 );
+		return npc;
 	}
 
 	/// <summary>What an NPC is called in notices: the game has no names for its monsters, only their classes'.</summary>

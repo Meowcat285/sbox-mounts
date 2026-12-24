@@ -32,6 +32,12 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 	/// <summary>Saved script state numbers players from this up (map entities are numbered from 0 by the map file).</summary>
 	public const int SaveNumberBase = 1_000_000;
 
+	/// <summary>
+	/// Whether a saved number is a player's: what's spawned on a map can have a higher one, from
+	/// <see cref="Doom3Spawner.OutsideMapNumbers"/> up, if something was spawned outside any map before.
+	/// </summary>
+	internal static bool IsSaveNumber( int number ) => number is > SaveNumberBase and < Doom3Spawner.OutsideMapNumbers;
+
 	readonly Doom3ScriptSystem system;
 
 	public int Slot { get; }

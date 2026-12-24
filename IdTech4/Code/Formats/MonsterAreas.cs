@@ -16,14 +16,16 @@ sealed class MonsterAreas
 	/// <summary>An area's flags for a floor to stand on, and for being by a ledge, where a box hangs over it.</summary>
 	const int HasFloor = 1, IsByLedge = 4;
 
-	/// <summary>Kinds of ways out: walking, and walking off a ledge. The others swim, fly or jump.</summary>
-	const int Walks = 2, WalksOffLedge = 8;
+	/// <summary>Kinds of ways out: walking, walking off a ledge, and flying. The others swim or jump.</summary>
+	const int Walks = 2, WalksOffLedge = 8, Flies = 2048;
 
 	readonly record struct Exit( int To, Vector3 Start, Vector3 End );
 
 	readonly List<(Vector3 Normal, float Distance)> planes = [];
 	readonly List<(int Plane, int Front, int Back)> nodes = [];
-	readonly List<(int Flags, List<Exit> Exits)> areas = [];
+
+	/// <summary>Each area's flags and ways out: those that anybody can take, and those that only who flies can.</summary>
+	readonly List<(int Flags, List<Exit> Exits, List<Exit> Flights)> areas = [];
 
 	/// <summary>
 	/// An area as it's come to. One with a block in it is another for each place it's come in at, as not all of it can be
@@ -66,11 +68,12 @@ sealed class MonsterAreas
 				case "nodes" when count >= 4:
 					nodes.Add( ((int)Number( line, words, 1 ), (int)Number( line, words, 2 ), (int)Number( line, words, 3 )) );
 					break;
-				case "areas" when isExit && count >= 8 && (int)Number( line, words, 0 ) is Walks or WalksOffLedge:
-					areas[^1].Exits.Add( new Exit( (int)Number( line, words, 1 ), Point( line, words, 2 ), Point( line, words, 5 ) ) );
+				case "areas" when isExit && count >= 8 && (int)Number( line, words, 0 ) is Walks or WalksOffLedge or Flies:
+					var ways = (int)Number( line, words, 0 ) == Flies ? areas[^1].Flights : areas[^1].Exits;
+					ways.Add( new Exit( (int)Number( line, words, 1 ), Point( line, words, 2 ), Point( line, words, 5 ) ) );
 					break;
 				case "areas" when !isExit && count >= 7:
-					areas.Add( ((int)Number( line, words, 1 ), []) );
+					areas.Add( ((int)Number( line, words, 1 ), [], []) );
 					break;
 			}
 		}
@@ -99,8 +102,11 @@ sealed class MonsterAreas
 
 	public const float Below = 48;
 
-	/// <summary>An area with a floor at a place, or beside it up to so far away but not behind a block, or 0 for none; and where in it.</summary>
-	int AreaNear( Vector3 place, float reach, IReadOnlyList<BBox> blocks, out Vector3 at )
+	/// <summary>
+	/// An area with a floor (or any, for one that flies) at a place, or beside it up to so far away but not behind a block, or
+	/// 0 for none; and where in it.
+	/// </summary>
+	int AreaNear( Vector3 place, float reach, IReadOnlyList<BBox> blocks, bool flies, out Vector3 at )
 	{
 		for ( float across = 0; across <= reach; across += reach / 4 )
 			for ( int i = 0; i < (across == 0 ? 1 : 8); i++ )
@@ -110,7 +116,7 @@ sealed class MonsterAreas
 				{
 					at = place + side + Vector3.Up * up;
 					int area = AreaAt( at );
-					if ( area != 0 && (areas[area].Flags & HasFloor) != 0 && (across == 0 || !IsBlocked( place, at, blocks )) )
+					if ( area != 0 && (flies || (areas[area].Flags & HasFloor) != 0) && (across == 0 || !IsBlocked( place, at, blocks )) )
 						return area;
 				}
 			}
@@ -141,15 +147,56 @@ sealed class MonsterAreas
 	}
 
 	/// <summary>
+	/// How much of a straight line, from 0 to 1, there is before it leaves the areas, and which way what ends it faces. One that
+	/// starts outside of them has first to come in, as from beside a wall.
+	/// </summary>
+	public float Trace( Vector3 from, Vector3 to, out Vector3 face )
+	{
+		bool isIn = false;
+		float end = 1;
+		var ends = Vector3.Zero;
+		Follow( 1, 0, 1, Vector3.Zero );
+		face = ends;
+		return end;
+
+		// The part of the line between two fractions in what's under a node; gives whether it has ended.
+		bool Follow( int node, float start, float stop, Vector3 crossed )
+		{
+			while ( node > 0 )
+			{
+				var (plane, front, back) = nodes[node];
+				var (normal, distance) = planes[plane];
+				float before = Vector3.Dot( normal, from + (to - from) * start ) - distance, after = Vector3.Dot( normal, from + (to - from) * stop ) - distance;
+				bool isFront = before > 0;
+				if ( isFront == after > 0 )
+				{
+					node = isFront ? front : back;
+					continue;
+				}
+				float middle = start + (stop - start) * before / (before - after);
+				if ( Follow( isFront ? front : back, start, middle, crossed ) )
+					return true;
+				(node, start, crossed) = (isFront ? back : front, middle, isFront ? normal : -normal);
+			}
+			if ( node < 0 )
+				isIn = true;
+			if ( node < 0 || !isIn )
+				return false;
+			(end, ends) = (start, crossed);
+			return true;
+		}
+	}
+
+	/// <summary>
 	/// The corners of the shortest way from one place to another, without where it starts. Gives false for none, and null
 	/// where there are no areas at the start. Either place may be so far beside the areas (<paramref name="reach"/>), as next
 	/// to a wall nobody that wide can stand. There's no way through the boxes in <paramref name="blocks"/>, which one that's
-	/// so wide to either side of its middle keeps clear of.
+	/// so wide to either side of its middle keeps clear of. One that <paramref name="flies"/> takes any area and way out.
 	/// </summary>
-	public bool? Find( Vector3 from, Vector3 to, float reach, IReadOnlyList<BBox> blocks, float halfWidth, List<Vector3> corners )
+	public bool? Find( Vector3 from, Vector3 to, float reach, IReadOnlyList<BBox> blocks, float halfWidth, List<Vector3> corners, bool flies = false )
 	{
 		corners.Clear();
-		int first = AreaNear( from, reach, blocks, out var start ), last = AreaNear( to, reach, blocks, out var end );
+		int first = AreaNear( from, reach, blocks, flies, out var start ), last = AreaNear( to, reach, blocks, flies, out var end );
 		if ( first == 0 )
 			return null;
 		if ( last == 0 )
@@ -170,16 +217,23 @@ sealed class MonsterAreas
 				found = entry;
 				break;
 			}
-			foreach ( var exit in areas[entry.Area].Exits )
+			Leave( areas[entry.Area].Exits );
+			if ( flies )
+				Leave( areas[entry.Area].Flights );
+
+			void Leave( List<Exit> exits )
 			{
-				float farther = length + by.End.Distance( exit.Start ) + exit.Start.Distance( exit.End );
-				var next = EntryOf( exit.To, exit.End );
-				if ( reached.TryGetValue( next, out var known ) && known.Length <= farther )
-					continue;
-				if ( isWalled && IsBlocked( by.End, exit.Start ) || (isWalled || walled.Contains( exit.To )) && IsBlocked( exit.Start, exit.End ) )
-					continue;
-				reached[next] = (farther, entry, exit);
-				open.Enqueue( next, farther + exit.End.Distance( to ) );
+				foreach ( var exit in exits )
+				{
+					float farther = length + by.End.Distance( exit.Start ) + exit.Start.Distance( exit.End );
+					var next = EntryOf( exit.To, exit.End );
+					if ( reached.TryGetValue( next, out var known ) && known.Length <= farther )
+						continue;
+					if ( isWalled && IsBlocked( by.End, exit.Start ) || (isWalled || walled.Contains( exit.To )) && IsBlocked( exit.Start, exit.End ) )
+						continue;
+					reached[next] = (farther, entry, exit);
+					open.Enqueue( next, farther + exit.End.Distance( to ) );
+				}
 			}
 		}
 		if ( found is not { } at )

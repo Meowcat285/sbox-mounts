@@ -349,8 +349,9 @@ sealed class ActorModel
 
 	Graph MakeGraph( string name, List<Clip> clips )
 	{
-		if ( clips.Count == 0 || rig.Channels.Count == 0 )
-			throw new InvalidDataException( "it has no animations or no channels" );
+		if ( clips.Count == 0 )
+			throw new InvalidDataException( "it has no animations" );
+		// Without channels, as a turret is, its animations run but move none of its joints: only what it looks with turns.
 		var b = Graph.Builder.WithSkeleton( rig.Skeleton );
 		// Every parameter has to be there before anything that reads one.
 		var parameters = new Dictionary<string, GraphBuilder.Node>();

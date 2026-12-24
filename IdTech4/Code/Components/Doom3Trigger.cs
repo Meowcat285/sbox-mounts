@@ -12,7 +12,13 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 
 	void IDoom3Saved.KeepState( Doom3StateFields state ) => KeepState( state );
 
-	private protected virtual void KeepState( Doom3StateFields state ) => Touchable = state.Value( "touchable", Touchable );
+	private protected virtual void KeepState( Doom3StateFields state )
+	{
+		Touchable = state.Value( "touchable", Touchable );
+		int number = state.Value( "owner", owner?.Handler is Doom3Entity { Number: > 0 } by ? by.Number : 0 );
+		if ( state.IsReading )
+			owner = number > 0 ? Doom3EntitySync.Get( Scene )?.EntityOf( number )?.Script : null;
+	}
 
 	/// <summary>Whether triggers may go off here: on the host, and not while the map waits to be put back from a save.</summary>
 	private protected bool GoesOff => Doom3EntitySync.IsAuthority && Scripts is not { IsHeld: true };
@@ -28,7 +34,12 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 			if ( touchedAt == WorldTransform )
 				return touchedIn;
 			touchedAt = WorldTransform;
-			return touchedIn = Components.Get<BoxCollider>( FindMode.EverythingInSelf ) is { } box ? BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform ) : default;
+			return touchedIn = Components.Get<Collider>( FindMode.EverythingInSelf ) switch
+			{
+				BoxCollider box => BBox.FromPositionAndSize( box.Center, box.Scale ).Transform( WorldTransform ),
+				HullCollider round => BBox.FromPositionAndSize( round.Center, new Vector3( round.Radius * 2, round.Radius * 2, round.Height ) ).Translate( WorldPosition ),
+				_ => default,
+			};
 		}
 	}
 
@@ -71,9 +82,18 @@ public abstract class Doom3TriggerBase : Component, IDoom3ScriptEvents, IDoom3Sa
 			case "disable":
 				SetTouchable( false );
 				return true;
+			// 0x1001f5d0
+			case "setOwner":
+				owner = call.Entity( 0 );
+				return true;
 		}
 		return false;
 	}
+
+	/// <summary>Who doesn't touch it, such as an archvile its own flames (0x1001f2b7), if anyone.</summary>
+	Scripting.ScriptEntity owner;
+
+	private protected bool IsOwnedBy( Doom3Actor actor ) => owner is not null && Doom3EntityEvents.ObjectOf( owner ) == actor.GameObject;
 
 	protected virtual void SetTouchable( bool touchable ) => Touchable = touchable;
 }
@@ -593,7 +613,7 @@ public sealed class Doom3HurtTrigger : Doom3TriggerBase, Component.ITriggerListe
 	/// </summary>
 	void IDoom3TouchedByActors.TouchedBy( Doom3Actor actor )
 	{
-		if ( !Touchable || PlayerOnly || !GoesOff )
+		if ( !Touchable || PlayerOnly || !GoesOff || IsOwnedBy( actor ) )
 			return;
 		Doom3Signal.Raise( Entity, Doom3Signal.Touch );
 		if ( !On || Now < nextTime || Entity?.Game is not { } game )

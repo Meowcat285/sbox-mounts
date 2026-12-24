@@ -29,6 +29,9 @@ public sealed partial class Doom3Actor
 		public int Started, Duration;
 		public float Range;
 
+		/// <summary>How fast one that flies goes at most (+0xFB0), 0 for one that isn't to get anywhere.</summary>
+		public float Speed;
+
 		/// <summary>Which way it wanders, and until when it keeps to it.</summary>
 		public float WanderYaw;
 		public int NextWander;
@@ -105,7 +108,7 @@ public sealed partial class Doom3Actor
 		blockedMoveTime = Whole( "blockedMoveTime", 750 );
 		blockedAttackTime = Whole( "blockedAttackTime", 750 );
 		kickForce = Number( "kick_force", 4096 );
-		flySpeed = Number( "fly_speed", 100 );
+		SetUpFly();
 		ignoresObstacles = Whole( "ignore_obstacles" ) != 0;
 		areasName = Key( "use_aas" );
 	}
@@ -145,7 +148,7 @@ public sealed partial class Doom3Actor
 			move.Started = Scripts.EventTime;
 			move.NextWander = 0;
 		}
-		(move.Command, move.Destination, move.Goal, move.Status) = (command, to, goal, MoveStatus.Moving);
+		(move.Command, move.Destination, move.Goal, move.Status, move.Speed) = (command, to, goal, MoveStatus.Moving, flySpeed);
 		SetFlag( moveDoneField, false );
 		SetFlag( unreachableField, false );
 		SetFlag( forwardField, true );
@@ -163,7 +166,7 @@ public sealed partial class Doom3Actor
 		var box = Box;
 		return MathF.Abs( place.x - at.x ) <= box.Maxs.x + 8 && MathF.Abs( place.y - at.y ) <= box.Maxs.y + 8 && place.z + 8 >= at.z + box.Mins.z && place.z - 8 <= at.z + box.Maxs.z;
 
-		bool IsWithin( float across ) => MathF.Abs( place.x - at.x ) < across && MathF.Abs( place.y - at.y ) < across && at.z > place.z - 8 && at.z < place.z + 64;
+		bool IsWithin( float across ) => MathF.Abs( place.x - at.x ) < across && MathF.Abs( place.y - at.y ) < across && place.z > at.z - 8 && place.z < at.z + 64;
 	}
 
 	// ---- Its ways
@@ -190,6 +193,8 @@ public sealed partial class Doom3Actor
 	{
 		if ( Doom3Navigation.Get( Scene ) is not { } navigation )
 			return Doom3Navigation.Answer.NoMesh;
+		if ( moveType == MoveType.Fly )
+			return FindFlight( navigation, to, corners );
 		if ( navigation.AreasOf( areasName ) is { } areas )
 			return navigation.Find( areas, Box.Maxs.x, WorldPosition, to, corners );
 		var answer = navigation.Find( WorldPosition, to, corners );
@@ -227,11 +232,14 @@ public sealed partial class Doom3Actor
 	/// <summary>The next corner of a way. One is behind it once it's near it, or has gone past the line across the way there.</summary>
 	Vector3 NextCorner( Way way, Vector3 to )
 	{
-		var at = WorldPosition.WithZ( 0 );
+		// One that flies has to be as high as the corner is too, and swings past it.
+		bool flies = moveType == MoveType.Fly;
+		float level = flies ? 1 : 0, near = flies ? 24 : 12;
+		var at = WorldPosition.WithZ( WorldPosition.z * level );
 		while ( way.At < way.Corners.Count - 1 )
 		{
-			var corner = way.Corners[way.At].WithZ( 0 );
-			if ( corner.DistanceSquared( at ) > 12 * 12 && Vector3.Dot( at - corner, corner - way.Before.WithZ( 0 ) ) < 0 )
+			var corner = way.Corners[way.At].WithZ( way.Corners[way.At].z * level );
+			if ( corner.DistanceSquared( at ) > near * near && Vector3.Dot( at - corner, corner - way.Before.WithZ( way.Before.z * level ) ) < 0 )
 				break;
 			way.Before = way.Corners[way.At++];
 		}
@@ -377,6 +385,7 @@ public sealed partial class Doom3Actor
 		move.Direction = (to - WorldPosition) / (move.Duration * 0.001f);
 		if ( moveType != MoveType.Fly )
 			move.Direction.z = 0;
+		move.Speed = move.Direction.Length;
 		SetFlag( moveDoneField, false );
 		SetFlag( unreachableField, false );
 	}
@@ -398,7 +407,8 @@ public sealed partial class Doom3Actor
 			case MoveCommand.None: StopMove( saved.Status ); break;
 			case MoveCommand.FaceEnemy: Face( MoveCommand.FaceEnemy, null ); break;
 			case MoveCommand.FaceEntity: Face( MoveCommand.FaceEntity, saved.Goal ); break;
-			case MoveCommand.ToEnemy or MoveCommand.ToEnemyHeight: MoveToEnemy(); break;
+			case MoveCommand.ToEnemy: MoveToEnemy(); break;
+			case MoveCommand.ToEnemyHeight: MoveToEnemyHeight(); break;
 			case MoveCommand.ToEntity: MoveToEntity( saved.Goal ); break;
 			case MoveCommand.OutOfRange: MoveOutOfRange( saved.Goal, saved.Range ); break;
 			case MoveCommand.ToAttackPosition: MoveToAttackPosition( saved.Goal, saved.Animation ); break;
@@ -426,11 +436,10 @@ public sealed partial class Doom3Actor
 				Forget( MoveCommand.ToEnemy );
 				MoveToEnemy();
 				return true;
-			// 0x100bf1d0: only flying ones go up to it, which have a way of moving of their own.
+			// 0x100bf1d0
 			case "moveToEnemyHeight":
 				Forget( MoveCommand.ToEnemyHeight );
-				if ( moveType == MoveType.Fly )
-					MoveToEnemy();
+				MoveToEnemyHeight();
 				return true;
 			case "moveToEntity":
 				Forget( MoveCommand.ToEntity );
@@ -487,7 +496,7 @@ public sealed partial class Doom3Actor
 				return true;
 			// 0x100c2930
 			case "canReachEnemy":
-				c.Return( EnemyObject is { } fought && !IsOnLadder( fought ) && FloorUnder( fought ) is { } below && CanReach( below ) );
+				c.Return( EnemyObject is { } fought && StandsAt( fought ) is { } below && CanReach( below ) );
 				return true;
 			// 0x100c2a20
 			case "getReachableEntityPosition":
@@ -512,8 +521,18 @@ public sealed partial class Doom3Actor
 			case "animTurn":
 				AnimTurn( c.Float( 0 ) );
 				return true;
+			// 0x100bf780: what it's on its way with goes at the new speed too, unless that's another one.
 			case "setFlySpeed":
+				if ( move.Speed == flySpeed )
+					move.Speed = c.Float( 0 );
 				flySpeed = c.Float( 0 );
+				return true;
+			// 0x100bf7c0, 0x100bf7d0
+			case "setFlyOffset":
+				flyOffset = (int)c.Float( 0 );
+				return true;
+			case "clearFlyOffset":
+				flyOffset = Whole( "fly_offset" );
 				return true;
 		}
 		return false;
@@ -544,6 +563,11 @@ public sealed partial class Doom3Actor
 		if ( move.Command < MoveCommand.ToEnemy )
 			(lastMoveOrigin, lastMoveTime) = (Vector3.Zero, now);
 		obstacle = null;
+		if ( moveType == MoveType.Fly && !Entity.IsBound )
+		{
+			Fly( now );
+			return;
+		}
 		switch ( move.Command )
 		{
 			case MoveCommand.FaceEnemy when enemy is not null:
@@ -558,8 +582,8 @@ public sealed partial class Doom3Actor
 				break;
 		}
 		Turn( now );
-		// Flying ones and those that stay where they are only turn.
-		if ( moveType is MoveType.Fly or MoveType.Static || Entity.IsBound )
+		// Those that stay where they are only turn.
+		if ( moveType == MoveType.Static || Entity.IsBound )
 		{
 			(fallSpeed, lastVelocity) = (0, Vector3.Zero);
 			return;
@@ -639,13 +663,15 @@ public sealed partial class Doom3Actor
 			place = move.Destination;
 			return true;
 		}
-		if ( move.Command != MoveCommand.Wander )
+		if ( move.Command != MoveCommand.Wander && now >= stoppedUntil )
 		{
 			var way = move.Command == MoveCommand.ToEnemy ? enemyWay : moveWay;
 			// While its enemy can't be reached the way kept is one to where it is, not to the nearest it could be.
-			if ( way == enemyWay && way.Answer == Doom3Navigation.Answer.NoWay && !way.To.AlmostEqual( move.Destination, 24 ) )
+			// One that flies goes over its enemy at the end of that way.
+			var to = moveType == MoveType.Fly && move.Command == MoveCommand.ToEnemy ? enemyGoal : move.Destination;
+			if ( way == enemyWay && way.Answer == Doom3Navigation.Answer.NoWay && !way.To.AlmostEqual( to, 24 ) )
 				way = moveWay;
-			var answer = FindWay( way, move.Destination );
+			var answer = FindWay( way, to );
 			if ( answer == Doom3Navigation.Answer.Way )
 			{
 				move.NextWander = 0;
@@ -660,6 +686,8 @@ public sealed partial class Doom3Actor
 		if ( (now > move.NextWander || !CanGo( move.WanderYaw )) && !NewWanderDirection( move.Destination ) )
 			return Unreachable();
 		place = WorldPosition + Rotation.FromYaw( move.WanderYaw ).Forward * 2048;
+		if ( moveType == MoveType.Fly )
+			place.z += wanderUp * 2048;
 		return true;
 	}
 
@@ -704,7 +732,7 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>Whether it could go 48 units one way (StepDirection, 0x100b03f0), up to who it goes to at most.</summary>
-	bool CanGo( float direction, bool byAreas = true ) =>
+	bool CanGo( float direction, bool byAreas = true ) => moveType == MoveType.Fly ? CanFly( direction ) :
 		CanGo( Rotation.FromYaw( direction ).Forward * 48, move.Command is MoveCommand.ToEnemy or MoveCommand.ToEntity ? Doom3EntityEvents.ObjectOf( move.Goal ) : null, byAreas );
 
 	/// <summary>
@@ -836,7 +864,8 @@ public sealed partial class Doom3Actor
 		var box = Box;
 		var trace = Scene.Trace.Box( box, from, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( past );
 		var hit = trace.Run();
-		for ( int tries = 0; hit.StartedSolid && tries < 4; tries++ )
+		// Those it's in don't count as tries: among several it would run out of them, and go through a floor.
+		for ( int tries = 0, others = 0; hit.StartedSolid && tries < 4 && others < 32; )
 		{
 			if ( LooseOf( hit.GameObject ) is { } loose )
 			{
@@ -844,8 +873,12 @@ public sealed partial class Doom3Actor
 				if ( Vector3.Dot( toward, by ) > 0 )
 					return new Contact( true, from, -toward.Normal, loose, null );
 				trace = trace.IgnoreGameObjectHierarchy( loose );
+				others++;
+				hit = trace.Run();
+				continue;
 			}
-			else if ( !isUpright && box == Box && BesideWall( from, trace ) is { } beside )
+			tries++;
+			if ( !isUpright && box == Box && BesideWall( from, trace.WithoutTags( "npc", "player" ) ) is { } beside )
 			{
 				// Along a wall it gets as near as touching it, which already counts as inside.
 				(from, to) = (beside, beside + by);
@@ -858,7 +891,7 @@ public sealed partial class Doom3Actor
 				// through a shaft just as wide as it is (alphalabs2's trites).
 				var less = !isUpright ? new Vector3( 2 ) : box == Box ? new Vector3( 0.125f, 0.125f, 0 ) : new Vector3( 2, 2, 0 );
 				box = new BBox( box.Mins + less, box.Maxs - less );
-				trace = Scene.Trace.Box( box, from, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( past );
+				trace = trace.Size( box );
 			}
 			hit = trace.Run();
 		}
@@ -887,18 +920,23 @@ public sealed partial class Doom3Actor
 		return new Contact( true, from + by * share, normal, stopper, namesSurface ? Doom3Surfaces.TypeOf( hit ) : null );
 	}
 
-	/// <summary>The nearest place, up to 2 units away, where its box is out of the wall or door that it touches; null for none.</summary>
-	static Vector3? BesideWall( Vector3 at, SceneTrace trace )
+	/// <summary>
+	/// The nearest place, up to 2 units away, where its box is out of the wall or door that it touches, or the floor or ceiling
+	/// if it flies; null for none.
+	/// </summary>
+	Vector3? BesideWall( Vector3 at, SceneTrace trace )
 	{
+		int levels = moveType == MoveType.Fly ? 3 : 1;
 		for ( float far = WallGap; far <= 2; far *= 4 )
-			for ( int i = 0; i < 8; i++ )
-			{
-				// First the four that a wall mostly faces, then those out of a corner. In two directions at once it's as far in each.
-				var way = i < 4 ? Rotation.FromYaw( i * 90 ).Forward : new Vector3( i is 4 or 5 ? 1 : -1, i is 4 or 6 ? 1 : -1, 0 );
-				var beside = at + way * far;
-				if ( !trace.FromTo( beside, beside ).Run().StartedSolid )
-					return beside;
-			}
+			for ( int level = 0; level < levels; level++ )
+				for ( int i = level == 0 ? 1 : 0; i <= 8; i++ )
+				{
+					// First the four that a wall mostly faces, then those out of a corner. In several directions at once it's as far in each.
+					var way = i == 0 ? default : i <= 4 ? Rotation.FromYaw( (i - 1) * 90 ).Forward : new Vector3( i is 5 or 6 ? 1 : -1, i is 5 or 7 ? 1 : -1, 0 );
+					var beside = at + way.WithZ( level switch { 1 => 1, 2 => -1, _ => 0 } ) * far;
+					if ( !trace.FromTo( beside, beside ).Run().StartedSolid )
+						return beside;
+				}
 		var above = at + Vector3.Up * WallGap;
 		return trace.FromTo( above, above ).Run().StartedSolid ? null : above;
 	}

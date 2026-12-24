@@ -98,13 +98,16 @@ public sealed class Doom3Navigation : GameObjectSystem<Doom3Navigation>
 	/// <summary>The map's own areas of one size, or null if it has none or they're what the mesh is made after.</summary>
 	internal MonsterAreas AreasOf( string name ) => Map.IsValid() ? Map.AreasOf( name ) : null;
 
+	/// <summary>The map's own areas of any size, or null if it has none: the mesh is only over floors, which who flies doesn't keep to.</summary>
+	internal MonsterAreas AllAreasOf( string name ) => Map.IsValid() ? Map.AllAreasOf( name ) : null;
+
 	/// <summary>Whether those areas allow a straight move, by ledges above all; always on a map without them.</summary>
 	internal bool Allows( string areas, Vector3 from, Vector3 by ) => !Map.IsValid() || Map.AllAreasOf( areas )?.Allows( from, by ) != false;
 
 	readonly List<BBox> blocks = [];
 
-	/// <summary>The same through a map's own areas, for one that's so wide to either side of its middle.</summary>
-	internal Answer Find( MonsterAreas areas, float halfWidth, Vector3 from, Vector3 to, List<Vector3> corners )
+	/// <summary>The same through a map's own areas, for one that's so wide to either side of its middle, and may fly.</summary>
+	internal Answer Find( MonsterAreas areas, float halfWidth, Vector3 from, Vector3 to, List<Vector3> corners, bool flies = false )
 	{
 		using var profile = ScopeFind.Start();
 		blocks.Clear();
@@ -115,7 +118,7 @@ public sealed class Doom3Navigation : GameObjectSystem<Doom3Navigation>
 				var box = area.SceneVolume.Box.Transform( area.WorldTransform );
 				blocks.Add( new BBox( box.Mins - Vector3.Up * MonsterAreas.Below, box.Maxs ) );
 			}
-		return areas.Find( from, to, MathF.Max( halfWidth, OffMeshAcross ), blocks, halfWidth, corners ) switch { null => Answer.NoMesh, true => Answer.Way, _ => Answer.NoWay };
+		return areas.Find( from, to, MathF.Max( halfWidth, OffMeshAcross ), blocks, halfWidth, corners, flies ) switch { null => Answer.NoMesh, true => Answer.Way, _ => Answer.NoWay };
 	}
 
 	/// <summary>

@@ -251,6 +251,9 @@ public sealed partial class Doom3Actor
 
 	static bool IsOnLadder( GameObject go ) => Doom3Entity.PlayerOf( go ) is { IsClimbing: true };
 
+	/// <summary>Where it would go to be with somebody: the floor under them, or where they are for one that flies; null for nowhere.</summary>
+	Vector3? StandsAt( GameObject go ) => moveType == MoveType.Fly ? go.WorldPosition : IsOnLadder( go ) ? null : FloorUnder( go );
+
 	/// <summary>
 	/// What it knows of its enemy, each frame before its script runs (UpdateEnemyPosition, 0x100b2bd0): whether it sees it
 	/// and has it in view, and with that, or if it's the one that everybody hears and near enough, where it is.
@@ -260,7 +263,7 @@ public sealed partial class Doom3Actor
 		if ( EnemyObject is not { } go )
 			return;
 		// Whether there's a way there is only asked for while it goes there, and not every frame (WayToEnemy).
-		if ( (moveType == MoveType.Fly ? go.WorldPosition : IsOnLadder( go ) ? null : FloorUnder( go )) is { } stands && move.Command != MoveCommand.ToEnemy )
+		if ( StandsAt( go ) is { } stands && move.Command != MoveCommand.ToEnemy )
 			enemyReachableAt = stands;
 		bool sees = CanSee( go, false );
 		SetFlag( enemyVisibleField, sees );
@@ -281,7 +284,7 @@ public sealed partial class Doom3Actor
 		enemyEyes = EyesOf( go ) - enemyAt;
 		enemyGoal = enemyReachableAt;
 		bool goes = move.Command == MoveCommand.ToEnemy;
-		if ( IsOnLadder( go ) || FloorUnder( go ) is not { } stands )
+		if ( StandsAt( go ) is not { } stands )
 		{
 			if ( goes )
 				SetFlag( unreachableField, true );
@@ -293,7 +296,7 @@ public sealed partial class Doom3Actor
 			if ( reaches )
 				enemyGoal = enemyReachableAt = stands;
 			SetFlag( unreachableField, !reaches );
-			move.Destination = enemyGoal;
+			move.Destination = moveType == MoveType.Fly ? OverEnemy( enemyGoal ) : enemyGoal;
 		}
 		else
 			enemyGoal = stands;

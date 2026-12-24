@@ -63,13 +63,16 @@ public sealed partial class Doom3Actor
 			case "locateEnemy":
 				if ( EnemyObject is { } located )
 				{
-					enemyReachableAt = FloorUnder( located ) ?? enemyReachableAt;
+					enemyReachableAt = StandsAt( located ) ?? FloorUnder( located ) ?? enemyReachableAt;
 					KnowEnemy( located );
 				}
 				return true;
 			// 0x10012090: whether anyone has it for an enemy.
 			case "hasEnemies":
 				c.Return( Doom3Actors.Get( Scene )?.HasEnemies( Entity.Script ) == true );
+				return true;
+			case "nextEnemy":
+				c.Return( Doom3Actors.Get( Scene )?.NextEnemy( Entity.Script, c.Entity( 0 ) ) );
 				return true;
 
 			// ---- Where it could go
@@ -175,13 +178,18 @@ public sealed partial class Doom3Actor
 			case "getHealth":
 				c.Return( (float)health );
 				return true;
-			// 0x100c0580: at 0 or less it takes itself for dead, but isn't killed.
+			// 0x100c0580: at 0 or less it takes itself for dead, but isn't killed. With more a dead one is alive again.
 			case "setHealth":
 				health = (int)c.Float( 0 );
+				if ( IsDead && health > 0 )
+					Revive();
 				takesDamage = true;
 				SetFlag( "AI_DEAD", health <= 0 );
 				if ( health > 0 && Monster is { } living )
 					living.Health = health;
+				return true;
+			case "stopRagdoll":
+				StopRagdoll();
 				return true;
 			case "allowDamage":
 				takesDamage = true;

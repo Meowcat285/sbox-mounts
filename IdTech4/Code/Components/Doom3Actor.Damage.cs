@@ -1,6 +1,7 @@
 using IdTech4.Actors;
 using IdTech4.Formats;
 using IdTech4.Scripting;
+using Sandbox.Npcs.Layers;
 
 namespace IdTech4;
 
@@ -193,8 +194,14 @@ public sealed partial class Doom3Actor
 		takesDamage = false;
 		if ( Entity.IsBound )
 			Entity.Unbind();
-		if ( HasRagdoll || !string.IsNullOrEmpty( Key( "model_death" ) ) )
+		bool bursts = !string.IsNullOrEmpty( Key( "model_death" ) );
+		if ( HasRagdoll || bursts )
 			PlaySound( "snd_death", 1 );
+		if ( bursts )
+		{
+			Doom3ShaderParms.For( Entity )?.SetParm( 4, -now * 0.001f );
+			Velocity = Vector3.Zero;
+		}
 		// Whatever it waited for won't come, and one that had stopped thinking does again.
 		stopped = false;
 		script.SetState( "state_Killed" );
@@ -269,11 +276,91 @@ public sealed partial class Doom3Actor
 		ApplyStill();
 	}
 
-	/// <summary>What the engine does to an NPC that becomes a ragdoll, on every machine.</summary>
+	/// <summary>It died or came back to life, on the machines that are told.</summary>
+	void ApplyLife( bool before, bool now )
+	{
+		if ( now )
+			RemoveAttachments();
+		else if ( before )
+			StandUp();
+	}
+
+	/// <summary>Whether what it left as it died isn't there any more: it waits, unseen, to be brought back to life.</summary>
+	bool isBodiless;
+
+	/// <summary>Has its ragdoll go (0x100bf0f0), and with it what would clear the body away after a while.</summary>
+	void StopRagdoll()
+	{
+		if ( !IsDead )
+			return;
+		isBodiless = true;
+		foreach ( var physics in Components.GetAll<ModelPhysics>( FindMode.EverythingInSelf ).ToArray() )
+		{
+			physics.Destroy();
+			Network.Refresh( physics );
+		}
+	}
+
+	/// <summary>
+	/// Makes a dead one an NPC again, as it was built: the engine's own is over with its death. An archvile has the monsters
+	/// that it brings back do this themselves (<c>state_Resurrect</c>). On the host.
+	/// </summary>
+	void Revive()
+	{
+		StopRagdoll();
+		isBodiless = IsStill = IsDead = false;
+		Velocity = Vector3.Zero;
+		StandUp();
+		string Value( string key ) => Key( key );
+		if ( GameObject.Children.FirstOrDefault( x => x.Name == "collider" ) is { } hull )
+		{
+			Hull = MapBuilder.AddHull( hull, Value );
+			Network.Refresh( Hull );
+		}
+		if ( Components.Get<ModelHitboxes>( FindMode.EverythingInSelf ) is null )
+		{
+			var hitboxes = AddComponent<ModelHitboxes>();
+			(hitboxes.Renderer, hitboxes.Target) = (Renderer, GameObject);
+			Network.Refresh( hitboxes );
+		}
+		var npc = MapBuilder.AddNpc( Renderer, Key( "classname" ), Value );
+		// The clients' NPC takes the layers that are there before it.
+		foreach ( var layer in Components.GetAll<BaseNpcLayer>( FindMode.EverythingInSelf ).ToArray() )
+			Network.Refresh( layer );
+		Network.Refresh( npc );
+		Network.Refresh( this );
+		ApplySolid();
+	}
+
+	/// <summary>Its body is an actor's again, on every machine.</summary>
+	void StandUp()
+	{
+		GameObject.Tags.Remove( "ragdoll" );
+		GameObject.Tags.Remove( "removable" );
+		GameObject.Tags.Add( "npc" );
+		if ( Renderer.IsValid() )
+		{
+			Renderer.ClearPhysicsBones();
+			Renderer.UseAnimGraph = true;
+		}
+		HiddenChanged();
+		Scripts?.Animate( this );
+	}
+
+	/// <summary>
+	/// What the engine does to an NPC that becomes a ragdoll, on every machine. With a <c>model_death</c> that's what is seen
+	/// of it from now on, as of a lost soul, which bursts.
+	/// </summary>
 	void ApplyStill()
 	{
 		if ( !IsStill )
 			return;
+		if ( Key( "model_death" ) is { Length: > 0 } remains && Renderer.IsValid() && Components.Get<Doom3Particles>() is null )
+		{
+			Renderer.Enabled = false;
+			var particles = AddComponent<Doom3Particles>();
+			(particles.Mount, particles.Particle, particles.Offset) = (Entity.Mount, remains, Doom3EntityEvents.Vector( Key( "offsetModel" ) ));
+		}
 		foreach ( var collider in Components.GetAll<Collider>( FindMode.EverythingInSelfAndDescendants ).ToArray() )
 			collider.Destroy();
 		Components.Get<ModelHitboxes>( FindMode.EverythingInSelf )?.Destroy();

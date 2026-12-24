@@ -76,7 +76,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	internal ScriptEntity Enemy => enemy;
 
 	/// <summary>Whether it's been killed.</summary>
-	[Sync( SyncFlags.FromHost ), Change( nameof( RemoveAttachments ) )] public bool IsDead { get; private set; }
+	[Sync( SyncFlags.FromHost ), Change( nameof( ApplyLife ) )] public bool IsDead { get; private set; }
 
 	/// <summary>Whether anyone would see it do anything: while not, it doesn't think (see <see cref="Doom3Actors"/>).</summary>
 	[Sync( SyncFlags.FromHost )] public bool IsDormant { get; private set; }
@@ -374,12 +374,13 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	}
 
 	/// <summary>
-	/// Activated (0x100be6b0): a dead one does nothing; one with scenes plays them; else its script is told, and whoever did
-	/// it, or the player if it wasn't one, becomes its enemy unless they're on its side.
+	/// Activated (0x100be6b0): a dead one does nothing, as those that an archvile has yet to raise don't; one with scenes
+	/// plays them; else its script is told, and whoever did it, or the player if it wasn't one, becomes its enemy unless
+	/// they're on its side.
 	/// </summary>
 	public void Activate( GameObject activator )
 	{
-		if ( !Doom3EntitySync.IsAuthority || IsDead || !SetUpHost() )
+		if ( !Doom3EntitySync.IsAuthority || IsDead || !SetUpHost() || GetFlag( "AI_DEAD" ) )
 			return;
 		unseenSince = -1;
 		stopped = false;
@@ -435,7 +436,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		else if ( EnemyObject is { } known )
 		{
 			// 0x100bcc49: where it is now, whether it's seen or not.
-			enemyReachableAt = FloorUnder( known ) ?? known.WorldPosition;
+			enemyReachableAt = StandsAt( known ) ?? FloorUnder( known ) ?? known.WorldPosition;
 			KnowEnemy( known );
 			SetChatter();
 		}

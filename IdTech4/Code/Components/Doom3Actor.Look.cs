@@ -100,7 +100,7 @@ public sealed partial class Doom3Actor
 		var holdsParts = new bool[joints.Count];
 		for ( int i = joints.Count - 1; i >= 0; i-- )
 		{
-			placed[i] = shares.ContainsKey( joints[i].Name ) || holdsParts[i];
+			placed[i] = shares.ContainsKey( joints[i].Name ) || joints[i].Name.Equals( tiltJoint, StringComparison.OrdinalIgnoreCase ) || holdsParts[i];
 			if ( joints[i].Parent >= 0 && (holdsParts[i] || parts.Contains( joints[i].Name )) )
 				holdsParts[joints[i].Parent] = true;
 		}
@@ -108,7 +108,7 @@ public sealed partial class Doom3Actor
 		for ( int i = 0; i < joints.Count; i++ )
 		{
 			turned[i] = joints[i].Parent < 0 ? -1 : turned[joints[i].Parent];
-			if ( shares.Count == 0 || !placed[i] )
+			if ( shares.Count == 0 && tiltJoint is null || !placed[i] )
 				continue;
 			lookJoints.Add( new LookJoint( joints[i].Name, shares.GetValueOrDefault( joints[i].Name ), turned[i] ) );
 			turned[i] = lookJoints.Count - 1;
@@ -130,6 +130,10 @@ public sealed partial class Doom3Actor
 	/// takes its joints from there (0x10004950, which clears the turns with 0x100d2d40), as the engine's does.
 	/// </summary>
 	internal bool Looks => (!IsDead || IsStill && looksAway) && IsShown && (lookJoints is null || lookJoints.Count > 0 || focusJoint is not null);
+
+	/// <summary>Whether its head or its flying turns any of its joints now.</summary>
+	bool IsTurned => lookAngles.pitch * lookAngles.pitch + lookAngles.yaw * lookAngles.yaw + lookAngles.roll * lookAngles.roll >= 0.0001f
+		|| tiltJoint is not null && leanPitch * leanPitch + leanRoll * leanRoll >= 0.0001f;
 
 	/// <summary>Turns its joints to where it looks, on every machine once its animation has posed them this frame.</summary>
 	internal void PlaceLook( int now )
@@ -160,9 +164,11 @@ public sealed partial class Doom3Actor
 				focusAt = toward;
 			for ( int i = 0; i < frames; i++ )
 				TurnLook( toward, now );
+			if ( tiltJoint is not null )
+				Lean( frames );
 			lookedLast = frame;
 		}
-		if ( lookAngles.pitch * lookAngles.pitch + lookAngles.yaw * lookAngles.yaw + lookAngles.roll * lookAngles.roll < 0.0001f )
+		if ( !IsTurned )
 		{
 			if ( looksAway )
 				Renderer.ClearPhysicsBones();
@@ -184,6 +190,8 @@ public sealed partial class Doom3Actor
 			var at = body.ToLocal( animated );
 			var turned = before.ToWorld( at );
 			turned.Rotation = Rotation.From( lookAngles.pitch * joint.Share.x, lookAngles.yaw * joint.Share.y, lookAngles.roll * joint.Share.z ) * turned.Rotation;
+			if ( joint.Name.Equals( tiltJoint, StringComparison.OrdinalIgnoreCase ) )
+				turned.Rotation = Rotation.From( leanPitch, 0, leanRoll ) * turned.Rotation;
 			var by = turned.Rotation * at.Rotation.Inverse;
 			lookDeltas[i] = new Transform( turned.Position - by * at.Position, by );
 			Renderer.SetBoneTransform( bone, turned );

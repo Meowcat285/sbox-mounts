@@ -6576,6 +6576,134 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5d2: flyers, archvile, turrets (2026-12-24; committed)
+
+Lost soul, cacodemon, cherub, archvile and the turrets (`monster_turret`, `monster_turret_light`). None was left out. The turret isn't in the spawn menu, by choice: it can't be hurt, hangs from a
+ceiling and would stand on the floor.
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3) or as from the scripts.
+
+- **Flying**: a frame of it 0x100bb900, steering 0x100ad9a0, seeking 0x100ada50, bobbing 0x100b1eb0, height over the enemy 0x100b7fd0, speed 0x100adae0, leaning 0x100b1bd0 (joint `bone_flytilt`, else
+  the whole model), turning 0x100b21b0. No gravity. Defaults: bob 50 strong, 2 and 2.7 fast, seek 4, roll 90 (at most 60), pitch 45 (at most 30).
+- **Ways of flyers**: the `.aas48` areas' own flying exits (travel type 2048). A straight line is tested by 0x100c77a0 with 0x100c7460: the first thing in the way ends it, without sliding along walls.
+- **A charge** (0x100c3bd0) goes for the enemy's eyes plus the fly offset; only something in the way stops it.
+- **Arriving** (0x100af370): the goal must be from 8 below to 64 above the monster's own origin.
+- **`model_death`** (0x100bc8c4): only the lost soul has it. It stops (0x100bc90e) and turns into that particle model. Everybody else keeps his speed as he dies. All its smoke then comes from its
+  origin plus `offsetModel` (run).
+- **Raised minions**: they're the map's own monsters, killed unseen at the start. `stopRagdoll` 0x100bf0f0, `setHealth` 0x100c0580, `nextEnemy` 0x100120a0. One that is dead ignores triggers (0x100be6b0).
+- **Flames**: hurt triggers without brushes, with `size` and `cylinder`. `setOwner` 0x1001f5d0; the owner isn't touched (0x1001f2b7).
+- **Incinerate** is started by nothing but the archvile's own animation state, which none of the runs reached.
+- **Turret** (run): its barrel rests while the player is within 30 degrees of it. The light of `monster_turret_light` is as bright after `Off()` as after `On()`: its material reads only parm 3 and the
+  time. No map uses that class. Turrets are on monorail and Resurrection of Evil's phobos2.
+
+#### What was built
+
+- `Doom3Actor.Fly.cs`: flying, leaning, ways through the air, height over the enemy. Natives `setFlySpeed`, `setFlyOffset`, `clearFlyOffset`, `moveToEnemyHeight`.
+- `MonsterAreas.cs` and `Doom3Navigation.cs`: flying exits, and a straight line through the areas.
+- `Doom3Actor.Damage.cs`: `model_death`; a dead monster can be made an NPC again (`Revive`), on every machine. Natives `stopRagdoll`, `nextEnemy`, `setHealth` above 0 on a dead one.
+- `Doom3Trigger.cs`, `MapLoader.cs`: hurt triggers with `cylinder`, `setOwner`.
+- `ActorModel.cs`: models without animation channels animate.
+- The four classes other than the turret are in the spawn menu.
+- Map state stays at version 7 with new optional values (move speed, fly offset, time stopped, no body, a trigger's owner).
+
+**Where the game's rules were mapped onto s&box's:**
+- Flyers go by the game's `.aas48` areas where a map has them. Elsewhere, on Sandbox's maps too, straight there if that's free, else above the way that one on
+  foot would go. Where there is none they try directions, as the game's do on a map without areas.
+- Our frames count as 16 ms where the game's traces have 16.7, so speeds read about 4 % lower in a comparison. As in the packages before.
+- A raised minion gets a new engine NPC, as the engine's own ends with its death.
+- The box of a cylinder trigger stands for the cylinder where only a box is asked for.
+
+#### Defects found while testing, fixed
+
+- **Monsters in a crowd sank through the floor**: nine lost souls in one place got 35 units into it. The movement test used up its tries on the monsters it was in. It now leaves those out of the count.
+  This is the shared movement of all monsters.
+- **After loading a save, monsters' scripts died** ("runaway loop error"), if something Doom 3 had been spawned outside a map before, in the same session: later numbers on maps were then taken for
+  players'. Older than this package. Saves made before the fix load too.
+- Flyers pressed against a floor or ceiling sank up to 3.5 units into it.
+- Whether a monster has arrived was tested with the heights the wrong way round (all monsters).
+- A trigger brought dead monsters to life or upset their scripts (cpu's archvile).
+- Every ragdoll lost its speed at death. Now only the lost soul stops.
+- An archvile was hurt by its own flames after a save was loaded.
+
+#### Changes in play that reach other monsters or things
+
+- Movement in a crowd (above), arriving, no more reaction to triggers once dead: every monster.
+- `setHealth` above 0 from a script revives any dead monster.
+- A corpse's 30 s end with its ragdoll.
+- `AddActor` is split up; building an actor is otherwise as before.
+- Hurt triggers with `cylinder` work: also `invul_electricwall` and `maledict_flamewall_base` of Resurrection of Evil.
+- Models without channels animate: besides the turrets only `delta4_hazguy`.
+- A script that names an entity by number on a map after spawning elsewhere finds that entity and not a player.
+
+#### Checked
+
+**On the final code** (sbox-public checkout, packaged game):
+
+- Build `--no-incremental`: 0 errors, 79 warnings. No shader file changed. (For the speed comparison 5d1's code was packaged from a copy whose compiled shaders were missing, so its three shaders were compiled again
+  there. They came out byte for byte the same as the repository's.)
+- Saves: a lost soul in its charge, one turret on and one off, an archvile's burning flames (he's not hurt by them), delta5's archvile with a raised commando and flames; two saves of version 7 and one
+  of version 6 from earlier packages.
+- Host and 2 clients: two lost souls, a cacodemon and a turret with light against a client; bursts and a dying cacodemon; an archvile's flames (4 of 4 and 18 of 18 on each machine); delta5's archvile and minion.
+  Places are 2 to 6 units off on average, all animations came within 34 ms, lights the same. The second client joined in the middle of a fight. A level change with the minion and a lost soul and an
+  archvile from the spawn menu alive: 78 actors on each machine after it, none of the old ones. 187 and 185 network objects, no difference.
+- Tours with god mode of delta1, hell1, alphalabs3, recycling1, caverns1,
+  commoutside, delta5 and enpro (26 lost souls met, 24 charged, 18 bit). No exception, no script error of ours, and on the five maps compared nobody stuck in a wall who wasn't before.
+- Crowds of six trites, imps and zombies: nobody in the floor.
+- Regressions: an attack each of zombie, imp, trite, hell knight, pinky, shotgun guard. 5b's eight scenes of sight, hearing and lost sight change state at the same times as then (0.1 s at most).
+- Flatgrass without Doom 3 content, after a map: no entity, no actor, nothing listed but the player from before.
+- delta1's `monster_zombie_maint_8` and `_9` walk against a wall for good. Run: the game's do so at the same places.
+- Speed, twenty at once on alphalabs1, **beside the user's Skyrim**, `Doom3Actor.Think` a game frame: lost souls 2.55 ms (flying 1.46), trites 2.18, ten classes mixed 2.82, 5c's mix 2.33.
+  Without Skyrim, 5d1's code and this one in the same scene: twenty trites 1.89 and 1.73 to 2.03 ms. (5d1's 0.51 came from a scene in which they hardly moved.)
+
+**Before the fix of the entity numbers** (it touches only saves and names of entities), with the crowd fix in:
+
+- Nine lost souls and nine cacodemons in one place: nobody in the floor.
+- Flatgrass from the spawn menu: each of the four attacks the player, is killed by Doom 3's shotgun and Sandbox's USP, counts as a kill, goes by `undo`, and hurts or kills a Sandbox scientist.
+- Turrets of monorail and phobos2 through their maps' script functions. The light turns with the barrel.
+- Incinerate, started by hand: hurts after 0.43 s, spares the archvile.
+- delta5's archvile killed, and removed, with a raised commando alive: he fights on, no error.
+- The burst of a lost soul sits on it.
+
+**Before the crowd fix as well:**
+
+- Against dhewm3: lost soul (sight, charge, hit, miss, wall, claws, pain), cacodemon (fireball, bite, chase, death), cherub, archvile (flame wall, claws, pain, dodge), turret (a shot every 0.1 s, off by a
+  trigger, against a zombie); cacodemons through a door and over heights on delta1, five lost souls on hell1; the archviles' rate of raising on delta5 and cpu.
+- Tours of enpro, hell1, recycling1, recycling2, cpu, delta1, delta2b, delta5, site3, commoutside, comm1, cpuboss, caverns1, caverns2, and erebus1 (its flying forgottens move and attack, no errors).
+- Pictures of an attack of cherub and archvile, and of a burning body.
+
+#### Not checked, assumptions
+
+- An archvile in a normal fight that uses Incinerate: never seen, here or in dhewm3.
+- `undo` of an archvile with raised minions: one from the spawn menu has no targets, so it raises nobody. On a map it was removed instead.
+- The comparisons with dhewm3 weren't repeated after the crowd fix.
+- Speed without another game running, for lost souls and the ten classes mixed.
+- No picture of an attack by the lost soul, the cacodemon or the turret is on record as looked at, only the lost soul's burst.
+- Resurrection of Evil's dll wasn't read. Its minions, vulgar and forgotten (no tilt joint: the whole model leans) are 5g's.
+- `cinematic_remove` does nothing yet, as there are no cutscenes.
+
+#### Open defects
+
+- From a second camera a lost soul's burst sits about 16 units off, as the depth trick of such particles goes by the main camera. Older.
+- caverns1's cacodemons 6, 13 and 14, delta1's 5 and enpro's `monster_demon_imp_29` start inside walls or floors. The maps put them there. For delta1's the game was seen to do the same; the others
+  weren't run there.
+- A turret's first run after a map was loaded once hit nothing for 2.4 s. Not explained, not seen again.
+- Natives not answered: see "For later packages".
+
+#### Put to the user
+
+- Nothing. Nothing here needs a click either.
+
+#### For later packages
+
+- 5e (characters, sentry): `getHead`, `setTalkState`.
+- 5f (bosses): `getJointPos`, `getProjectileState`, `setOwner` of projectiles, `setAngularVelocity`, `findActorsInBounds`, `vagary_ChooseObjectToThrow`, `vagary_ThrowObjectAtEnemy`, `setDamageCap`,
+  `triggerSmokeParticle`.
+- 5g (Resurrection of Evil): vulgar and flying forgotten use the flying from here; `monster_turret_ancient`; the classes named in 5d1.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings); nothing was sent back. It checked the bob's keys and the heights of arriving against the subagent's notes of the dll, not the dll itself. It ran nothing in the game: the results are the subagent's.
+
 ### Package 5d1: the base game's other ground monsters (2026-12-23; committed)
 
 Trite, tick, maggot, pinky, wraith, both commandos, chainsaw zombie, revenant, mancubus and hell knight. None of the classes was left out.
@@ -7183,7 +7311,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
 3. **5c, attacks, and the first complete classes (done 2026-12-23).** Melee, missiles (`create_missile` / `launch_missile`), attack cones and jumps, damage and skill scaling, monsters fighting each other. Zombies, imps and security zombies complete and compared with dhewm3; spawn-menu prefabs that fight on Sandbox's maps. The stand-ins for monsters in the soul cube, BFG and grabber become real.
 4. **5d, the rest of base Doom 3's monsters,** split on 2026-12-23:
    - **5d1, on the ground (done 2026-12-23):** trites, maggots, pinkies, wraiths, both commandos, chainsaw zombies, revenants, mancubi, hell knights. The big ones go by the game's own areas instead of a navmesh of their own.
-   - **5d2, the rest:** flyers (cacodemon, lost soul, cherub), archviles, turrets.
+   - **5d2, the rest (done 2026-12-24):** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters.** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses.** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
 7. **5g, Resurrection of Evil's.** Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.

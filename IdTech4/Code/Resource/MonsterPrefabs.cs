@@ -15,12 +15,13 @@ sealed class MonsterPrefabLoader( string className ) : ResourceLoader<IdTech4Mou
 		"monster_zombie", "monster_zombie_morgue", "monster_zombie_bernie", "monster_zombie_security_pistol", "monster_zombie_sawyer",
 		"monster_zombie_commando_tentacle", "monster_zombie_commando_cgun",
 		"monster_demon_imp", "monster_demon_trite", "monster_demon_maggot", "monster_demon_wraith", "monster_demon_revenant",
-		"monster_demon_pinky", "monster_demon_hellknight", "monster_demon_mancubus",
+		"monster_demon_pinky", "monster_demon_hellknight", "monster_demon_mancubus", "monster_demon_cherub", "monster_demon_archvile",
+		"monster_flying_lostsoul", "monster_flying_cacodemon",
 	};
 
 	/// <summary>
-	/// Whether an entityDef is a monster to be listed: not a scene's that can't turn, nor one whose mesh the game was sold
-	/// without (<c>monster_zombie_zfem</c>, <c>monster_zombie_chainsaw</c>).
+	/// Whether an entityDef is a monster to be listed: not a scene's that can't turn, nor a turret, which can't either and
+	/// hangs from a ceiling where nothing can destroy it, nor one whose mesh the game was sold without (<c>monster_zombie_zfem</c>, <c>monster_zombie_chainsaw</c>).
 	/// </summary>
 	internal static bool IsListed( IdTech4Mount game, EntityDecl entity ) => game.Decls is var decls
 		&& entity.Name.StartsWith( "monster_", StringComparison.OrdinalIgnoreCase )

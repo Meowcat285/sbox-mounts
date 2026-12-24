@@ -66,7 +66,7 @@ public sealed class Doom3Monster : BaseNpc
 		// after a while, here counted from the load. In a game without the setting nothing clears them away.
 		GameObject.Tags.Add( "removable" );
 		if ( ConsoleSystem.GetValue( KeepCorpses ) is { } keeps && !keeps.ToBool() )
-			Actor?.Invoke( CorpseLifetime, GameObject.Destroy );
+			(Components.Get<ModelPhysics>( FindMode.EverythingInSelf ) ?? (Component)Actor)?.Invoke( CorpseLifetime, GameObject.Destroy );
 		// As the engine does once a death has been heard of.
 		foreach ( var layer in GetComponents<BaseNpcLayer>( true ).ToArray() )
 			layer.Destroy();

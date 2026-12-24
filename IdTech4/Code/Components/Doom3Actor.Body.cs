@@ -57,6 +57,7 @@ public sealed partial class Doom3Actor
 			SetUpHead();
 		}
 		hasGravity = Whole( "animate_z" ) == 0;
+		SetUpLean();
 		return true;
 	}
 
@@ -129,9 +130,17 @@ public sealed partial class Doom3Actor
 		return true;
 	}
 
-	/// <summary>One of its joints in the scene, as it's drawn; as its mesh has it while it isn't.</summary>
+	/// <summary>
+	/// One of its joints in the scene, as it's drawn; as its mesh has it while it isn't. All of them are where the model is
+	/// once that's a <c>model_death</c>, from where a lost soul's last smoke comes (dhewm3).
+	/// </summary>
 	internal bool TryGetJoint( string name, out Transform joint )
 	{
+		if ( IsStill && Key( "model_death" ) is { Length: > 0 } )
+		{
+			joint = WorldTransform.ToWorld( new Transform( Doom3EntityEvents.Vector( Key( "offsetModel" ) ) ) );
+			return true;
+		}
 		if ( Renderer.IsValid() && Renderer.TryGetBoneTransform( name, out joint ) )
 			return true;
 		joint = WorldTransform;

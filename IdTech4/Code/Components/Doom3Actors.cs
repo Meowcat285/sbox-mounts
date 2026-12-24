@@ -303,6 +303,22 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 		return false;
 	}
 
+	/// <summary>The next living one after another, or the first, that has an entity for an enemy (0x100120a0); null after the last.</summary>
+	internal ScriptEntity NextEnemy( ScriptEntity of, ScriptEntity after )
+	{
+		bool isPast = after is null || after == of;
+		foreach ( var actor in actors )
+		{
+			if ( !actor.IsValid() || actor.Enemy != of )
+				continue;
+			var one = actor.Components.Get<Doom3Entity>()?.Script;
+			if ( isPast && actor.Traced.Health > 0 )
+				return one;
+			isPast |= one == after;
+		}
+		return null;
+	}
+
 	/// <summary>What's bound to an actor's joints.</summary>
 	internal IEnumerable<Doom3JointFollower> FollowersOf( Doom3Entity master ) => followers.Where( x => x.IsValid() && x.MasterNumber == master.Number && master.Number >= 0 );
 

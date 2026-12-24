@@ -51,6 +51,7 @@ public sealed partial class Doom3Actor
 		KeepAnimations( state, "body", bodyAnimator );
 		if ( headAnimator is not null )
 			KeepAnimations( state, "head", headAnimator );
+		bool bodiless = state.Value( "bodiless", isBodiless );
 		var bodies = state.List( "ragdoll", IsDead ? RagdollBodies() : null, WriteBody, ReadBody );
 		if ( !state.IsReading )
 			return;
@@ -94,7 +95,10 @@ public sealed partial class Doom3Actor
 		RemoveAttachments();
 		Publish();
 		Monster?.MakeCorpse();
-		PlaceRagdoll( bodies );
+		if ( bodiless )
+			StopRagdoll();
+		else
+			PlaceRagdoll( bodies );
 	}
 
 	/// <summary>A move, whose fields' names start with a prefix but for three that older saves have too.</summary>
@@ -113,6 +117,7 @@ public sealed partial class Doom3Actor
 		kept.WanderYaw = state.Value( $"{prefix}WanderYaw", kept.WanderYaw );
 		kept.NextWander = state.Value( $"{prefix}NextWander", kept.NextWander );
 		kept.Animation = state.Value( $"{prefix}MoveAnim", kept.Animation );
+		kept.Speed = state.Value( $"{prefix}MoveSpeed", kept.Speed );
 		if ( state.IsReading )
 			kept.GoalAt = null;
 		// One that went to somebody whom a save can't name has nobody to go to.
@@ -134,6 +139,8 @@ public sealed partial class Doom3Actor
 		lastAttackTime = state.Value( "attackedAt", lastAttackTime );
 		lastVelocity = state.Value( "velocity", lastVelocity );
 		flySpeed = state.Value( "flySpeed", flySpeed );
+		flyOffset = state.Value( "flyOffset", flyOffset );
+		stoppedUntil = state.Value( "stoppedUntil", stoppedUntil );
 		animTurnAngles = state.Value( "animTurn", animTurnAngles );
 		animTurnAmount = state.Value( "animTurnAmount", animTurnAmount );
 		animTurnYaw = state.Value( "animTurnYaw", animTurnYaw );
@@ -168,7 +175,7 @@ public sealed partial class Doom3Actor
 		} );
 		if ( !state.IsReading )
 			return entity;
-		return number > Doom3PlayerScript.SaveNumberBase ? Scripts.Players.FromSave( number )
+		return Doom3PlayerScript.IsSaveNumber( number ) ? Scripts.Players.FromSave( number )
 			: number > 0 ? Doom3EntitySync.Get( Scene )?.EntityOf( number )?.Script : null;
 	}
 

@@ -36,7 +36,7 @@ sealed class Doom3ScriptNames : IScriptStateNames
 
 	public ScriptEntity FindEntity( int number )
 	{
-		if ( number > Doom3PlayerScript.SaveNumberBase )
+		if ( Doom3PlayerScript.IsSaveNumber( number ) )
 			return system.Players.FromSave( number );
 		if ( entities.GetValueOrDefault( number ) is not { } entity )
 			return null;
