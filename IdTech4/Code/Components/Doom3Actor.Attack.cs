@@ -231,7 +231,7 @@ public sealed partial class Doom3Actor
 	/// <summary>Whether something is between its eyes and one of its joints, such as a tentacle's end, which that hurts (0x100c2c70).</summary>
 	bool AttackToJoint( string joint, string name )
 	{
-		if ( !TryGetJoint( joint, out var end ) )
+		if ( !TryGetJointNow( joint, out var end ) )
 			return false;
 		var hit = Reach( EyePosition, end.Position );
 		if ( !hit.Hit || !Doom3Projectile.HitsActor( hit.GameObject ) || LooseOf( hit.GameObject ) is not { } victim )
@@ -307,7 +307,7 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>Where a shot leaves it (GetMuzzle, 0x100b38f0): the joint, else before its chest.</summary>
-	Vector3 Muzzle( string joint ) => !string.IsNullOrEmpty( joint ) && TryGetJoint( joint, out var at ) ? at.Position
+	Vector3 Muzzle( string joint ) => !string.IsNullOrEmpty( joint ) && TryGetJointNow( joint, out var at ) ? at.Position
 		: WorldPosition + Rotation.FromYaw( yaw ).Forward * 14 + Vector3.Up * (Box.Maxs.z * 0.5f);
 
 	/// <summary>One of its attacks with a missile, at somebody or, without one, the way the shot leaves it (0x100c0310). Gives whether it fired.</summary>
@@ -526,7 +526,7 @@ public sealed partial class Doom3Actor
 		if ( missile is null )
 			return false;
 		var toward = Rotation.FromYaw( YawTo( enemyAt ) );
-		var muzzle = WorldPosition + toward * bodyModel.LaunchOffset( Entity.Game, bodyAnimator.Clips[clip - 1] );
+		var muzzle = WorldPosition + toward * bodyModel.LaunchOffset( clip );
 		return Aim( ClearOfWalls( muzzle, toward.Forward ), go, out _ );
 	}
 

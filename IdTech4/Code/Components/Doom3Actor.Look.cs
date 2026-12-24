@@ -190,6 +190,22 @@ public sealed partial class Doom3Actor
 		}
 	}
 
+	/// <summary>A joint of its animations with where it looks added: that turns those that the joint is on.</summary>
+	Transform TurnedByLook( string name, Transform joint )
+	{
+		if ( !looksAway )
+			return joint;
+		var joints = bodyModel.Mesh.Joints;
+		int at = joints.Count - 1;
+		while ( at >= 0 && !joints[at].Name.Equals( name, StringComparison.OrdinalIgnoreCase ) )
+			at--;
+		for ( ; at >= 0; at = joints[at].Parent )
+			for ( int i = 0; i < lookJoints.Count; i++ )
+				if ( lookJoints[i].Name == joints[at].Name )
+					return lookDeltas[i].ToWorld( joint );
+		return joint;
+	}
+
 	bool TryGetHeadJoint( string name, out Vector3 at )
 	{
 		at = default;

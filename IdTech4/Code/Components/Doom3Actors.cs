@@ -325,6 +325,9 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 		foreach ( var actor in actors )
 			if ( actor.IsValid() && actor.ShowsAttack )
 				actor.PlaceAttack();
+		foreach ( var actor in actors )
+			if ( actor.IsValid() && actor.Smokes )
+				actor.LetSmokeGo( now );
 	}
 
 	// ---- Who's dormant

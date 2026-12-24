@@ -58,8 +58,8 @@ public sealed partial class Doom3Actor
 		if ( Key( "bone_leftEye" ) is not { Length: > 0 } bone )
 			return null;
 		if ( headModel is null )
-			return bodyModel.JointIn( Entity.Game, "idle", bone )?.z;
-		return headModel.JointIn( Entity.Game, "idle", bone ) is { } inHead && bodyModel.JointIn( Entity.Game, "idle", headJoint ) is { } neck ? neck.z + inHead.z : null;
+			return bodyModel.JointIn( "idle", bone )?.z;
+		return headModel.JointIn( "idle", bone ) is { } inHead && bodyModel.JointIn( "idle", headJoint ) is { } neck ? neck.z + inHead.z : null;
 	}
 
 	/// <summary>

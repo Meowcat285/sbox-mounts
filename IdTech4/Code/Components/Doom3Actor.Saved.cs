@@ -148,6 +148,13 @@ public sealed partial class Doom3Actor
 		looksUntil = state.Value( "looksUntil", looksUntil );
 		turnsJoints = !state.Value( "stiff", !turnsJoints );
 		movesEyes = !state.Value( "stares", !movesEyes );
+		// A save from before it smoked has none: it's as it spawned.
+		if ( state.List( "smokes", SmokeTimes, x => JsonValue.Create( x ), x => (int)x ) is { } times && state.IsReading )
+		{
+			SmokeTimes.Clear();
+			foreach ( int time in times )
+				SmokeTimes.Add( time );
+		}
 	}
 
 	/// <summary>An entity that it knows, by its number; null for one that's not there any more.</summary>

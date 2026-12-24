@@ -66,7 +66,7 @@ public sealed partial class Doom3Actor
 		if ( Renderer.Model.AnimationNames.FirstOrDefault( x => x.Equals( "idle", StringComparison.OrdinalIgnoreCase ) ) is { } idle )
 			Renderer.Sequence.Name = idle;
 		if ( HeadRenderer.IsValid() && ActorModel.Find( game, Key( "model" ), false, Doom3EntityEvents.Vector( Key( "offsetModel" ) ) ) is { } body
-			&& body.JointIn( game, "idle", Key( "head_joint" ) is { Length: > 0 } named ? named : DefaultHeadJoint ) is { } neck )
+			&& body.JointIn( "idle", Key( "head_joint" ) is { Length: > 0 } named ? named : DefaultHeadJoint ) is { } neck )
 			HeadRenderer.LocalPosition = neck;
 	}
 
@@ -138,6 +138,18 @@ public sealed partial class Doom3Actor
 		if ( !SetUp() || bodyModel.JointOf( name ) is not { } posed )
 			return false;
 		joint = WorldTransform.ToWorld( posed );
+		return true;
+	}
+
+	/// <summary>
+	/// A joint in the frame that's being run, on the host. What's drawn is a frame or two behind, in which a fist or a barrel
+	/// goes far: a hell knight's hand 6 units a tic as it lets go.
+	/// </summary>
+	bool TryGetJointNow( string name, out Transform joint )
+	{
+		if ( IsDead || bodyModel.PoseJoint( bodyAnimator.Channels, script.Now, name ) is not { } now )
+			return TryGetJoint( name, out joint );
+		joint = WorldTransform.ToWorld( TurnedByLook( name, now ) );
 		return true;
 	}
 

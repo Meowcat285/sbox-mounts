@@ -132,7 +132,8 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		bodyAnimator = new ActorAnimator( bodyModel.Clips, random );
 		if ( headModel is not null )
 			headAnimator = new ActorAnimator( headModel.Clips, random );
-		// One that no map made stays when the map goes, and so do its threads.
+		// The threads of one that no map made are its own, not the map's: it may be where there's none, and only a level change
+		// takes it away with the map (Doom3LevelChange.Leaving).
 		script = new ActorScript( runtime, Entity.Script, Doom3Spawner.IsOwn( Entity ) ? null : system.WorldOf( GameObject ), bodyAnimator, headAnimator,
 			text => Log.Warning( $"Doom 3: {text}" ) );
 		yaw = idealYaw = MathX.NormalizeDegrees( WorldRotation.Yaw() );
@@ -143,6 +144,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		SetUpSenses();
 		SetUpMove();
 		SetUpAttack();
+		SetUpSmoke();
 		// hide, teleport and trigger_anim have it wait to be triggered, unseen (0x100be1a0)
 		if ( scenes == 0 && !IsDead )
 		{

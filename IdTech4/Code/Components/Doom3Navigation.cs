@@ -14,8 +14,10 @@ namespace IdTech4;
 /// </summary>
 /// <remarks>
 /// The game has areas for six sizes of monster, the mesh one. Nearly every class uses those of 48 units across and 82 high.
-/// The few that are larger (pinky, hell knight, mancubus, guardian, sabaoth, cyberdemon, vagary) can be sent where they
-/// don't fit: they're stopped there as by anything else in their way, and try another direction.
+/// The few that are larger (pinky, hell knight, mancubus, guardian, sabaoth, cyberdemon, vagary) go by the game's own areas
+/// on the maps that have some for them (<see cref="MonsterAreas"/>): those of the campaign with such a monster. A scene has
+/// one mesh, and by one that's made for a zombie a mancubus was sent where it doesn't fit. Anywhere else they do go by it:
+/// they're stopped there as by anything else in their way, and try another direction.
 /// </remarks>
 public sealed class Doom3Navigation : GameObjectSystem<Doom3Navigation>
 {
@@ -93,6 +95,29 @@ public sealed class Doom3Navigation : GameObjectSystem<Doom3Navigation>
 		return Answer.Way;
 	}
 
+	/// <summary>The map's own areas of one size, or null if it has none or they're what the mesh is made after.</summary>
+	internal MonsterAreas AreasOf( string name ) => Map.IsValid() ? Map.AreasOf( name ) : null;
+
+	/// <summary>Whether those areas allow a straight move, by ledges above all; always on a map without them.</summary>
+	internal bool Allows( string areas, Vector3 from, Vector3 by ) => !Map.IsValid() || Map.AllAreasOf( areas )?.Allows( from, by ) != false;
+
+	readonly List<BBox> blocks = [];
+
+	/// <summary>The same through a map's own areas, for one that's so wide to either side of its middle.</summary>
+	internal Answer Find( MonsterAreas areas, float halfWidth, Vector3 from, Vector3 to, List<Vector3> corners )
+	{
+		using var profile = ScopeFind.Start();
+		blocks.Clear();
+		foreach ( var area in Scene.GetAll<NavMeshArea>() )
+			if ( area is { Active: true, IsBlocker: true } && area.SceneVolume.Type == SceneVolume.VolumeTypes.Box )
+			{
+				// Down to the lowest floor that an area is looked for at: a lift's shaft goes on under its door.
+				var box = area.SceneVolume.Box.Transform( area.WorldTransform );
+				blocks.Add( new BBox( box.Mins - Vector3.Up * MonsterAreas.Below, box.Maxs ) );
+			}
+		return areas.Find( from, to, MathF.Max( halfWidth, OffMeshAcross ), blocks, halfWidth, corners ) switch { null => Answer.NoMesh, true => Answer.Way, _ => Answer.NoWay };
+	}
+
 	/// <summary>
 	/// Moves a way's turns off what they go round, where there's room for that: the mesh keeps a round agent clear of it, and
 	/// a square box of half that width catches on it with a corner.
@@ -120,8 +145,9 @@ public sealed class Doom3Navigation : GameObjectSystem<Doom3Navigation>
 	/// <summary>
 	/// The nearest place around a point that suits, by how far away it is up to a reach, and that there's a way to: the game
 	/// goes through its areas outward from where the monster is, and takes the very spot if that one's suits (0x100ac330).
+	/// Who goes there looks for the way (<paramref name="find"/>), as only some fit through every one.
 	/// </summary>
-	internal bool FindPlace( Vector3 from, float reach, Predicate<Vector3> suits, out Vector3 found )
+	internal bool FindPlace( Vector3 from, float reach, Predicate<Vector3> suits, Func<Vector3, List<Vector3>, Answer> find, out Vector3 found )
 	{
 		found = from;
 		if ( !HasMesh )
@@ -142,7 +168,7 @@ public sealed class Doom3Navigation : GameObjectSystem<Doom3Navigation>
 			}
 			foreach ( var place in places )
 			{
-				if ( Find( from, place, tried ) == Answer.Way )
+				if ( find( place, tried ) == Answer.Way )
 				{
 					found = place;
 					return true;
@@ -210,6 +236,43 @@ public sealed class Doom3MapNavigation : Component
 	/// <summary>What stops monsters and nobody else.</summary>
 	internal BrushSweep Clips => clips ??= new BrushSweep( (Sandbox.Mounting.Directory.Get( Mount ?? "" ) as IdTech4Mount)?.CollisionOf( MapName )?.MonsterClips ?? [] );
 
+	/// <summary>The areas that most monsters use, which the mesh is made after.</summary>
+	const string MostAreas = "aas48";
+
+	readonly Dictionary<string, MonsterAreas> areas = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The areas of a size that the mesh isn't made after, to find ways by, or null for none.</summary>
+	internal MonsterAreas AreasOf( string name ) => MostAreas.Equals( name, StringComparison.OrdinalIgnoreCase ) ? null : AllAreasOf( name );
+
+	/// <summary>
+	/// The areas of any size, which also know where the ledges are: null for none. Those that most monsters use are read as
+	/// the map loads, being megabytes of text, others once a monster asks for them.
+	/// </summary>
+	internal MonsterAreas AllAreasOf( string name )
+	{
+		if ( string.IsNullOrEmpty( name ) )
+			return null;
+		if ( areas.TryGetValue( name, out var known ) )
+			return known;
+		MonsterAreas read = null;
+		var path = $"maps/{MapName}.{name}".ToLowerInvariant();
+		if ( (Sandbox.Mounting.Directory.Get( Mount ?? "" ) as IdTech4Mount)?.Files is { } files && files.Has( path ) )
+		{
+			using var profile = ScopeAreas.Start();
+			try
+			{
+				read = new MonsterAreas( files.ReadText( path ) );
+			}
+			catch ( Exception ex ) when ( ex is InvalidDataException or FormatException or ArgumentOutOfRangeException or IndexOutOfRangeException )
+			{
+				Log.Warning( $"Can't load {path}: {ex.Message}" );
+			}
+		}
+		return areas[name] = read;
+	}
+
+	static readonly ProfileScope ScopeAreas = new( "Doom3MapNavigation.ReadAreas" );
+
 	protected override void OnEnabled()
 	{
 		if ( Scene.IsEditor )
@@ -218,6 +281,7 @@ public sealed class Doom3MapNavigation : Component
 		if ( !Doom3EntitySync.IsAuthority || Doom3Navigation.Get( Scene ) is not { } navigation )
 			return;
 		navigation.Map = this;
+		AllAreasOf( MostAreas );
 		seen.Clear();
 		seen.AddRange( Components.GetAll<ModelCollider>( FindMode.EverythingInDescendants ) );
 		IsClipSeen = true;

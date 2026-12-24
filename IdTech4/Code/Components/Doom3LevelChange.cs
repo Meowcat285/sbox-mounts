@@ -447,7 +447,8 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 	/// <summary>
 	/// On every machine, as its map is about to go for the next one: its own players are held where they are, so they don't
 	/// fall while there's no map, and what was flying is taken away, as the game frees every entity of the old map. On the
-	/// host, powers end (Resurrection of Evil's artifact; base's powerups aren't in the mount).
+	/// host, powers end (Resurrection of Evil's artifact; base's powerups aren't in the mount), and monsters from the spawn
+	/// menu go, dead or alive, as NPCs do with the other mounts, whose level changes load the scene again.
 	/// </summary>
 	internal void Leaving()
 	{
@@ -463,8 +464,12 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 		foreach ( var projectile in Scene.GetAllComponents<Doom3Projectile>().ToArray() )
 			if ( !projectile.IsProxy )
 				projectile.GameObject.Destroy();
-		if ( Networking.IsHost )
-			Doom3Powers.Get( Scene )?.EndAll();
+		if ( !Networking.IsHost )
+			return;
+		Doom3Powers.Get( Scene )?.EndAll();
+		foreach ( var actor in Scene.GetAllComponents<Doom3Actor>().ToArray() )
+			if ( actor.IsValid() && actor.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) is { } entity && Doom3Spawner.IsOwn( entity ) )
+				entity.Remove();
 	}
 
 	/// <summary>

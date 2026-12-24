@@ -16,8 +16,8 @@ namespace IdTech4;
 /// seen or heard in flight, such as a bullet, is flown on the host alone. How hard a direct hit pushes isn't taken from
 /// the game. Its models (with the BFG's second one and tracers, see <see cref="BuildVisuals"/>), trail, detonation
 /// particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>, <see cref="DetonationEffect"/>), and so are
-/// the BFG's beams (Doom3Projectile.Bfg.cs) and the soul cube's flight (Doom3Projectile.SoulCube.cs); its debris, decals
-/// and angular velocity aren't.
+/// the BFG's beams (Doom3Projectile.Bfg.cs), the soul cube's flight (Doom3Projectile.SoulCube.cs) and that of missiles that
+/// steer, and being shot down (Doom3Projectile.Guided.cs); its debris, decals and angular velocity aren't.
 /// </remarks>
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
 public sealed partial class Doom3Projectile : Component, Component.ICollisionListener
@@ -43,16 +43,20 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>
 	/// What a shot's sweep hits first. The mount's monsters are hit where their bodies are (their hitboxes, whose joint
 	/// says which damage zone it is), as the game's shots hit an articulated figure's bodies, not the box they stand with;
-	/// anything else as before.
+	/// anything else as before. With <paramref name="missiles"/>, for a shot in flight, what can be shot down is in its way too.
 	/// </summary>
-	internal static SceneTraceResult Hit( Scene scene, in SceneTrace sweep )
+	internal static SceneTraceResult Hit( Scene scene, in SceneTrace sweep, bool missiles = false )
 	{
-		if ( Doom3Actors.Get( scene ) is not { Count: > 0 } )
+		missiles &= shootable.Count > 0;
+		bool actors = Doom3Actors.Get( scene ) is { Count: > 0 };
+		if ( !actors && !missiles )
 			return sweep.WithoutTags( PassedTags ).Run();
 		var world = sweep.WithoutTags( passedToWorld ).Run();
-		var actor = sweep.UseHitboxes().WithAnyTags( Doom3Actor.Tag ).WithoutTags( passedToActors ).Run();
-		return actor.Hit && (!world.Hit || actor.Fraction < world.Fraction) ? actor : world;
+		var body = sweep.UseHitboxes().WithAnyTags( missiles ? shotAt : bodyTags ).WithoutTags( passedToActors ).Run();
+		return body.Hit && (!world.Hit || body.Fraction < world.Fraction) ? body : world;
 	}
+
+	static readonly string[] bodyTags = [Doom3Actor.Tag], shotAt = [Doom3Actor.Tag, ShotTag];
 
 	static readonly ProfileScope ScopePath = new( "Doom3Projectile.Path" );
 	static readonly ProfileScope ScopeTrail = new( "Doom3Projectile.Trail" );
@@ -194,6 +198,10 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		projectile.Fuse = MathF.Max( description.Fuse - fuseOffset, 0 );
 		if ( IsSoulCube( description ) )
 			projectile.LaunchSoulCube( description, origin, rotation.Forward );
+		else if ( IsGuided( description ) )
+			projectile.LaunchGuided( description, origin, rotation.Forward );
+		if ( description.HasClip && description.ArgFloat( "health", 0 ) is > 0 and var health && description.ArgFloat( "no_contents", 0 ) == 0 )
+			go.AddComponent<Doom3ProjectileHealth>().Health = health;
 		if ( seen )
 			go.NetworkSpawn();
 		return projectile;
@@ -373,7 +381,11 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			exploded = true;
 			return;
 		}
-		if ( Application.IsDedicatedServer || Description is not { } description )
+		if ( Description is not { } description )
+			return;
+		if ( !isHeld )
+			MakeShootable( description );
+		if ( Application.IsDedicatedServer )
 			return;
 		if ( IsBfg( description ) && !isHeld )
 			StartBeams( description );
@@ -469,6 +481,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	protected override void OnDestroy()
 	{
 		StopBeams();
+		RemoveShootable();
 		RemoveBodyFilters();
 		if ( fly.IsValid() )
 			fly.Stop();
@@ -559,6 +572,9 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		if ( !model.IsValid() && !modelTwo.IsValid() && !particles.IsValid() )
 			return;
 		var position = path.Valid ? path.Position : WorldPosition;
+		// A client's shot is at what's seen there
+		if ( IsProxy && hitbox.IsValid() )
+			hitbox.WorldPosition = position;
 		if ( particles.IsValid() )
 			particles.WorldPosition = position;
 		if ( model.IsValid() )
@@ -758,7 +774,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 				.IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
-			var tr = Hit( Scene, trace );
+			var tr = Hit( Scene, PastOwn( trace ), true );
 			if ( !tr.Hit )
 				return new StraightPath( true, along, false, 0 );
 			var touch = tr.EndPosition;
@@ -788,7 +804,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
 	bool FliesStraight => LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
-		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) && !IsSoulCube( straight );
+		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) && !IsSoulCube( straight ) && !IsGuided( straight );
 
 	protected override void OnFixedUpdate()
 	{
@@ -813,6 +829,11 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			FlySoulCube( description );
 			return;
 		}
+		if ( guided is not null )
+		{
+			FlyGuided( description );
+			return;
+		}
 
 		// The BFG's beams damage the first of their targets every 333 ms (Doom3Projectile.Bfg.cs)
 		DamageBeams( description );
@@ -829,17 +850,20 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		velocity += Vector3.Down * description.Gravity * delta;
 		if ( description.LinearFriction > 0 )
 			velocity *= MathF.Max( 0, 1 - description.LinearFriction * delta );
-		var start = WorldPosition;
-		var end = start + velocity * delta;
+		Move( description, velocity, WorldPosition + velocity * delta );
+	}
 
+	/// <summary>On to a place, or as far as what's in the way, which it goes off on or bounces from.</summary>
+	void Move( ProjectileDescription description, Vector3 velocity, Vector3 end )
+	{
 		SceneTraceResult tr;
 		using ( ScopeSweep.Start() )
 		{
-			var trace = Sweep( Scene, description, WorldRotation, start, end )
+			var trace = Sweep( Scene, description, WorldRotation, WorldPosition, end )
 				.IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
-			tr = Hit( Scene, trace );
+			tr = Hit( Scene, PastOwn( trace ), true );
 		}
 		// Where its origin is when its clip model touches (the game's collision endpos)
 		var touch = tr.EndPosition;
@@ -909,6 +933,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		FinishTrail();
 		exploded = true;
 		Gone = true;
+		RemoveShootable();
 		// A tumbling one stops where it went off; its filter joints go before its body does
 		RemoveBodyFilters();
 		if ( body.IsValid() )
@@ -997,6 +1022,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	{
 		FinishTrail();
 		exploded = true;
+		RemoveShootable();
 		WorldPosition = position;
 		ShowDetonation( Scene, Mount, effect, position, axis, diversity, seconds );
 		if ( fly.IsValid() )
@@ -1158,6 +1184,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			if ( player.IsValid() )
 				HeadSplash( scene, player, target, origin, splash, power, attacker, weapon, isAttacker );
 		}
+		DamageShootable( scene, origin, splash, power, attacker, weapon );
 
 		foreach ( var body in inReach.Select( x => x.GetComponentInParent<Rigidbody>() ).Where( x => x.IsValid() ).Distinct() )
 		{

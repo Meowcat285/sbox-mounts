@@ -6576,6 +6576,156 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5d1: the base game's other ground monsters (2026-12-23; committed)
+
+Trite, tick, maggot, pinky, wraith, both commandos, chainsaw zombie, revenant, mancubus and hell knight. None of the classes was left out.
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3) or as from the scripts.
+
+- **Guided missiles**: launch 0x1008e390, flight 0x1008b3f0, where they steer to 0x1008b2d0, defaults 0x1008e746 to 0x1008e87f. Run: a revenant's rocket at 300
+  units/s follows a player who jumps aside, at most about 3 degrees a tic.
+- **Missiles that can be shot down**: a projectile with `health` takes damage (0x10089ef5) and is killed at 0x1008f8c0. Those with it: revenant rocket, hell knight's, imp's,
+  vulgar's and cacodemon's fireballs, the cyberdemon's rocket, the player's rocket and the BFG's ball. The mancubus's and all bullets have none.
+- **Grenades**: a rocket that goes off 68 units from a flying grenade (radius 175) doesn't change its way (run).
+- **Casings**: a chaingun commando throws none (run: 43 shots, 0 casings; the player's machinegun in the same run 10 of 10). The dll reads `def_ejectBrass` only for weapons.
+- **Joint smoke**: 0x100bc1b0, 0x100b3f50, `setSmokeVisibility` 0x100c1aa0, at spawn 0x100be068, `burn` 0x100bf4d0.
+- **Ledges**: a wandering monster asks before each step whether 48 units that way are free (0x100b03f0, 0x100c77a0). The test goes through the map's own areas (`.aas`) and
+  ends at one flagged as a ledge, the one it starts in included (0x100c7460). So by a ledge it finds no direction and stands still. Run: eight maggots at the edge of alphalabs4's
+  catwalk, five times each: none goes over. At eight other ledges some do, carried on by a run as it turns.
+- **Big monsters**: hell knight, pinky and mancubus go by areas of their own size (`aas96`, `aas_mancubus`). On a map without them they stand and fire (run: alphalabs1).
+- **Trite** (scripts): leaps from 64 to 1024 units, bites, and explodes when it loses its enemy. **Wraith** (scripts): goes out of sight beyond 256 units, comes back within 140
+  or after 1.3 to 2.2 s. **Commandos** (scripts): tentacle up to 200 units; the chaingun one steps aside when hurt and drops his gun.
+- `monster_zombie_chainsaw` is a dead class without a mesh. The game's chainsaw zombie is `monster_zombie_sawyer` (7 on the maps).
+
+#### What was built
+
+- `Doom3Projectile.Guided.cs`: missiles that steer. The soul cube uses the same steering now. Missiles with `health` can be shot down by any weapon:
+  they get a `Doom3ProjectileHealth` of their own on every machine. Those without aren't `IDamageable`.
+- `Doom3Actor.Smoke.cs`: smoke from joints (chainsaw, chaingun) and from a body that burns away. The host says which there is, each machine makes its own.
+- `sys.radiusDamage`, `burn` and `setSmokeVisibility` for scripts.
+- `MonsterAreas.cs` reads the game's `.aas` files. Monsters bigger than the navmesh was made for find their way through them, and every monster asks them about ledges.
+- Joints asked for in the middle of a think (muzzles above all) come from the pose of that tic, not from the last drawn one. They are read
+  from the engine's animation clips, nothing is parsed for it.
+- The new classes are in the spawn menu.
+- Monsters from the spawn menu go when a Doom 3 level change starts, dead or alive (see "Changes in play").
+- Map state stays at version 7 with one new optional value (smoke). 5, 6 and 7 are still read.
+
+**Where the game's rules were mapped onto s&box's:**
+- Ways of big monsters: the game's own areas where a map has them. Elsewhere, on Sandbox's maps too, the shared navmesh, which is made for 40 units. There they can take a way that is too
+  narrow, and stop in it.
+- Everyone else walks by the navmesh as before. The areas only tell them about ledges.
+- Ledges on maps without areas: only the floor ahead is tested, as before.
+- On a Doom 3 map without areas of their size, big monsters walk by the navmesh. The game's stand there and fire.
+- Sandbox turns anything it spawns that is deeper than wide by 90 degrees (`GetYawCorrection`), for every mount. Pinky, hell knight and the chaingun commando so stand sideways to who
+  spawned them and notice him later.
+
+#### Defects found while testing, fixed
+
+- A big monster in a narrow corridor crept up the wall's struts and out through the ceiling, then fell for good. Walking no longer raises anyone along a face too steep to stand on.
+- Trites hung in the air inside pipes and shafts as wide as they are (alphalabs2). Falling now only counts what is under their middle there.
+- Missiles left from where the joint had been drawn last, a frame or more late.
+- A monster outside any map had no mount for what it made at run time.
+- Found in the review: big monsters' ways went through some locked doors (hell1's `func_door_41`/`42`, caverns1's `c_inner1`). Each stretch of a way is now tested against each door, and the search
+  for the nearest area doesn't reach through one.
+- Found in the review: the first joint asked of an animation parsed its file in the middle of a think, up to 4.75 ms.
+- Maggots ran off ledges (5b's open defect): 19 of 40 on alphalabs4's catwalk, now 0 as in the game. At eight other ledges 12 of 40 (game 11, of which 5 come from my starting place).
+
+#### Changes in play
+
+- **Monsters from the spawn menu go when a Doom 3 level change starts**, living or dead, as NPCs do with the other mounts. What they dropped goes with its map as before. Sandbox's own NPCs, props
+  and other mounts' things aren't touched. A save or a checkpoint keeps them. Checked on the final code, host and client: two level changes, each with four such monsters (living, fighting, killed
+  1 s before, two of them spawned by the client). None left on either machine, no error, `undo` afterwards does nothing, the next map has all its own monsters (78 and 62). Alone: two of them are there
+  once each after two loads of the same save, and gone after the level change that followed.
+- Imp, hell knight and revenant missiles, and the player's own rockets and BFG balls, can be shot down.
+- `radiusDamage` in scripts hurts.
+- Every monster with areas on its map now stops wandering by a ledge or outside its areas, imps and zombies too. The scripts' tests of whether a leap or a step has room ask the areas as well (0x100c1590,
+  0x100c1280, 0x100c1810).
+- Big monsters take the game's ways on 11 maps of the base game.
+- The soul cube flies by the shared steering, with the same numbers as before.
+
+#### Checked
+
+**After the review's changes, on the final code** (missile health, joints from clips, locked doors):
+
+- Build `--no-incremental`: 0 errors, 79 warnings (all CS1573). No shader changed.
+- Locked doors, five maps (recycling1, caverns1, commoutside, recycling2, hell1): 173 ways that led through an open door. With it locked, 171 have no way, 2 go round it and none leads through
+  (before 18 did). 2000 other pairs of places on each map get the same ways as before, 0.005 to 0.094 ms each. Live on recycling1: a hell knight sent through a locked door stays where he is; with it unlocked he opens it and arrives.
+- First call for a joint, before and now: hell knight 4.75 and 0.81 ms at worst (the first call of all), revenant 1.26 and 0.02, mancubus 1.00 and 0.02, chaingun commando 1.54 and 0.03, imp 1.46 and 0.05.
+  Later calls 0.004 ms. All 207 joints that attacks launch from: at most 0.012 units from before.
+- Against dhewm3 again from 150 units: revenant, hell knight, mancubus and both commandos start their first attack within 0.05 s of the game's.
+- A revenant's rocket against a player who jumps aside, measured the same way on both sides: 296 units/s (game 299), at most 3.0 degrees a tic (3.3). Soul cube, rocket launcher, BFG and plasma gun hit as before.
+- **A client shoots missiles down**: with Sandbox's USP two of two of a hell knight's fireballs and four of five of an imp's, with Doom 3's pistol two of two and two of two. The pistol's bullets take time to arrive
+  and must be aimed ahead, on the host too.
+- **A trite's explosion on a client**, three times: the particles, the sound (`rocket_impact`) and the body's disappearance within 0.12 s of the host's, 31 to 39 damage to the client's player at 80 to 84 units
+  (50 at the middle, radius 100). It's gone on both 5 s later. The script was sent to its explosion by hand there; the trite didn't get to it by itself.
+- A resting grenade isn't pushed by a rocket's explosion, in a9bb855d neither: its collider isn't found by that search. As in the game.
+
+**Before the review's changes** (sbox-public checkout, packaged game):
+
+- Against dhewm3 on alphalabs1, player standing 150 units off, all ten classes: the first attack starts within 0.2 s of the game's for eight of them. Trite and maggot start with another
+  attack there, a random choice of their scripts (hits at 3.30 and 2.67 s, game 3.05 and 3.45). First hits: wraith 2.28 (2.23), tentacle commando 1.68 (1.88), chaingun 1.50 (1.48), revenant 2.07 (2.00),
+  hell knight 2.72 (2.68), pinky 2.37 (2.50), mancubus 2.47 (2.42), chainsaw 2.73 (2.73).
+- A revenant's rocket against a player who jumps aside: 300 units/s, at most about 3 degrees a tic, as there.
+- Missiles shot down by Doom 3's pistol and Sandbox's USP: a hell knight's fireball stops at the first bullet that hits (5 health).
+- Trites arriving on alphalabs2, eight ways (holes, drops of 256 and 400 units, wall, door crack, pipe): same paths and times.
+- Ledges: see "Defects".
+- Tours with god mode of recycling1, hell1, caverns1, delta1, commoutside, recycling2, alphalabs4, delta5, enpro, site3, alphalabs2 and delta4. Every class was met and attacked on at least one map. No
+  exception, no script error that the game doesn't have, nobody of these classes stuck in a wall.
+- The same tour of Resurrection of Evil's erebus5, hell and phobos3 with the classes of this package: as above.
+- Flatgrass, from the spawn menu, each class: attacks the player, is killed by Sandbox's USP or Doom 3's shotgun, counts as a kill, leaves what it should (chaingun, chainsaw), goes by `undo`. Each class goes
+  for a Sandbox scientist and most hurt him within 14 s; he runs.
+- Pictures of an attack of each class on flatgrass, with the revenant's and the chaingun's flash, the hell knight's fireball and the chainsaw's smoke.
+- A map with walls and Sandbox's own navmesh sizes (8 wide, 64 high; built on flatgrass for this): imp, shotgun guard and the ten classes find their way round the walls. Some hadn't arrived after 13 to 16 s.
+- Host and 2 clients: a revenant's rockets (6 on each machine, 4 explosions heard), the chaingun (each shot heard and its hit felt; a client doesn't draw every bullet that hits within a tick or
+  two), the wraith's fading, 8 and 12 trites. The second client joined in the middle of the 12: same places. Later the 8 had the same animations and starting times on all three. 183 network objects on each, no
+  difference.
+- Saves: a wraith out of sight, a maggot in its leap, a chainsaw zombie with its smoke go on where they were. Version 7 saves of 5c, one of version 6 and one of version 5 load.
+- Performance on alphalabs1, 20 at once: 20 trites 0.5 ms a frame, a mix of nine of these classes 2.6 ms, 5c's mix 2.3 ms in the same session (5c measured 1.95). CPU work 6.9, 7.8 and 8.3 ms, 5.5 at
+  rest. Garbage on the main thread 4 KiB a frame on average (trites).
+- Reading the areas: 5 to 21 ms once while a map loads (base game).
+- Regressions: imp and zombie from afar, both from behind after an alert, an imp losing sight, the pistol guard, all against dhewm3 or 5c's numbers. Soul cube, rocket launcher, BFG, plasma gun.
+- Fresh game on flatgrass without Doom 3 content: nothing listed, no profiler scope, no log line.
+
+**On earlier code of this package**, not repeated (what they test hasn't changed since):
+
+- Against dhewm3 from 490 units: all ten classes attack in the same order, within 1 to 3 tics; muzzles in the same places; damage as there (the player's changing protection on skill 1 takes 1 to 2 off).
+- Big monsters' ways against the game's areas: reachable places agree on 142 of 150 (commoutside), 477 of 506 (recycling1), 152 of 166 (caverns1), 139 of 151 (recycling2), 1313 of 1354 (hell1). 0.09 to 0.22 ms a way.
+
+#### Not checked, assumptions
+
+- `construct`: the checkout has only `construct.scene_c`, without its mesh data. It loads, but all 994 meshes are empty and the player falls. The walls on flatgrass stand in for it.
+- The death of each class wasn't laid beside dhewm3's in detail (which animation, how the body falls), only that it dies and what it leaves.
+- The commando's step aside was seen once, after being hurt, at the game's moment. Its direction is random.
+- d3xp's dll wasn't read for these rules.
+- Sounds of the new classes weren't compared one by one with dhewm3.
+- Missiles shot down were tried on hell knight's, imp's and revenant's. The player's own rocket was fired, not shot at.
+- After the review's changes the near scene wasn't repeated for trite, maggot, pinky, wraith, chainsaw, imp and pistol guard, nor the tours, saves and performance.
+
+#### Open defects
+
+- A missile in the air isn't in a save. That goes for all projectiles.
+- Pinky, hell knight and chaingun commando from the spawn menu stand sideways (Sandbox's rule, above).
+- Sandbox looks for a free spot for what it spawns without asking whether there is a floor. In a narrow, crowded corridor one imp was put outside the map and fell; ten more tries didn't show it again.
+- alphalabs2's `monster_demon_trite_38`: with the player on a narrow ledge 56 units up, the game's explodes at once as it can't get there; ours runs up and bites (5b's tolerance for players who stand on things).
+- hell1's `monster_demon_hellknight_5` stops behind his cage at the same place as in the game.
+- A late joiner logs "@liveN.vmat not found" for some materials (older; nine lines seen).
+- Loading a save made while the player was dead logs that Sandbox can't restore its death camera, and "No SpawnPoint" (Sandbox's).
+
+#### Put to the user
+
+- Nothing. Nothing here needs a click either.
+
+#### For later packages
+
+- 5d2 (flyers, archvile, turrets): `setFlyOffset`, `stopRagdoll`. Flyers stand still in the air until then.
+- 5e (characters, sentry): `getHead`, `setTalkState`.
+- 5f (bosses): `getJointPos`, `getProjectileState`, `setOwner`, `setAngularVelocity`, `nextEnemy`, `findActorsInBounds`, `vagary_ChooseObjectToThrow`, `vagary_ThrowObjectAtEnemy`, `setDamageCap`, `triggerSmokeParticle`.
+- 5g (Resurrection of Evil): `monster_demon_trite_jump`, `monster_demon_wraith_d3xp`, `monster_demon_imp_d3xp` (no mesh), bruiser, forgottens, hunters; the vulgar has a mesh there.
+
+**Review by the main session:** read the whole diff twice and built it (0 errors, 79 warnings). It sent back every projectile counting as something that takes damage, animations parsed at a first shot, big monsters' ways through locked doors, and three tests; all are settled above. It ran nothing in the game: the results are the subagent's.
+
 ### Package 5c: monsters attack; zombies, imps and security zombies complete; spawn menu (2026-12-23; committed)
 
 #### In the original
@@ -6713,9 +6863,9 @@ The tours, the comparisons, 2 clients, memory and the older saves ran before loo
 - Copies log "Error loading ... .actor.ag_c". GoldSrc's do too.
 - No gibs, no blood over the view.
 
-#### Put to the user, not answered
+#### Decided by the user (2026-12-23)
 
-- Whether spawn-menu monsters should go when the level changes. They stay, as other spawned things do, until the user says otherwise.
+- Spawn-menu monsters do at a level change what the other mounts' do: they go. Source, Quake, Doom and GoldSrc multiplayer load the whole scene again there; only GoldSrc's solo campaign swaps the map in place. Built in 5d1.
 
 #### For later packages
 
@@ -7032,7 +7182,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
 2. **5b, senses and movement (done 2026-12-23).** Finding enemies (sight, field of view, hearing, teams, the engine's dispositions), the navmesh, turning, root-motion walking, the `move*` natives, `idPathCorner` paths, `idCombatNode`, obstacles, monsters touching triggers and opening doors. Monsters come for the player and can't hurt them yet.
 3. **5c, attacks, and the first complete classes (done 2026-12-23).** Melee, missiles (`create_missile` / `launch_missile`), attack cones and jumps, damage and skill scaling, monsters fighting each other. Zombies, imps and security zombies complete and compared with dhewm3; spawn-menu prefabs that fight on Sandbox's maps. The stand-ins for monsters in the soul cube, BFG and grabber become real.
 4. **5d, the rest of base Doom 3's monsters,** split on 2026-12-23:
-   - **5d1, on the ground:** trites, maggots, pinkies, wraiths, both commandos, chainsaw zombies, revenants, mancubi, hell knights. Decides whether the big ones need a navmesh of their own.
+   - **5d1, on the ground (done 2026-12-23):** trites, maggots, pinkies, wraiths, both commandos, chainsaw zombies, revenants, mancubi, hell knights. The big ones go by the game's own areas instead of a navmesh of their own.
    - **5d2, the rest:** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters.** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses.** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.

@@ -30,18 +30,11 @@ namespace IdTech4;
 public sealed partial class Doom3Projectile
 {
 	/// <summary>Its guided flight, on the host only.</summary>
-	sealed class SoulFlight
+	sealed class SoulFlight( ProjectileDescription description ) : Guidance( description )
 	{
-		public GameObject Enemy;
 		public Vector3? Destination;
-		public Angles Angles;
-		public float Speed;
 		public Vector3 StartVelocity, EndVelocity;
-		public float AccelTime, TurnMax, ClampDistance;
-		public Vector3 RandomScale;
-		public Angles RandomAngles;
-		public double TimeMs, NextRandomMs;
-		public double Accumulated;
+		public float AccelTime;
 		public bool KillPhase, ReturnPhase, Done;
 	}
 
@@ -71,11 +64,8 @@ public sealed partial class Doom3Projectile
 	{
 		WorldPosition = SoulCubeStart( description, origin, direction );
 		LaunchOrigin = WorldPosition;
-		var flight = new SoulFlight
+		var flight = new SoulFlight( description )
 		{
-			RandomScale = description.ArgVector( "random", "15 15 0" ),
-			TurnMax = description.ArgFloat( "turn_max", 180 ) / 60,
-			ClampDistance = description.ArgFloat( "clamp_dist", 256 ),
 			StartVelocity = description.ArgVector( "startingVelocity", "15 0 0" ),
 			EndVelocity = description.ArgVector( "endingVelocity", "1500 0 0" ),
 			AccelTime = description.ArgFloat( "accelTime", 0 ),
@@ -149,7 +139,9 @@ public sealed partial class Doom3Projectile
 	/// The guided GetSeekPos (0x1008B2D0) for an enemy: an actor's eye 12 units down; anything else its origin.
 	/// </summary>
 	static Vector3 SeekPoint( GameObject enemy ) =>
-		enemy.Components.Get<BaseNpc>() is { } npc ? npc.EyePosition + Vector3.Down * 12 : enemy.WorldPosition;
+		enemy.Components.Get<BaseNpc>() is { } npc ? npc.EyePosition + Vector3.Down * 12
+		: Doom3Entity.PlayerOf( enemy ) is { } player ? player.EyePosition + Vector3.Down * 12
+		: enemy.WorldPosition;
 
 	/// <summary>
 	/// GetSeekPos (0x1008BF50): on the way back, the owner's eye; else the point it was sent to; else the enemy; with none,
@@ -191,24 +183,8 @@ public sealed partial class Doom3Projectile
 			flight.Speed = (flight.StartVelocity + (flight.EndVelocity + flight.StartVelocity) * pct).Length;
 		}
 
-		// The guided Think: steer toward what it seeks from its nose, at most turn_max a tic
-		var seek = SoulSeekPosition( flight );
-		if ( flight.TimeMs >= flight.NextRandomMs )
-		{
-			flight.NextRandomMs = flight.TimeMs + 200;
-			flight.RandomAngles = new Angles( System.Random.Shared.Float( -1, 1 ) * flight.RandomScale.x, System.Random.Shared.Float( -1, 1 ) * flight.RandomScale.y, System.Random.Shared.Float( -1, 1 ) * flight.RandomScale.z );
-		}
-		// Its axis' x is the flight's down (the projectile axis, see ClipAxes)
-		var down = Rotation.From( flight.Angles ) * Rotation.FromPitch( 90 );
-		var nose = WorldPosition + down.Forward * 10;
-		var toSeek = seek - nose;
-		float distance = toSeek.Length;
-		var wanted = Rotation.LookAt( toSeek.Length > 0.0001f ? toSeek : down.Forward ).Angles();
-		float frac = flight.ClampDistance > 0 ? MathF.Min( distance / flight.ClampDistance, 1 ) : 1;
-		float Turn( float target, float current, float random ) =>
-			Math.Clamp( Normalize180( target - current + random * frac ), -flight.TurnMax, flight.TurnMax );
-		var a = flight.Angles;
-		flight.Angles = new Angles( a.pitch + Turn( wanted.pitch, a.pitch, flight.RandomAngles.pitch ), a.yaw + Turn( wanted.yaw, a.yaw, flight.RandomAngles.yaw ), a.roll + Turn( 0, a.roll, flight.RandomAngles.roll ) );
+		// The guided Think
+		Steer( flight, SoulSeekPosition( flight ) );
 		var rotation = Rotation.From( flight.Angles );
 		Velocity = rotation.Forward * flight.Speed;
 		WorldRotation = rotation;

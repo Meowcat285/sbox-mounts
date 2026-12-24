@@ -53,6 +53,15 @@ static class Doom3EntityEvents
 		// nobody. The mount has none of those.
 		runtime.SetSystemNative( "influenceActive", static ( ref ScriptCall c ) => c.Return( 0f ) );
 
+		// What blows up without a projectile, such as a trite: from where, by what, whose it is, whom it leaves out, the
+		// damage and how much of it.
+		runtime.SetSystemNative( "radiusDamage", ( ref ScriptCall c ) =>
+		{
+			var by = ObjectOf( c.Entity( 2 ) ) ?? ObjectOf( c.Entity( 1 ) );
+			if ( by?.Components.Get<Doom3Entity>()?.Game?.FindDamage( c.String( 4 ) ) is { } splash )
+				Doom3Projectile.RadiusDamage( system.Scene, c.Vector( 0 ), splash, c.Float( 5 ), by, null, ObjectOf( c.Entity( 3 ) ) );
+		} );
+
 		Doom3Trace.AddNatives( runtime, system );
 	}
 

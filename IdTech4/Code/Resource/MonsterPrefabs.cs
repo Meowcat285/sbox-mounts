@@ -9,25 +9,24 @@ namespace IdTech4;
 /// <param name="className">Its entityDef.</param>
 sealed class MonsterPrefabLoader( string className ) : ResourceLoader<IdTech4Mount>
 {
-	/// <summary>
-	/// The script objects whose monsters do all that the game's do, chainsaws apart: those cut by an articulated figure that
-	/// the mount doesn't have.
-	/// </summary>
+	/// <summary>The script objects whose monsters do all that the game's do.</summary>
 	static readonly HashSet<string> complete = new( StringComparer.OrdinalIgnoreCase )
 	{
-		"monster_zombie", "monster_zombie_morgue", "monster_zombie_bernie", "monster_zombie_security_pistol", "monster_demon_imp",
+		"monster_zombie", "monster_zombie_morgue", "monster_zombie_bernie", "monster_zombie_security_pistol", "monster_zombie_sawyer",
+		"monster_zombie_commando_tentacle", "monster_zombie_commando_cgun",
+		"monster_demon_imp", "monster_demon_trite", "monster_demon_maggot", "monster_demon_wraith", "monster_demon_revenant",
+		"monster_demon_pinky", "monster_demon_hellknight", "monster_demon_mancubus",
 	};
 
 	/// <summary>
 	/// Whether an entityDef is a monster to be listed: not a scene's that can't turn, nor one whose mesh the game was sold
-	/// without (<c>monster_zombie_zfem</c>).
+	/// without (<c>monster_zombie_zfem</c>, <c>monster_zombie_chainsaw</c>).
 	/// </summary>
 	internal static bool IsListed( IdTech4Mount game, EntityDecl entity ) => game.Decls is var decls
 		&& entity.Name.StartsWith( "monster_", StringComparison.OrdinalIgnoreCase )
 		&& Doom3Actor.IsActorClass( decls.ValueOf( entity, "spawnclass" ) )
 		&& complete.Contains( decls.ValueOf( entity, "scriptobject" ) ?? "" )
 		&& decls.ValueOf( entity, "turn_rate" ) != "0"
-		&& !entity.Name.Contains( "chainsaw", StringComparison.OrdinalIgnoreCase )
 		// No map has it: the others are made from it, and it's a skeleton without a head.
 		&& !entity.Name.Equals( "monster_zombie_base", StringComparison.OrdinalIgnoreCase )
 		&& decls.Models.GetValueOrDefault( (decls.ValueOf( entity, "model" ) ?? "").ToLowerInvariant() ) is { } model

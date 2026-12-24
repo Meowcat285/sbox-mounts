@@ -20,8 +20,7 @@ namespace IdTech4;
 /// Tried: <c>func_mover</c> without a model (comm1's pipes, then <c>setModel</c>), a <c>func_static</c> without one and one
 /// with a model file (and its collider), in a scene with no map too. Not tried: brush-model keys (which need the map's
 /// compiled files, read the first time one of its entities needs them, so that something spawned outside any map can't have
-/// one), doors, lights, speakers, triggers, targets and pickups. Characters and monsters would be built as they are in a
-/// map, standing still, without their scripts (AI isn't done).
+/// one), doors, lights, speakers, triggers, targets and pickups. Monsters are built as they are in a map, and act.
 /// </para>
 /// </summary>
 public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
@@ -88,6 +87,9 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		}
 		int number = NextNumber( world );
 		var keys = new Dictionary<string, string>( args, StringComparer.OrdinalIgnoreCase );
+		// Outside any map, such as by a monster on an s&box map: see SpawnKeys
+		if ( !world.IsValid() )
+			keys[MountKey] = mount.Ident;
 		var entity = Build( mount, world, number, keys );
 		if ( entity is null )
 			return null;

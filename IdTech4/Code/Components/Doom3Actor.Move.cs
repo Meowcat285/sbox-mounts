@@ -60,6 +60,9 @@ public sealed partial class Doom3Actor
 
 	static readonly ProfileScope ScopeMove = new( "Doom3Actor.Move" );
 
+	/// <summary>Which of the map's areas it goes by (<c>use_aas</c>).</summary>
+	string areasName;
+
 	/// <summary>What it walks past, though not anybody or anything else.</summary>
 	static readonly string[] walksPast = ["trigger", "ragdoll", MapBuilder.PlayerClipTag, "debris"];
 
@@ -104,6 +107,7 @@ public sealed partial class Doom3Actor
 		kickForce = Number( "kick_force", 4096 );
 		flySpeed = Number( "fly_speed", 100 );
 		ignoresObstacles = Whole( "ignore_obstacles" ) != 0;
+		areasName = Key( "use_aas" );
 	}
 
 	/// <summary>Its move is over (0x100af970).</summary>
@@ -173,13 +177,25 @@ public sealed partial class Doom3Actor
 		int now = Scripts.EventTime, age = now - way.Made;
 		bool isNew = age is < 0 or > WayAge * 4;
 		bool isDue = isNew || age >= WayAge || age >= WayAgeMoved && !way.To.AlmostEqual( to, 24 );
-		if ( isDue && (isNew || Doom3Actors.Get( Scene ).MaySearch()) && Doom3Navigation.Get( Scene ) is { } navigation )
+		if ( isDue && (isNew || Doom3Actors.Get( Scene ).MaySearch()) )
 		{
-			way.Answer = navigation.Find( WorldPosition, to, way.Corners );
-			navigation.MakeRoom( WorldPosition, way.Corners, Box.Maxs.x );
+			way.Answer = FindWayTo( to, way.Corners );
 			(way.To, way.Before, way.At, way.Made) = (to, WorldPosition, 0, now);
 		}
 		return way.Answer;
+	}
+
+	/// <summary>The corners of a way from where it stands that there's room for it on.</summary>
+	Doom3Navigation.Answer FindWayTo( Vector3 to, List<Vector3> corners )
+	{
+		if ( Doom3Navigation.Get( Scene ) is not { } navigation )
+			return Doom3Navigation.Answer.NoMesh;
+		if ( navigation.AreasOf( areasName ) is { } areas )
+			return navigation.Find( areas, Box.Maxs.x, WorldPosition, to, corners );
+		var answer = navigation.Find( WorldPosition, to, corners );
+		if ( answer == Doom3Navigation.Answer.Way )
+			navigation.MakeRoom( WorldPosition, corners, Box.Maxs.x );
+		return answer;
 	}
 
 	/// <summary>Whether it could walk somewhere now; without a navmesh it's taken to, as the game does without areas.</summary>
@@ -187,13 +203,13 @@ public sealed partial class Doom3Actor
 	{
 		if ( move.Command == MoveCommand.ToEnemy )
 			return FindWay( enemyWay, to ) != Doom3Navigation.Answer.NoWay;
-		return Doom3Navigation.Get( Scene )?.Find( WorldPosition, to, triedWay ) != Doom3Navigation.Answer.NoWay;
+		return FindWayTo( to, triedWay ) != Doom3Navigation.Answer.NoWay;
 	}
 
 	/// <summary>How far it is to walk somewhere, or null for no way there.</summary>
 	float? WayLength( Vector3 to )
 	{
-		var answer = Doom3Navigation.Get( Scene )?.Find( WorldPosition, to, triedWay ) ?? Doom3Navigation.Answer.NoMesh;
+		var answer = FindWayTo( to, triedWay );
 		if ( answer == Doom3Navigation.Answer.NoWay )
 			return null;
 		if ( answer == Doom3Navigation.Answer.NoMesh )
@@ -304,7 +320,7 @@ public sealed partial class Doom3Actor
 		if ( Doom3EntityEvents.ObjectOf( from ) is not { IsValid: true } go )
 			return Unreachable();
 		var away = from == enemy ? enemyAt : go.WorldPosition;
-		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, range * 2 + 256, x => x.DistanceSquared( away ) > range * range, out var place );
+		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, range * 2 + 256, x => x.DistanceSquared( away ) > range * range, FindWayTo, out var place );
 		if ( !found || !MoveToPosition( place, MoveCommand.OutOfRange, from ) )
 			return Unreachable();
 		move.Range = range;
@@ -319,8 +335,8 @@ public sealed partial class Doom3Actor
 		if ( Doom3EntityEvents.ObjectOf( whom ) is not { IsValid: true } go )
 			return Unreachable();
 		var target = whom == enemy ? enemyAt : go.WorldPosition;
-		var launch = bodyAnimator.Find( animation ) is > 0 and var clip ? bodyModel.LaunchOffset( Entity.Game, bodyAnimator.Clips[clip - 1] ) : Vector3.Zero;
-		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, 1024, Hits, out var place );
+		var launch = bodyAnimator.Find( animation ) is > 0 and var clip ? bodyModel.LaunchOffset( clip ) : Vector3.Zero;
+		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, 1024, Hits, FindWayTo, out var place );
 		if ( !found )
 			return Unreachable();
 		// Where it stands already is a move too, that's over in the next frame: only this one doesn't ask whether it's there (0x100afed1).
@@ -348,7 +364,7 @@ public sealed partial class Doom3Actor
 			return Unreachable();
 		var eyes = at + (from == enemy ? enemyEyes : EyesOf( go ) - go.WorldPosition);
 		var hides = Doom3Actors.Get( Scene ).HiddenFrom( at ) ?? (x => !IsClear( eyes, x + Vector3.Up * eyeHeight, go ));
-		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, 2048, hides, out var place );
+		bool found = Doom3Navigation.Get( Scene ).FindPlace( WorldPosition, 2048, hides, FindWayTo, out var place );
 		return found && MoveToPosition( place, MoveCommand.ToCover, from ) || Unreachable();
 	}
 
@@ -688,14 +704,20 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>Whether it could go 48 units one way (StepDirection, 0x100b03f0), up to who it goes to at most.</summary>
-	bool CanGo( float direction ) => CanGo( Rotation.FromYaw( direction ).Forward * 48, move.Command is MoveCommand.ToEnemy or MoveCommand.ToEntity ? Doom3EntityEvents.ObjectOf( move.Goal ) : null );
+	bool CanGo( float direction, bool byAreas = true ) =>
+		CanGo( Rotation.FromYaw( direction ).Forward * 48, move.Command is MoveCommand.ToEnemy or MoveCommand.ToEntity ? Doom3EntityEvents.ObjectOf( move.Goal ) : null, byAreas );
 
-	/// <summary>Whether it could go so far in one move without being stopped or coming to a drop (PredictPath, 0x100c77a0).</summary>
-	bool CanGo( Vector3 by, GameObject except = null )
+	/// <summary>
+	/// Whether it could go so far in one move without being stopped or coming to a drop (PredictPath, 0x100c77a0). By a ledge
+	/// of the map, or outside where its kind can be, it can't go anywhere: who wanders stops there, before a turn takes it over.
+	/// </summary>
+	bool CanGo( Vector3 by, GameObject except = null, bool byAreas = true )
 	{
 		var to = Step( WorldPosition, by.WithZ( 0 ), out var stopper );
 		if ( stopper.IsValid() && except.IsValid() && (stopper == except || except.IsAncestor( stopper )) )
 			return true;
+		if ( byAreas && moveType != MoveType.Fly && Doom3Navigation.Get( Scene )?.Allows( areasName, WorldPosition, by.WithZ( 0 ) ) == false )
+			return false;
 		if ( (to - WorldPosition).WithZ( 0 ).LengthSquared < by.WithZ( 0 ).LengthSquared * 0.9f )
 			return false;
 		return moveType == MoveType.Fly || !hasGravity || Sweep( to, to + Vector3.Down * MaxDrop, fallsPast ).Hit;
@@ -733,7 +755,8 @@ public sealed partial class Doom3Actor
 		foreach ( float turn in stackalloc float[] { 30 * side, 60 * side, 90 * side, -30 * side, -60 * side, -90 * side } )
 		{
 			var direction = Rotation.FromYaw( ahead + turn ).Forward;
-			if ( Blocker( direction, Ahead ) is not null || !CanGo( ahead + turn ) )
+			// The areas aren't asked: the way it's on may well lead along a ledge.
+			if ( Blocker( direction, Ahead ) is not null || !CanGo( ahead + turn, false ) )
 				continue;
 			(roundYaw, roundUntil) = (ahead + turn, now + 300);
 			return at + direction * Ahead;
@@ -822,7 +845,7 @@ public sealed partial class Doom3Actor
 					return new Contact( true, from, -toward.Normal, loose, null );
 				trace = trace.IgnoreGameObjectHierarchy( loose );
 			}
-			else if ( box == Box && BesideWall( from, trace, isUpright ) is { } beside )
+			else if ( !isUpright && box == Box && BesideWall( from, trace ) is { } beside )
 			{
 				// Along a wall it gets as near as touching it, which already counts as inside.
 				(from, to) = (beside, beside + by);
@@ -831,8 +854,9 @@ public sealed partial class Doom3Actor
 			else
 			{
 				// Deeper than that, as one that's put with its head in a ceiling: a smaller box, so that it gets out. Up or down
-				// it stays as high as it is, to stand where it does.
-				var less = new Vector3( 2, 2, isUpright ? 0 : 2 );
+				// it stays as high as it is, to stand where it does, and touching walls it's first hardly narrower: it may drop
+				// through a shaft just as wide as it is (alphalabs2's trites).
+				var less = !isUpright ? new Vector3( 2 ) : box == Box ? new Vector3( 0.125f, 0.125f, 0 ) : new Vector3( 2, 2, 0 );
 				box = new BBox( box.Mins + less, box.Maxs - less );
 				trace = Scene.Trace.Box( box, from, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( past );
 			}
@@ -841,7 +865,11 @@ public sealed partial class Doom3Actor
 		// Going down, only what's at its feet holds it: a web or a duct's ceiling higher up its box counts as what it's in
 		// here, and the game's one-sided faces let it through that way (dhewm3: alphalabs4's trites that hang in webs).
 		if ( hit.StartedSolid && isUpright && by.z < 0 )
-			hit = trace.Size( new BBox( box.Mins, box.Maxs.WithZ( box.Mins.z + 4 ) ) ).Run();
+			hit = trace.Size( new BBox( box.Mins, box.Maxs.WithZ( box.Mins.z + 1 ) ) ).Run();
+		// Nor does what it's far in from the side: then what's under its middle holds it (alphalabs2's trite in a pipe).
+		var feet = box.Center.WithZ( box.Mins.z );
+		if ( hit.StartedSolid && isUpright && by.z < 0 )
+			hit = trace.Size( new BBox( feet - new Vector3( 4, 4, 0 ), feet + new Vector3( 4, 4, 1 ) ) ).Run();
 		// In the floor itself: it stands where it is.
 		if ( hit.StartedSolid && isUpright )
 			return new Contact( true, from, Vector3.Up, hit.GameObject, namesSurface ? Doom3Surfaces.TypeOf( hit ) : null, true );
@@ -860,7 +888,7 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>The nearest place, up to 2 units away, where its box is out of the wall or door that it touches; null for none.</summary>
-	static Vector3? BesideWall( Vector3 at, SceneTrace trace, bool isUpright )
+	static Vector3? BesideWall( Vector3 at, SceneTrace trace )
 	{
 		for ( float far = WallGap; far <= 2; far *= 4 )
 			for ( int i = 0; i < 8; i++ )
@@ -871,9 +899,8 @@ public sealed partial class Doom3Actor
 				if ( !trace.FromTo( beside, beside ).Run().StartedSolid )
 					return beside;
 			}
-		if ( !isUpright && at + Vector3.Up * WallGap is var above && !trace.FromTo( above, above ).Run().StartedSolid )
-			return above;
-		return null;
+		var above = at + Vector3.Up * WallGap;
+		return trace.FromTo( above, above ).Run().StartedSolid ? null : above;
 	}
 
 	/// <summary>Along what it's stopped by, at most round two corners (idPhysics_Monster's SlideMove, 0x101167b0).</summary>
@@ -891,7 +918,9 @@ public sealed partial class Doom3Actor
 			// What it can walk up doesn't stop it.
 			if ( contact.Normal.z < MinFloorCosine )
 				stopper = contact.Object;
-			by -= contact.Normal * (Vector3.Dot( by, contact.Normal ) * 1.001f);
+			// Walking, it isn't pushed up what's too steep: with no speed of its own up or down, nothing would bring it back.
+			var face = wanted.z == 0 && contact.Normal.z is > 0 and < MinFloorCosine ? contact.Normal.WithZ( 0 ).Normal : contact.Normal;
+			by -= face * (Vector3.Dot( by, face ) * 1.001f);
 			if ( Vector3.Dot( by, wanted ) <= 0 )
 				return from;
 		}
@@ -1003,12 +1032,13 @@ public sealed partial class Doom3Actor
 			restAt = at;
 		}
 		else if ( below.Hit )
-			at = SlideAlong( below.At, below.Normal.WithZ( 0 ).Normal * (fallSpeed * FrameSeconds), out _ );
+			at = SlideAlong( below.At.WithZ( MathF.Min( below.At.z, at.z ) ), below.Normal.WithZ( 0 ).Normal * (fallSpeed * FrameSeconds), out _ );
 		else if ( !wasOnGround )
 			at = below.At + Vector3.Up * FloorGap;
 		onGround = lands;
 		Put( at );
-		// Sandbox takes away what the physics lets fall out of the world, such as when the map under it went.
+		// Sandbox takes away what the physics lets fall out of the world, such as when the map under it went other than by a
+		// level change, which takes it along.
 		if ( at.z < -WorldExtent && Doom3Spawner.IsOwn( Entity ) )
 			GameObject.Destroy();
 

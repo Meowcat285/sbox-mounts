@@ -36,8 +36,8 @@ sealed class ActorModel
 		/// <summary>Where the model is from the origin of what's drawn with it.</summary>
 		public Vector3 Offset;
 
-		/// <summary>The channels that have joints; none are masked on a head, whose animations play on all of it.</summary>
-		public List<(int Channel, bool IsMasked)> Channels;
+		/// <summary>The channels that have joints, and which; null is for a head, whose animations play on all of it.</summary>
+		public List<(int Channel, HashSet<int> Joints)> Channels;
 		public int RootChannel;
 		public readonly Dictionary<string, (Clip Clip, int Frames, float Rate, Vector3[] Origins)> Clips = new( StringComparer.OrdinalIgnoreCase );
 
@@ -63,42 +63,101 @@ sealed class ActorModel
 
 	public Graph Graph { get; private set; }
 	public IReadOnlyList<ActorClip> Clips { get; private set; }
+
+	/// <summary>The engine's animations of <see cref="Clips"/>.</summary>
+	IReadOnlyList<Clip> played;
+
 	public Md5Mesh Mesh => rig.Mesh;
 
 	/// <summary>The channel that has the root joint, whose animations move whoever plays them.</summary>
 	public int RootChannel => rig.RootChannel;
 
-	readonly Dictionary<ActorClip, Vector3> launchOffsets = [];
+	readonly Dictionary<int, Vector3> launchOffsets = [];
 
 	/// <summary>
 	/// Where an animation launches its first missile, from the origin of who plays it: the joint of its first
 	/// <c>launch_missile</c> in that frame, or the origin for one that launches none (0x100b8330).
 	/// </summary>
-	internal Vector3 LaunchOffset( IdTech4Mount game, ActorClip clip )
+	internal Vector3 LaunchOffset( int clip )
 	{
 		if ( launchOffsets.TryGetValue( clip, out var offset ) )
 			return offset;
-		var launch = clip.Animation.Commands.Where( x => x.Command == "launch_missile" ).OrderBy( x => x.Frame ).FirstOrDefault();
-		if ( launch is { Arguments: [var joint, ..] } && JointIn( game, clip, joint, launch.Frame - 1 ) is { } at )
+		var launch = Clips[clip - 1].Animation.Commands.Where( x => x.Command == "launch_missile" ).OrderBy( x => x.Frame ).FirstOrDefault();
+		if ( launch is { Arguments: [var joint, ..] } && JointIn( clip, joint, launch.Frame - 1 ) is { } at )
 			offset = at;
 		return launchOffsets[clip] = offset;
 	}
 
 	/// <summary>Where a joint is from the origin of what's drawn with the model as an animation begins, or null without such a joint or animation.</summary>
-	internal Vector3? JointIn( IdTech4Mount game, string animation, string joint ) =>
-		Clips.FirstOrDefault( x => x.Animation.BaseName.Equals( animation, StringComparison.OrdinalIgnoreCase ) ) is { } clip ? JointIn( game, clip, joint, 0 ) : null;
-
-	Vector3? JointIn( IdTech4Mount game, ActorClip clip, string joint, int frame )
+	internal Vector3? JointIn( string animation, string joint )
 	{
-		var joints = rig.Mesh.Joints;
-		int at = 0;
-		while ( at < joints.Count && !joints[at].Name.Equals( joint, StringComparison.OrdinalIgnoreCase ) )
-			at++;
-		if ( at == joints.Count || game.ReadAnimation( clip.Animation.Path, rig.Mesh ) is not { } read )
+		for ( int i = 0; i < Clips.Count; i++ )
+			if ( Clips[i].Animation.BaseName.Equals( animation, StringComparison.OrdinalIgnoreCase ) )
+				return JointIn( i + 1, joint, 0 );
+		return null;
+	}
+
+	Vector3? JointIn( int clip, string joint, int frame )
+	{
+		if ( ChainTo( joint ) is not { } chain )
 			return null;
-		var pose = read.ReadFrame( Math.Clamp( frame, 0, read.FrameCount - 1 ) );
-		pose[0].Position = Vector3.Zero;
-		return Md5Anim.ToModel( pose, x => joints[x].Parent )[at].Position + rig.Offset;
+		int last = Clips[clip - 1].Frames - 1;
+		float cycle = last > 0 ? Math.Clamp( frame, 0, last ) / (float)last : 0;
+		var at = played[clip - 1].GetLocalTransform( cycle, chain[0] );
+		at.Position = rig.Offset;
+		foreach ( int next in chain.Skip( 1 ) )
+			at = at.ToWorld( played[clip - 1].GetLocalTransform( cycle, next ) );
+		return at.Position;
+	}
+
+	/// <summary>The joints from the root down to one that was asked for, by its name; null for one that isn't there.</summary>
+	readonly Dictionary<string, int[]> chains = new( StringComparer.OrdinalIgnoreCase );
+
+	int[] ChainTo( string name )
+	{
+		if ( chains.TryGetValue( name, out var chain ) )
+			return chain;
+		var joints = rig.Mesh.Joints;
+		var up = new List<int>();
+		for ( int i = joints.ToList().FindIndex( x => x.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) ); i >= 0; i = joints[i].Parent )
+			up.Add( i );
+		up.Reverse();
+		return chains[name] = up.Count > 0 ? [.. up] : null;
+	}
+
+	/// <summary>
+	/// Where a joint is from the origin of what's drawn with the model as the channels have it at a time, worked out here: the
+	/// drawn pose is only known for the last time that was drawn. Null without such a joint.
+	/// </summary>
+	public Transform? PoseJoint( ActorChannel[] channels, int now, string name )
+	{
+		if ( ChainTo( name ) is not { } chain )
+			return null;
+		var joints = rig.Mesh.Joints;
+		var at = global::Transform.Zero;
+		foreach ( int joint in chain )
+		{
+			var parent = joints[joint].Parent;
+			var local = parent < 0 ? joints[joint].Pose.Add( rig.Offset, false ) : joints[parent].Pose.ToLocal( joints[joint].Pose );
+			// As the graph mixes them (MakeGraph)
+			foreach ( var (channel, mask) in rig.Channels )
+			{
+				if ( mask is not null && !mask.Contains( joint ) || !ActorAnimator.Weigh( channels[channel], now, out float older, out float oldest ) )
+					continue;
+				var pose = Sample( channels[channel].Newest, joint ) ?? local;
+				if ( older > 0 && Sample( channels[channel].Older, joint ) is { } second )
+					pose = global::Transform.Lerp( pose, second, older, true );
+				if ( oldest > 0 && Sample( channels[channel].Oldest, joint ) is { } third )
+					pose = global::Transform.Lerp( pose, third, oldest, true );
+				local = pose;
+			}
+			at = at.ToWorld( local );
+		}
+		return at;
+
+		Transform? Sample( in ActorBlend blend, int joint ) =>
+			blend.Clip <= 0 || blend.Clip > Clips.Count ? null
+				: played[blend.Clip - 1].GetLocalTransform( Clips[blend.Clip - 1].FractionAt( now - blend.Start, blend.End < 0 ), joint );
 	}
 
 	/// <summary>Where a joint is from the origin of what's drawn with the model, as the mesh has it, or null if there's none of that name.</summary>
@@ -203,9 +262,9 @@ sealed class ActorModel
 		}
 
 		// A joint belongs to the first channel that names it (0x100d6c46 warns of the others).
-		var masked = new List<(int Channel, bool IsMasked)>();
+		var masks = new List<(int Channel, HashSet<int> Joints)>();
 		if ( isHead )
-			masked.Add( (ActorAnimator.All, false) );
+			masks.Add( (ActorAnimator.All, null) );
 		var taken = new HashSet<int>();
 		int root = ActorAnimator.All;
 		foreach ( var (channel, list) in channels )
@@ -218,15 +277,15 @@ sealed class ActorModel
 				root = number;
 			// Every joint has to be named, as one that isn't takes its weight from those around it.
 			skeleton.AddBoneMask( channelNames[number], Enumerable.Range( 0, mesh.Joints.Count ).ToDictionary( x => mesh.Joints[x].Name, x => mine.Contains( x ) ? 1f : 0f ) );
-			masked.Add( (number, true) );
+			masks.Add( (number, mine) );
 		}
-		return new Rig { Mesh = mesh, Offset = offset, Skeleton = skeleton.Create( $"{game.Ident}/{path}|{offset}.skeleton" ), Channels = masked.OrderBy( x => x.Channel ).ToList(), RootChannel = root };
+		return new Rig { Mesh = mesh, Offset = offset, Skeleton = skeleton.Create( $"{game.Ident}/{path}|{offset}.skeleton" ), Channels = masks.OrderBy( x => x.Channel ).ToList(), RootChannel = root };
 	}
 
 	void Build( IdTech4Mount game, string name, IReadOnlyList<ActorAnimation> animations )
 	{
 		var clips = new List<ActorClip>();
-		var played = new List<Clip>();
+		var engine = new List<Clip>();
 		foreach ( var animation in animations )
 		{
 			// The root joint of one that turns is kept from turning, so it isn't the same as another model's without that.
@@ -238,7 +297,7 @@ sealed class ActorModel
 				rig.Clips[key] = made = MakeClip( $"{game.Ident}/{key}|{rig.Offset}.clip", animation, read );
 			}
 			clips.Add( new ActorClip( animation, made.Frames, made.Rate, made.Origins ) { Turn = TurnOf( animation.Path ), FarTurn = TurnOf( animation.FarPath ) } );
-			played.Add( made.Clip );
+			engine.Add( made.Clip );
 
 			// Which way the root joint has turned from its first frame, in degrees; null for one that doesn't turn who plays it.
 			float[] TurnOf( string path )
@@ -256,24 +315,30 @@ sealed class ActorModel
 				return turn;
 			}
 		}
-		Clips = clips;
-		Graph = MakeGraph( $"{game.Ident}/{name}.actor", played );
+		(Clips, played) = (clips, engine);
+		Graph = MakeGraph( $"{game.Ident}/{name}.actor", engine );
+	}
+
+	/// <summary>
+	/// The game takes away how far the root joint has gone, which moves whoever is animated instead (0x100d0a46), other than
+	/// in scripted scenes, and how far one that turns has turned it.
+	/// </summary>
+	void PlaceRoot( Transform[] pose, ActorAnimation animation )
+	{
+		pose[0].Position = animation.Path.Contains( "/cinematics/" ) ? pose[0].Position + rig.Offset : rig.Offset;
+		if ( animation.Flags.HasFlag( AnimationFlags.Turns ) )
+			pose[0].Rotation = rig.Mesh.Joints[0].Pose.Rotation;
 	}
 
 	(Clip, int, float, Vector3[]) MakeClip( string name, ActorAnimation animation, Md5Anim read )
 	{
-		// The game takes away how far the root joint has gone, which moves whoever is animated instead (0x100d0a46), other
-		// than in scripted scenes, and how far one that turns has turned it.
-		bool isScene = animation.Path.Contains( "/cinematics/" );
 		var origins = new Vector3[read.FrameCount];
 		var clip = new ClipBuilder { Skeleton = rig.Skeleton, FrameRate = read.FrameRate };
 		for ( int i = 0; i < read.FrameCount; i++ )
 		{
 			var pose = read.ReadFrame( i );
 			origins[i] = pose[0].Position;
-			pose[0].Position = isScene ? pose[0].Position + rig.Offset : rig.Offset;
-			if ( animation.Flags.HasFlag( AnimationFlags.Turns ) )
-				pose[0].Rotation = rig.Mesh.Joints[0].Pose.Rotation;
+			PlaceRoot( pose, animation );
 			clip.AddFrame( pose );
 			// One frame alone has no length to be anywhere in.
 			if ( read.FrameCount == 1 )
@@ -312,7 +377,7 @@ sealed class ActorModel
 		{
 			var layer = layers[i];
 			var pose = b.Blend( b.Blend( Play( layer.Newest ), Play( layer.Older ), parameters[layer.OlderShare] ), Play( layer.Oldest ), parameters[layer.OldestShare] );
-			all.AddLayer( pose, new GraphBuilder.LayerSettings { Weight = parameters[layer.On], BoneMask = rig.Channels[i].IsMasked ? b.BoneMask( channelNames[layer.Channel] ) : null } );
+			all.AddLayer( pose, new GraphBuilder.LayerSettings { Weight = parameters[layer.On], BoneMask = rig.Channels[i].Joints is not null ? b.BoneMask( channelNames[layer.Channel] ) : null } );
 		}
 		return b.Create( all, name );
 	}

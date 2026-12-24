@@ -221,6 +221,10 @@ public sealed partial class Doom3Actor
 			// 0x100bf4d0
 			case "burn":
 				Doom3ShaderParms.For( Entity )?.SetParm( BurnParm, script.Now * 0.001f );
+				SmokeAsItBurns();
+				return true;
+			case "setSmokeVisibility":
+				SetSmokeVisibility( (int)c.Float( 0 ), c.Bool( 1 ) );
 				return true;
 			// 0x100c1a50
 			case "clearBurn":
