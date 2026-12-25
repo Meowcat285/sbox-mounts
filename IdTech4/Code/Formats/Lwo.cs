@@ -17,9 +17,6 @@ public static class Lwo
 		public Vector3 Normal;
 	}
 
-	/// <summary>Doom3.exe's <c>r_slopVertex</c>, <c>r_slopTexCoord</c> and <c>r_slopNormal</c> defaults.</summary>
-	const float PositionSlop = 0.01f, TexCoordSlop = 0.001f, NormalSlop = 0.02f;
-
 	/// <param name="data">The file.</param>
 	/// <param name="generatesNormals">Whether a surface's material, by name, has its normals worked out from its triangles
 	/// (a <c>renderbump</c> material) rather than taken from LightWave's smoothing. Null for none.</param>
@@ -151,13 +148,8 @@ public static class Lwo
 		//   those of the other polygons on the same point (by index, not place) and in the same smoothing group (SMGP tags,
 		//   0x49bdec; of any surface) that are within the corner's surface's smoothing angle (SMAN), each counting the same
 		//   (0x49f400). Flat if the angle is 0.
-		// - Points within r_slopVertex of each other become one, as do texture coordinates within r_slopTexCoord.
-		// - A surface's vertices are its corners with the same point, texture coordinates and colour, and, unless its
-		//   material has a renderbump, a normal within r_slopNormal of the first such corner's, whose normal they all keep
-		//   (0x490ea6).
-		// - With a renderbump the file's normals aren't used (0x4909e4): each vertex gets the normals of its triangles,
-		//   each counting the same (DeriveTangents, 0x6c4ad0), then vertices in the same place share them (0x4e2040 with
-		//   the pairs from 0x4e1550): each adds the first's, and the first takes the last's.
+		// - With a renderbump the file's normals aren't used (0x4909e4) but generated.
+		// What becomes of the corners after that is the same for all kinds of model: see ModelVertices.
 		List<Surface3D> Build()
 		{
 			foreach ( var polygon in polygons )
@@ -173,10 +165,10 @@ public static class Lwo
 				foreach ( int point in polygons[i].Points )
 					(pointPolygons[point] ??= []).Add( i );
 
-			var welded = Weld( points.Count, i => points[i], PositionSlop );
+			var welded = ModelVertices.Weld( points.Count, i => points[i], ModelVertices.PositionSlop );
 			var texCoordWelds = new Dictionary<Vector2, Vector2>();
 			var texCoordList = pointTexCoords.Values.Concat( cornerTexCoords.Values ).Distinct().ToList();
-			var texCoordReps = Weld( texCoordList.Count, i => new Vector3( texCoordList[i], 0 ), TexCoordSlop );
+			var texCoordReps = ModelVertices.Weld( texCoordList.Count, i => new Vector3( texCoordList[i], 0 ), ModelVertices.TexCoordSlop );
 			for ( int i = 0; i < texCoordList.Count; i++ )
 				texCoordWelds[texCoordList[i]] = texCoordList[texCoordReps[i]];
 
@@ -188,114 +180,9 @@ public static class Lwo
 				bool generates = generatesNormals?.Invoke( material ) == true;
 				float angle = smoothing.GetValueOrDefault( tags[group.Key] );
 
-				// The game's vertices, in the order it makes them.
-				var vertices = new List<(int Point, Vector2 TexCoord, Color32 Color, Vector3 Normal)>();
-				var byPoint = new Dictionary<int, List<int>>();
-				var cornerVertices = new Dictionary<int, int[]>();
-				foreach ( int i in group )
-				{
-					var polygon = polygons[i];
-					var indices = new int[polygon.Points.Length];
-					// The file's order.
-					for ( int c = polygon.Points.Length - 1; c >= 0; c-- )
-					{
-						int point = polygon.Points[c];
-						var key = (welded[point], TexCoordOf( point, i ), ColorOf( point, i ));
-						var normal = generates ? default : FileNormal( i, point, angle );
-						if ( !byPoint.TryGetValue( key.Item1, out var list ) )
-							byPoint[key.Item1] = list = [];
-						int index = list.FindIndex( x => vertices[x].TexCoord == key.Item2 && vertices[x].Color == key.Item3 && (generates || Vector3.Dot( normal, vertices[x].Normal ) > 1 - NormalSlop) );
-						if ( index < 0 )
-						{
-							list.Add( vertices.Count );
-							vertices.Add( (key.Item1, key.Item2, key.Item3, normal) );
-							index = list.Count - 1;
-						}
-						indices[c] = list[index];
-					}
-					cornerVertices[i] = indices;
-				}
-
-				// Triangles, counterclockwise here, by the game's vertices.
-				var triangles = new List<(int Polygon, int A, int B, int C)>();
-				foreach ( int i in group )
-				{
-					var indices = cornerVertices[i];
-					for ( int c = 2; c < indices.Length; c++ )
-					{
-						// Those with two corners in one place aren't kept.
-						int a = vertices[indices[0]].Point, b = vertices[indices[c - 1]].Point, d = vertices[indices[c]].Point;
-						if ( a != b && b != d && a != d )
-							triangles.Add( (i, indices[0], indices[c - 1], indices[c]) );
-					}
-				}
-
-				var normals = vertices.Select( x => x.Normal ).ToList();
-				if ( generates )
-				{
-					// A vertex on triangles whose texture is mirrored and on others gets a copy at the end for the mirrored
-					// ones (0x4e1880): those whose texture coordinates go clockwise in the file's order.
-					var mirrored = triangles.Select( x =>
-					{
-						Vector2 a = vertices[x.A].TexCoord, b = vertices[x.B].TexCoord, c = vertices[x.C].TexCoord;
-						return (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y) > 0;
-					} ).ToArray();
-					var sides = new int[vertices.Count];
-					for ( int t = 0; t < triangles.Count; t++ )
-					{
-						int side = mirrored[t] ? 2 : 1;
-						sides[triangles[t].A] |= side;
-						sides[triangles[t].B] |= side;
-						sides[triangles[t].C] |= side;
-					}
-					var copies = new int[vertices.Count];
-					for ( int v = 0, count = vertices.Count; v < count; v++ )
-					{
-						copies[v] = -1;
-						if ( sides[v] == 3 )
-						{
-							copies[v] = vertices.Count;
-							vertices.Add( vertices[v] );
-							normals.Add( default );
-						}
-					}
-					for ( int t = 0; t < triangles.Count; t++ )
-					{
-						if ( !mirrored[t] )
-							continue;
-						var (polygon, a, b, c) = triangles[t];
-						triangles[t] = (polygon, copies[a] >= 0 ? copies[a] : a, copies[b] >= 0 ? copies[b] : b, copies[c] >= 0 ? copies[c] : c);
-					}
-
-					var sums = new Vector3[vertices.Count];
-					foreach ( var (_, a, b, c) in triangles )
-					{
-						var face = Vector3.Cross( points[vertices[b].Point] - points[vertices[a].Point], points[vertices[c].Point] - points[vertices[a].Point] ).Normal;
-						sums[a] += face;
-						sums[b] += face;
-						sums[c] += face;
-					}
-					for ( int v = 0; v < sums.Length; v++ )
-						normals[v] = sums[v];
-					foreach ( var list in byPoint.Values )
-					{
-						var same = list.Concat( list.Where( x => copies[x] >= 0 ).Select( x => copies[x] ) ).ToList();
-						for ( int k = 1; k < same.Count; k++ )
-							normals[same[k]] = sums[same[k]] + sums[same[0]];
-						if ( same.Count > 1 )
-							normals[same[0]] = normals[same[^1]];
-					}
-				}
-
-				foreach ( var (i, a, b, c) in triangles )
-					builder.Add( material, Corner( i, a ), Corner( i, b ), Corner( i, c ), hasColors );
-
-				SurfaceBuilder.Corner Corner( int polygon, int index )
-				{
-					var vertex = vertices[index];
-					var normal = normals[index].Normal;
-					return new SurfaceBuilder.Corner( points[vertex.Point], normal.IsNearlyZero() ? polygons[polygon].Normal : normal, vertex.TexCoord, vertex.Color );
-				}
+				var faces = group.Select( i => new ModelVertices.Polygon( polygons[i].Points.Select( point =>
+					new ModelVertices.Corner( welded[point], TexCoordOf( point, i ), ColorOf( point, i ), generates ? default : FileNormal( i, point, angle ) ) ).ToArray(), polygons[i].Normal ) ).ToList();
+				ModelVertices.Add( builder, material, points, faces, generates, hasColors );
 			}
 			return builder.Build();
 
@@ -330,44 +217,6 @@ public static class Lwo
 	}
 
 	static string Id( byte[] data, int offset ) => Encoding.ASCII.GetString( data, offset, 4 );
-
-	/// <summary>
-	/// For each value, one of those before it that's within <paramref name="slop"/> on every axis and isn't itself welded to
-	/// another, or itself. The game looks in a grid the same way (0x490575), though which of several near ones it picks can
-	/// differ.
-	/// </summary>
-	static int[] Weld( int count, Func<int, Vector3> valueOf, float slop )
-	{
-		var result = new int[count];
-		var cells = new Dictionary<(int, int, int), List<int>>();
-		for ( int i = 0; i < count; i++ )
-		{
-			var value = valueOf( i );
-			var cell = ((int)MathF.Floor( value.x / slop ), (int)MathF.Floor( value.y / slop ), (int)MathF.Floor( value.z / slop ));
-			result[i] = i;
-			for ( int n = 0; n < 27 && result[i] == i; n++ )
-			{
-				if ( !cells.TryGetValue( (cell.Item1 + n % 3 - 1, cell.Item2 + n / 3 % 3 - 1, cell.Item3 + n / 9 - 1), out var near ) )
-					continue;
-				foreach ( int other in near )
-				{
-					var d = valueOf( other ) - value;
-					if ( MathF.Abs( d.x ) <= slop && MathF.Abs( d.y ) <= slop && MathF.Abs( d.z ) <= slop )
-					{
-						result[i] = other;
-						break;
-					}
-				}
-			}
-			if ( result[i] == i )
-			{
-				if ( !cells.TryGetValue( cell, out var list ) )
-					cells[cell] = list = [];
-				list.Add( i );
-			}
-		}
-		return result;
-	}
 
 	sealed class Reader( byte[] data, int offset, int length )
 	{

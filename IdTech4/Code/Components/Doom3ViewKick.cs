@@ -2,8 +2,8 @@ namespace IdTech4;
 
 /// <summary>
 /// The view kick that Doom 3's idPlayerView gives the local player's camera (an fx <c>shake</c> action calls its
-/// DamageImpulse), and the shaking by loud sounds (<see cref="Shake"/>). Each machine kicks its own player's camera; times
-/// are game milliseconds.
+/// DamageImpulse), and the shaking by loud sounds (<see cref="Shake"/>). Fx and sounds only do so in a Doom 3 map. Each
+/// machine kicks its own player's camera; times are game milliseconds.
 /// </summary>
 /// <remarks>
 /// From base gamex86.dll:

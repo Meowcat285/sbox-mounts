@@ -104,6 +104,11 @@ public sealed class GameFiles : IDisposable
 
 	public static string Normalize( string path ) => path.Trim().Replace( '\\', '/' ).TrimStart( '/' ).ToLowerInvariant();
 
+	static readonly string[] ModelExtensions = [".lwo", ".ase", ".ma"];
+
+	/// <summary>Whether a file is a model without a skeleton.</summary>
+	public static bool IsStaticModel( string path ) => ModelExtensions.Any( x => path.EndsWith( x, StringComparison.OrdinalIgnoreCase ) );
+
 	public static string WithoutExtension( string path )
 	{
 		int dot = path.LastIndexOf( '.' );

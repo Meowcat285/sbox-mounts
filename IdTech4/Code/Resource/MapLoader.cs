@@ -1818,7 +1818,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 	(string Path, bool IsSkinned, Vector3 Offset)? FindModel( string model )
 	{
 		var path = GameFiles.Normalize( model );
-		if ( (path.EndsWith( ".lwo" ) || path.EndsWith( ".ase" )) && mount.Files.Has( path ) )
+		if ( GameFiles.IsStaticModel( path ) && mount.Files.Has( path ) )
 			return (path, false, default);
 		if ( path.EndsWith( ".md5mesh" ) && mount.Files.Has( path ) )
 			return (path, true, default);

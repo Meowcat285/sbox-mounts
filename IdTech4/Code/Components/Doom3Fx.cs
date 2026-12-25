@@ -619,10 +619,10 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoo
 
 	/// <summary>
 	/// Sound (0x10030ab4): on the fx entity's emitter, channel any, on the host (its emitter's state reaches clients). Shake
-	/// (0x10030ba6): each machine kicks its own player's view if it's nearer than the shake's distance (a strict test of
-	/// the squares, so a distance of 0 kicks nobody: dhewm3 gave fx/earthquake and fx/hkwalk no view kick); with
-	/// <c>ignoreMaster</c> in multiplayer, not the player it's bound to. Launch (0x100310b0): the projectile from the fx
-	/// entity's origin along its forward axis, on the host. Decals aren't done.
+	/// (0x10030ba6): in a Doom 3 map, each machine kicks its own player's view if it's nearer than the shake's distance (a
+	/// strict test of the squares, so a distance of 0 kicks nobody: dhewm3 gave fx/earthquake and fx/hkwalk no view kick);
+	/// with <c>ignoreMaster</c> in multiplayer, not the player it's bound to. Launch (0x100310b0): the projectile from the
+	/// fx entity's origin along its forward axis, on the host. Decals aren't done.
 	/// </summary>
 	void IFxWorld.OneShot( int index, FxAction action, bool stale )
 	{
@@ -646,7 +646,10 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoo
 
 	void Shake( FxAction action )
 	{
-		if ( action.ShakeTime == 0 || Scripts?.LocalPlayer is not { } player || !player.IsValid() )
+		// Only in a Doom 3 map, as for sounds (Doom3SoundEmitter): elsewhere anybody could shake everybody's view over and over.
+		if ( Scripts is not { HasWorld: true } scripts )
+			return;
+		if ( action.ShakeTime == 0 || scripts.LocalPlayer is not { } player || !player.IsValid() )
 			return;
 		if ( (player.WorldPosition - WorldPosition).LengthSquared >= action.ShakeDistance * action.ShakeDistance )
 			return;

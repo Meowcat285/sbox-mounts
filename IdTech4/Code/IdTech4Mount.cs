@@ -224,7 +224,7 @@ public abstract class IdTech4Mount : BaseGameMount
 	{
 		var skins = new ModelSkins( Decls );
 		var props = Props = new ModelProps( Decls );
-		foreach ( var path in Files.Paths.Where( x => x.EndsWith( ".lwo" ) || x.EndsWith( ".ase" ) ).ToArray() )
+		foreach ( var path in Files.Paths.Where( GameFiles.IsStaticModel ).ToArray() )
 		{
 			var prop = props.Find( path );
 			Add( context, ResourceType.Model, path, () => new ModelLoader( path, skins, prop ) { Flags = ResourceFlags.NeverRagdoll }, IsOwn( path ) );

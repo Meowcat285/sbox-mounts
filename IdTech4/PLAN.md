@@ -6576,6 +6576,84 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5g1b: Maya models (2026-12-25; committed)
+
+Resurrection of Evil's 41 Maya models (`.ma`) are read. They are drawn, solid and walked on like the others. The Maledict's arena on hell has its ground.
+Fx shake the view only in a Doom 3 map (the user's decision of 2026-12-25).
+
+#### In the original
+
+All 41 are scenery (`func_static`) on erebus1, 2, 3, 6, hell and d3xpdm1: 153 meshes, 50334 triangles. Most facts are from runs: dhewm3's dmap writes the triangles of an inlined model to a `.proc`, for the game's files and for small ones made up. Colours are from its pictures.
+
+- **Places** (run): point plus tweak (`.pt`), then all transforms above it with their pivots, always turned in the order x, y, z (`.ro` is ignored). Then (x, -z, y). Texture coordinates are (u, 1 - v).
+- **Normals** (run): transforms don't turn them. They are numbered by corner, and a corner beside a soft edge has its point's last one. Meshes without normals, and materials with `renderbump`, get generated ones, as LightWave's do.
+- **Material**: what follows the first `/base/` of the image's path, or else the first `/d3xp/`, lower case only (read, Doom3.exe 0x4424c0). A mesh has one material, the last it's connected to (run). With none it's `_default` (run).
+- **Colours** (run): corners are visited 0, 2, 1. One without a colour has that of the corner before.
+- **Hidden and intermediate meshes are drawn** (run). A face that isn't a triangle fails the whole model (run).
+- **Welding** (read): as for LightWave models, FinishSurfaces 0x48ec70.
+- **Two materials don't exist in the game either**: `d3xp/textures/david/cavsolarmap` (a lamp's disc) and `d3xp/textures/david/emitfrompoly_smallersparks_xp` (16 triangles of ancient_cavtop). dhewm3 shows its grid for missing images there.
+
+#### What was built
+
+- `Formats/Ma.cs` (new): the reader. The only exception it throws for a bad file is InvalidDataException.
+- `Formats/ModelVertices.cs` (new): welding and generated normals, taken out of `Lwo.cs`, for both.
+- `GameFiles.IsStaticModel`: the one list of model files, used by `IdTech4Mount.cs`, `MapLoader.cs`, `WeaponDecls.cs`. `ModelLoader.cs` picks the reader.
+- `Doom3Fx.cs`: the shake. `Doom3ViewKick.cs`, `MaterialDecl.cs`: comments only.
+
+#### Changes in play, not only for these models
+
+- Fx (teleporters, the vulgar's arrival) no longer shake the view outside Doom 3 maps. The rest of the fx plays. Hits by monsters still kick the view there.
+- `Lwo.cs` was rearranged. The output of all 1142 `.lwo` and `.ase` files is the same as before.
+
+#### Checked
+
+**On the final code** (the packaged build that was tested has the same code as the final build):
+- Build with `--no-incremental`: 0 errors, 79 CS1573 warnings. No shader file changed, none was compiled.
+- All 41 files: 50333 triangles (one without area is left out), 38645 vertices. All vertices are in dhewm3's `.proc` (0.13 units, 0.01 in texture coordinates) and all materials match. Normals match but for 44 triangles where dhewm3's dmap writes zeros. The slowest file takes 115 ms offline.
+- 4000 damaged files: no other exception, 29 ms at worst.
+- Pictures beside dhewm3's: hell's rooms with these models and the arena, a spot on erebus1, 2, 3, 6 and d3xpdm1. The models agree. For what differs see Open defects.
+- Rays against dhewm3's `sys.trace` from 179 places: 11 of 1295 that hit a Maya model end more than 2 units off (15 at most, along slopes).
+- A player-sized box let down at the same places: 172 of 178 end within 1.5 units. The other 6 are in narrow caves of hell (2 to 37 units).
+- The player stands on them in 4 places of hell. Imps, a hell knight and a vulgar walk on them towards the player, feet on the ground.
+- Shotgun and rockets hit them (hell in 3 places, erebus6).
+- Loose things against dhewm3: erebus1 as in 5g1, erebus3 two fewer differ than in 5g1. On hell, erebus2 and erebus6, 22, 7 and 10 differ, most by a few units or by how they lie. See Open defects.
+- Host and one client on hell: the same rays hit, the client stands on the ground and sees an imp walk on it.
+- Saves of hell load, one from the build before this package too.
+- The fx shake with fx/teleporter: 3.91 degrees on hell for host and client, 0 on flatgrass for both, with its 2 lights, 3 models or particles and sound there. A vulgar still arrives and fights on flatgrass.
+- alphalabs1 and erebus4 (no Maya models) against the build before: the same number of entities, renderers, colliders, models and triangles, and the same log lines.
+- An idle flatgrass has nothing of ours in it.
+- Frame times against the build before: CPU 3.0 to 3.2 ms on hell and 3.3 to 3.7 on erebus6, with 2.7 to 3.2 and 3.2 to 3.5 before. GPU on hell 1.3 to 1.7 ms, before 1.1 to 1.6. (One run each, at 90 fps. The first view after the first load, 4.45 against 3.21 ms, is left out.)
+- First load of hell: 8.7, 10.9 and 11.5 s, before 9.0, 9.2 and 9.3 s. Loading it again: 1.6 s, before 1.4 s. The spread is too big to say what the models cost.
+
+**Owed by 5g1, done:** its build against the one before it. phobos2 idle 10.0 against 10.56 ms, phobos3 idle 5.92 against 5.59, 84 monsters 7.63 and 5.8 against 9.42 and 6.15. No loss beyond noise.
+
+#### Not checked, assumptions
+
+- Walking was by placing the player, not by playing through the rooms. The Maledict's fight itself is 5g2.
+- Monsters' ways were tried on hell only.
+- One client, not two. Clients weren't tried on the erebus maps or d3xpdm1.
+- Things in Maya files that none of the 41 has (instances, several texture sets, references) aren't read.
+- `Ase.cs` finds a material's name by a slightly different rule than the game. It matters only for 3 test models of the material editor. Left alone.
+
+#### Open defects
+
+- **moveable_caverock1_4 on hell sinks by 71 units** as the map starts; dhewm3 leaves it. It begins half inside the ground. The game says so and leaves it, our trace doesn't, as its middle is behind the model's thin triangles. A rule of the floor drop (5g1) that shows only now that the ground is there.
+- Three items on hell come to rest 13 to 63 units from dhewm3's, `moveable_item_medkit_5` furthest. On erebus3 a clip is 32 off, on erebus6 a belt 36. Why wasn't looked at.
+- Seen beside dhewm3's, not from these models: monsters whose skin only the map gives (`a_hellimp`, `demon_vulgar_branded`) wear the plain one; `monster_demon_vulgar_3` on hell is hidden; stairs on erebus3 are unlit; behind the arena it's black where dhewm3 is brown; `light_1` colours the arena's rock orange.
+- **Particles of `deform particle` surfaces** still aren't there. No shader is needed, but it isn't small: about 47 materials (lava, embers, slime, the hunters), on world surfaces, models and moving bodies. The game's rules for how many come from which triangle have to be found with particle traces, and our particle code works per entity, not per surface. A package of its own.
+
+#### Decided in review
+
+- Where the game's own data lacks a material (the lamp's disc on three maps, 16 triangles on ancient_cavtop) dhewm3 shows its grid for missing images. We go on drawing nothing there: the grid is a sign of an error, not part of the game's look.
+
+#### For later packages
+
+- 5g2 can start: the arena has ground, collision and ways for monsters.
+- `setDamageCap` is still asked for by hell's scripts.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings); no shader changed, no test process and no file of the tests was left in the game's folder. Nothing was sent back. The sinking rock goes to 5g2.
+It ran nothing in the game: the results are the subagent's.
+
 ### Package 5g1: things drop to the floor, and Resurrection of Evil's ordinary monsters (2026-12-25; committed)
 
 Moveables lie on the floor when a map starts. Sounds shake the view only in a Doom 3 map. Outside one, any weapon hurts a final boss.
@@ -7683,7 +7761,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
    - **5d2, the rest (done 2026-12-24):** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters (done 2026-12-24).** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses (done 2026-12-24).** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
-7. **5g, Resurrection of Evil's** (split: 5g1, the ordinary monsters, done 2026-12-25; 5g1b, Maya models; 5g2, hunters, Maledict, grabber). Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
+7. **5g, Resurrection of Evil's** (split: 5g1, the ordinary monsters, done 2026-12-25; 5g1b, Maya models, done 2026-12-25; 5g2, hunters, Maledict, grabber). Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
 8. **5h, a sweep.** Every campaign map run with its monsters awake: script errors, unanswered natives, frame time, what's stuck.
 
 5d to 5g may be split once 5c shows how much of each class the shared natives cover.

@@ -225,8 +225,14 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 		return model;
 	}
 
-	internal static List<Surface3D> Read( GameFiles files, Decls decls, string path ) =>
-		path.EndsWith( ".ase" ) ? Ase.Read( files.ReadText( path ) ) : Lwo.Read( files.Read( path ), x => decls?.FindDeclaredMaterial( x )?.HasRenderBump == true );
+	internal static List<Surface3D> Read( GameFiles files, Decls decls, string path )
+	{
+		if ( path.EndsWith( ".ase" ) )
+			return Ase.Read( files.ReadText( path ) );
+		return path.EndsWith( ".ma" ) ? Ma.Read( files.ReadText( path ), GeneratesNormals ) : Lwo.Read( files.Read( path ), GeneratesNormals );
+
+		bool GeneratesNormals( string material ) => decls?.FindDeclaredMaterial( material )?.HasRenderBump == true;
+	}
 
 	void AddCollision( ModelBuilder builder, List<Surface3D> surfaces )
 	{

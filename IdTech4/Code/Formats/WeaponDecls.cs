@@ -511,7 +511,7 @@ public static class WeaponDecls
 		int cone = cylinder > 0 ? 0 : (int)Number( Value( "cone" ) );
 		// Particle systems aren't models that can be loaded.
 		static string Loadable( string model ) =>
-			model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null;
+			model is not null && GameFiles.IsStaticModel( model ) ? GameFiles.Normalize( model ) : null;
 		return new ProjectileDescription
 		{
 			Name = entity.Name,
@@ -575,7 +575,7 @@ public static class WeaponDecls
 		return new DebrisDescription
 		{
 			Name = entity.Name,
-			Model = model is not null && (model.EndsWith( ".lwo", StringComparison.OrdinalIgnoreCase ) || model.EndsWith( ".ase", StringComparison.OrdinalIgnoreCase )) ? GameFiles.Normalize( model ) : null,
+			Model = model is not null && GameFiles.IsStaticModel( model ) ? GameFiles.Normalize( model ) : null,
 			Mins = Vector( Value( "mins" ) ),
 			Maxs = Vector( Value( "maxs" ) ),
 			Velocity = Vector( Value( "velocity" ) ),

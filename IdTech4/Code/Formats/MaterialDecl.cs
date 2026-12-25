@@ -185,7 +185,8 @@ public sealed class MaterialDecl
 	public bool HasPolygonOffset { get; private set; }
 	public bool HasUnsmoothedTangents { get; private set; }
 	/// <summary>Whether it names a <c>renderbump</c> (anything after the keyword; Doom3.exe keeps the rest of the line, 0x48ac36).
-	/// LightWave models generate the normals of such surfaces instead of using the file's (see <see cref="Lwo"/>).</summary>
+	/// LightWave's and Maya's models generate the normals of such surfaces instead of using the file's (see <see cref="Lwo"/>
+	/// and <see cref="Ma"/>).</summary>
 	public bool HasRenderBump { get; private set; }
 	/// <summary>
 	/// Whether it casts shadows: not if it's <c>noShadows</c>, <c>twoSided</c>, <c>backSided</c> or a decal, nor if it's
