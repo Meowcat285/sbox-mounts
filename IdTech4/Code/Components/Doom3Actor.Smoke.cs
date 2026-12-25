@@ -86,6 +86,15 @@ public sealed partial class Doom3Actor
 		}
 	}
 
+	/// <summary>Those on a joint start over, as by an animation's frame: the dust of a foot that comes down (0x100b42d0).</summary>
+	void RestartSmoke( string joint )
+	{
+		var smokes = JointSmokes();
+		for ( int i = 0; i < smokes.Length && i < SmokeTimes.Count; i++ )
+			if ( smokes[i].Joint.Equals( joint, StringComparison.OrdinalIgnoreCase ) )
+				SmokeTimes[i] = Math.Max( script.Now, 1 );
+	}
+
 	/// <summary>
 	/// Lets go what's due where the joints are drawn, a tic at a time as a weapon's smoke is. A system that's done starts again
 	/// for as long as it lives (0x100bc938 clears that as it dies).

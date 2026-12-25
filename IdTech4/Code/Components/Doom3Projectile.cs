@@ -1,4 +1,5 @@
 using IdTech4.Formats;
+using IdTech4.Scripting;
 using Sandbox.Diagnostics;
 using Sandbox.Npcs;
 using Sandbox.Physics;
@@ -134,6 +135,31 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// that marked it on the others. Without it, a joiner draws it flying there, and takes its owner's soul cube for still out.
 	/// </summary>
 	[Sync( SyncFlags.FromHost )] public bool Gone { get; set; }
+
+	/// <summary>What the scripts of whoever launched it know it by, on the host. A save of the map can't name it.</summary>
+	internal ScriptEntity Script => script ??= new ScriptEntity( Definition, new ScriptEvents( this ) );
+	ScriptEntity script;
+
+	sealed class ScriptEvents( Doom3Projectile projectile ) : IScriptEventHandler
+	{
+		public string Kind => "idProjectile";
+
+		public bool TryCall( ref ScriptCall c )
+		{
+			switch ( c.Name )
+			{
+				// 0x10089350: doom_defs.script's PROJECTILE_LAUNCHED and PROJECTILE_EXPLODED.
+				case "getProjectileState":
+					c.Return( projectile.exploded ? 4f : 2f );
+					return true;
+				case "getOrigin" or "getWorldOrigin":
+					c.Return( projectile.IsValid() ? projectile.WorldPosition : Vector3.Zero );
+					return true;
+			}
+			return false;
+		}
+	}
+
 	SoundHandle fly;
 	PointLight light;
 
@@ -480,6 +506,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 
 	protected override void OnDestroy()
 	{
+		if ( script is not null )
+			script.IsRemoved = true;
 		StopBeams();
 		RemoveShootable();
 		RemoveBodyFilters();
@@ -1251,6 +1279,20 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		var owner = player.Network.Owner ?? Connection.Local;
 		using ( Rpc.FilterInclude( owner ) )
 			ApplyKnockback( player.GameObject, kick, seconds );
+	}
+
+	/// <summary>Sends a player off with at least so fast a velocity, on the host. Nothing is sent for one who already goes so.</summary>
+	internal static void Push( PlayerController player, Vector3 velocity )
+	{
+		float speed = velocity.Length;
+		if ( speed <= 0 )
+			return;
+		var direction = velocity / speed;
+		float lacks = speed - player.Velocity.Dot( direction );
+		if ( lacks < speed * 0.25f )
+			return;
+		using ( Rpc.FilterInclude( player.Network.Owner ?? Connection.Local ) )
+			ApplyKnockback( player.GameObject, direction * lacks, 0.05f );
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly | NetFlags.Reliable )]

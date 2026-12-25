@@ -251,8 +251,27 @@ public sealed partial class Doom3Actor
 
 	static bool IsOnLadder( GameObject go ) => Doom3Entity.PlayerOf( go ) is { IsClimbing: true };
 
-	/// <summary>Where it would go to be with somebody: the floor under them, or where they are for one that flies; null for nowhere.</summary>
-	Vector3? StandsAt( GameObject go ) => moveType == MoveType.Fly ? go.WorldPosition : IsOnLadder( go ) ? null : FloorUnder( go );
+	/// <summary>
+	/// Where it would go to be with somebody: the floor under them, or where they are for one that flies; null for nowhere. By
+	/// a map's own areas a player is where one of them was last near (0x10074250 remembers it, 0x10074340 answers with it),
+	/// so that a big monster still goes to one who has gone where it's too wide to be.
+	/// </summary>
+	Vector3? StandsAt( GameObject go, bool needsFloor = true )
+	{
+		if ( moveType == MoveType.Fly )
+			return go.WorldPosition;
+		if ( IsOnLadder( go ) )
+			return null;
+		var floor = FloorUnder( go );
+		if ( floor is null && needsFloor || Doom3Navigation.Get( Scene )?.AreasOf( areasName ) is not { } areas || Doom3Entity.PlayerOf( go ) is null )
+			return floor;
+		if ( floor is { } at && areas.IsNear( at, Box.Maxs.x ) )
+			(lastNearAreas, lastNearAreasAt) = (go, at);
+		return lastNearAreas == go ? lastNearAreasAt : floor;
+	}
+
+	GameObject lastNearAreas;
+	Vector3 lastNearAreasAt;
 
 	/// <summary>
 	/// What it knows of its enemy, each frame before its script runs (UpdateEnemyPosition, 0x100b2bd0): whether it sees it

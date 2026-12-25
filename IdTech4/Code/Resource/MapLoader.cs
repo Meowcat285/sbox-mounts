@@ -907,6 +907,10 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		GameObject light = null;
 		if ( className.Equals( "light", StringComparison.OrdinalIgnoreCase ) )
 			light = AddLight( entity );
+		else if ( Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is { } lightDef && Value( "spawnclass" ) == "idLight" )
+			// One of a class of its own, whose texture is the class's: a seeker's, which scripts spawn.
+			light = AddLight( new MapEntity( Decls.KeysOf( lightDef ).Concat( entity.Values.Keys ).Distinct( StringComparer.OrdinalIgnoreCase )
+				.ToDictionary( x => x, x => Value( x ), StringComparer.OrdinalIgnoreCase ) ) );
 
 		// Those with "hide" are built like the rest and start hidden on every machine (Doom3Entity.StartHidden), so that
 		// scripts can show them.
@@ -944,7 +948,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		{
 			key = model.ToLowerInvariant();
 			if ( proc?.Models.ContainsKey( key ) == true || collision?.Models.ContainsKey( key ) == true )
-				go = AddBrushEntity( entity, key, spawnClass );
+				go = AddBrushEntity( entity, key, spawnClass, Value );
 			else if ( model.EndsWith( ".prt", StringComparison.OrdinalIgnoreCase ) )
 			{
 				// A particle system is the entity's model (idRenderModelPrt): func_emitter, func_splat, func_explosion,
@@ -1110,6 +1114,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				damageable.Explodes = spawnClass == "idExplodingBarrel";
 				damageable.SpawnHealth = PlayerItems.Atoi( value( "health" ) ?? (damageable.Explodes ? "5" : "0") );
 				damageable.SpawnCanDamage = PlayerItems.Atoi( value( "damageWhenActive" ) ) == 0;
+				damageable.StartsStill = PlayerItems.Atoi( value( "noimpact" ) ) != 0 || PlayerItems.Atoi( value( "notPushable" ) ) != 0;
+				if ( damageable.StartsStill && go.Components.Get<Rigidbody>() is { } still )
+					still.MotionEnabled = false;
 				behavior = damageable;
 				break;
 			}
@@ -1215,6 +1222,19 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				behavior = fx;
 				break;
 			}
+			case "idCameraAnim":
+			{
+				go ??= Place( entity, false );
+				var camera = go.AddComponent<Doom3CameraAnim>();
+				camera.Length = mount.CameraLength( value( $"anim {value( "anim" )}" ) );
+				behavior = camera;
+				break;
+			}
+			// Those with visualFx (delta3's teleporters) go through a teleporter's effect first, which isn't done.
+			case "idPlayerStart" when !Flag( value( "visualFx" ) ):
+				go ??= Place( entity, false );
+				behavior = go.AddComponent<Doom3PlayerTeleport>();
+				break;
 			case "idActivator":
 			{
 				// Spawn 0x10051050: stay_on, start_off.
@@ -1643,7 +1663,89 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 			go.AddComponent<Doom3ShaderParms>();
 	}
 
-	GameObject AddBrushEntity( MapEntity entity, string key, string spawnClass )
+	/// <summary>
+	/// A moveable whose model only the map names: a brush model, or a file that no entityDef has for one of its classes.
+	/// Every machine makes its physics from the map, so it isn't a network object: <see cref="Doom3EntitySync"/> tells
+	/// clients where the host's is, as of any other entity.
+	/// </summary>
+	/// <remarks>
+	/// From idMoveable::Spawn (base gamex86.dll 0x100595d0): it collides as <c>clipmodel</c>, else as its model, each side of
+	/// that moved in by a quarter of a unit for each of <c>clipshrink</c> (0x10059733); it weighs its volume times
+	/// <c>density</c> (0.5, between 0.001 and 1000), or <c>mass</c>.
+	/// </remarks>
+	void AddMoveableBody( GameObject go, string name, IReadOnlyList<CollisionPolygon> polygons, Func<string, string> value )
+	{
+		// Triangles of what it collides with, and which corners each convex part has.
+		List<Vector3[]> parts = [];
+		var triangles = new List<(Vector3 A, Vector3 B, Vector3 C)>();
+		MaterialDecl largest = null;
+		if ( value( "clipmodel" ) is { Length: > 0 } clip && FindModel( clip ) is { IsSkinned: false } clipFound )
+			(polygons, name) = (null, clipFound.Path);
+		if ( polygons is not null )
+		{
+			foreach ( var polygon in polygons )
+				for ( int i = 2; i < polygon.Points.Length; i++ )
+					triangles.Add( (polygon.Points[0], polygon.Points[i - 1], polygon.Points[i]) );
+			parts.AddRange( (collision.Pieces.GetValueOrDefault( name ) ?? []).Select( x => x.Corners().ToArray() ).Where( x => x.Length >= 4 ) );
+			largest = Decls.FindMaterial( polygons.MaxBy( x => x.Points.Length )?.Material );
+		}
+		else if ( FindModel( name ) is { IsSkinned: false } found && SurfacesOf( found.Path ) is { } surfaces )
+		{
+			var solid = ModelLoader.Solid( Decls, surfaces );
+			foreach ( var (surface, _) in solid )
+				for ( int i = 0; i + 2 < surface.Indices.Length; i += 3 )
+					triangles.Add( (surface.Positions[surface.Indices[i]], surface.Positions[surface.Indices[i + 1]], surface.Positions[surface.Indices[i + 2]]) );
+			largest = solid.OrderByDescending( x => x.Surface.Indices.Length ).FirstOrDefault( x => x.Decl.SurfaceType is not null ).Decl;
+		}
+		if ( triangles.Count == 0 )
+			return;
+		if ( parts.Count == 0 )
+			parts.Add( triangles.SelectMany( x => new[] { x.A, x.B, x.C } ).Distinct().ToArray() );
+
+		var bounds = BBox.FromPoints( parts.SelectMany( x => x ) );
+		float shrink = PlayerItems.Atoi( value( "clipshrink" ) ) * 0.25f;
+		var size = bounds.Size.ComponentMax( Vector3.One * 0.01f );
+		var scale = ((size - shrink * 2) / size).ComponentMax( Vector3.One * 0.1f );
+		// Six times what the triangles close in with a point, from its middle so that far ones don't lose it.
+		float volume = MathF.Abs( triangles.Sum( x => (x.A - bounds.Center).Dot( (x.B - bounds.Center).Cross( x.C - bounds.Center ) ) ) ) / 6 * scale.x * scale.y * scale.z;
+		float mass = Number( value( "mass" ), 0 );
+		if ( mass <= 0 )
+			mass = volume * Math.Clamp( Number( value( "density" ), 0.5f ), 0.001f, 1000 );
+
+		var builder = Model.Builder.WithName( $"{prefix}/{go.Name}_body" );
+		var body = builder.AddBody( mass, Surface.FindByName( SurfaceTypes.For( largest ) ) );
+		foreach ( var part in parts )
+			body.AddHull( part.Select( x => bounds.Center + (x - bounds.Center) * scale ).ToArray(), simplify: ModelLoader.SimplifyOf( part.Length ) );
+		var model = builder.Create();
+		kept.Add( model );
+		var collider = go.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Elasticity = Math.Clamp( Number( value( "bouncyness" ), 0.6f ), 0, 1 );
+		AddMoveablePhysics( go ).MassOverride = mass;
+	}
+
+	/// <summary>What has a prop roll around as the game's rigid bodies do.</summary>
+	static Rigidbody AddMoveablePhysics( GameObject go )
+	{
+		var body = go.AddComponent<Rigidbody>();
+		body.StartAsleep = true;
+		// The game's rigid bodies lose 1% of their speed and spin a tic, in the air too: dhewm3 records give the carton box
+		// linear_friction and angular_friction 0.6 (no moveable def sets them), and a thrown one went 949 -> 940 -> 930
+		// and 19.33 -> 19.13 -> 18.93 rad/s. Inferred for the other rigid-body classes.
+		body.LinearDamping = 0.6f;
+		body.AngularDamping = 0.6f;
+		// The game's rigid bodies turn about six times less than a solid body of their shape: worked back from dhewm3
+		// grabber throws (impulse 1000 × mass at the origin, spin change against r × impulse), inertia/mass was 708 for
+		// moveable_cartonbox1 (a solid box of its size ~120) and 1362 for moveable_barrel1 (a solid cylinder ~227).
+		// The cause in the game's mass properties wasn't found; the factor is inferred from those throws.
+		body.InertiaScale = MoveableInertiaScale;
+		// The engine's impact damage isn't the game's: a moveable damages what it hits only by its def_damage
+		// (Doom3Damageable), and takes nothing from what it runs into.
+		body.EnableImpactDamage = false;
+		return body;
+	}
+
+	GameObject AddBrushEntity( MapEntity entity, string key, string spawnClass, Func<string, string> value )
 	{
 		bool isSolid = !IsVolume( spawnClass ) && !entity.Bool( "noclipmodel" ) && (!ReadsSolidKey( spawnClass ) || entity.Get( "solid" ) != "0");
 		bool isStatic = IsStatic( entity );
@@ -1655,6 +1757,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		else
 			(surfaces, last) = batches.SplitPostProcess( surfaces );
 
+		// One that rolls around collides with a hull and not with its polygons, whatever "solid" says: its class doesn't read it (0x100595d0).
+		var loose = physicsClasses.Contains( spawnClass ) ? collision?.Models.GetValueOrDefault( key ) : null;
+		isSolid &= loose is null;
 		var name = (isSolid ? key : $"{key}_nonsolid") + (isStatic ? "_rest" : "");
 		if ( !brushModels.TryGetValue( name, out var model ) )
 			brushModels[name] = model = BuildModel( $"{prefix}/{name}", surfaces, isSolid ? collision?.Models.GetValueOrDefault( key ) : null );
@@ -1680,7 +1785,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		// What's drawn after everything else is sorted by bounds of its own (see MapBatches.BuildPostProcess).
 		if ( lastModel is not null )
 			AddLastChild( go, lastModel, entity.Get( "noshadows" ), null );
-		if ( model?.Physics is not null )
+		if ( loose is not null )
+			AddMoveableBody( go, key, loose, value );
+		else if ( model?.Physics is not null )
 		{
 			bool isStaticCollider = !CollidesMoving( entity, spawnClass );
 			var split = isSolid ? RicochetSplit( key, collision?.Models.GetValueOrDefault( key ) ) : null;
@@ -2008,8 +2115,9 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		var spawnClass = value( "spawnclass" ) ?? "";
 		bool isPhysics = physicsClasses.Contains( spawnClass );
-		bool isStatic = !isPhysics && IsStatic( entity );
-		bool isActor = found.IsSkinned && Doom3Actor.IsActorClass( spawnClass );
+		// The guardian's spawner is one with a model that has no skeleton.
+		bool isActor = Doom3Actor.IsActorClass( spawnClass );
+		bool isStatic = !isPhysics && !isActor && IsStatic( entity );
 		var go = Place( entity, isStatic );
 		if ( isActor )
 		{
@@ -2037,7 +2145,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				drawn.RenderType = ShadowsOf( mount, drawn, value( "noshadows" ), false );
 			}
 		}
-		else if ( found.IsSkinned )
+		else if ( found.IsSkinned || isActor )
 		{
 			var skinned = go.AddComponent<SkinnedModelRenderer>();
 			skinned.Model = model;
@@ -2067,7 +2175,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( renderer is not null )
 			renderer.RenderType = ShadowsOf( mount, renderer, value( "noshadows" ), !isStatic && !isPhysics && !found.IsSkinned );
 
-		if ( isActor && SkinnedMeshOf( found.Path ) is { } actorMesh )
+		if ( isActor && (found.IsSkinned ? SkinnedMeshOf( found.Path ) : ActorModel.NoSkeleton) is { } actorMesh )
 		{
 			AddActor( entity, go, (SkinnedModelRenderer)renderer, actorMesh, value );
 			actors[go] = (actorMesh, found.Offset + (new MapEntity( new() { ["offset"] = value( "offsetModel" ) ?? "" } ).Vector( "offset" ) ?? Vector3.Zero));
@@ -2080,22 +2188,13 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 
 		if ( isPhysics )
 		{
+			if ( mount.Props?.Find( found.Path ) is null )
+			{
+				AddMoveableBody( go, name, null, value );
+				return go;
+			}
 			go.AddComponent<ModelCollider>().Model = model;
-			var body = go.AddComponent<Rigidbody>();
-			body.StartAsleep = true;
-			// The game's rigid bodies lose 1% of their speed and spin a tic, in the air too: dhewm3 records give the carton box
-			// linear_friction and angular_friction 0.6 (no moveable def sets them), and a thrown one went 949 -> 940 -> 930
-			// and 19.33 -> 19.13 -> 18.93 rad/s. Inferred for the other rigid-body classes.
-			body.LinearDamping = 0.6f;
-			body.AngularDamping = 0.6f;
-			// The game's rigid bodies turn about six times less than a solid body of their shape: worked back from dhewm3
-			// grabber throws (impulse 1000 × mass at the origin, spin change against r × impulse), inertia/mass was 708 for
-			// moveable_cartonbox1 (a solid box of its size ~120) and 1362 for moveable_barrel1 (a solid cylinder ~227).
-			// The cause in the game's mass properties wasn't found; the factor is inferred from those throws.
-			body.InertiaScale = MoveableInertiaScale;
-			// The engine's impact damage isn't the game's: a moveable damages what it hits only by its def_damage
-			// (Doom3Damageable), and takes nothing from what it runs into.
-			body.EnableImpactDamage = false;
+			AddMoveablePhysics( go );
 			physicsProps.Add( go );
 			return go;
 		}
@@ -2297,7 +2396,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		}
 		else
 		{
-			var size = entity.Vector( "light_radius" ) ?? new Vector3( 300 );
+			// Without one, "light" is all three (0x1004d3bd).
+			var size = entity.Vector( "light_radius" ) ?? new Vector3( entity.Float( "light", 300 ) );
 			size = new Vector3( MathF.Max( MathF.Abs( size.x ), 1 ), MathF.Max( MathF.Abs( size.y ), 1 ), MathF.Max( MathF.Abs( size.z ), 1 ) );
 			planes = LightPlanes.Point( size );
 

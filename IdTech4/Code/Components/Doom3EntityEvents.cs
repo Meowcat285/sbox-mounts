@@ -280,6 +280,19 @@ static class Doom3EntityEvents
 			case "enableDamage" when go.Components.Get<Doom3Damageable>() is { } moveable:
 				moveable.CanDamage = c.Float( 0 ) != 0;
 				return true;
+			// 0x1001cac0, 0x1001cb00 and those that read them (0x1001cb20): of what physics moves here.
+			case "setLinearVelocity" when go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is not null:
+				entity.SetLinearVelocity( c.Vector( 0 ) );
+				return true;
+			case "setAngularVelocity" when go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is not null:
+				entity.SetAngularVelocity( c.Vector( 0 ) );
+				return true;
+			case "getLinearVelocity" when go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } moving:
+				c.Return( moving.Velocity );
+				return true;
+			case "getAngularVelocity" when go.Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } spinning:
+				c.Return( spinning.AngularVelocity );
+				return true;
 			// 0x1001f880
 			case "getEntityKey":
 				c.Return( Doom3ScriptSystem.Get( entity.Scene )?.Find( Value( entity, c.String( 0 ) ), go )?.Script );
@@ -488,7 +501,8 @@ static class Doom3EntityEvents
 	/// </remarks>
 	internal static void SetHidden( Doom3Entity entity, bool hidden, bool starts = false )
 	{
-		if ( !entity.IsValid() || entity.IsHidden == hidden )
+		// The parts of a network object may come to a client that joins as they were while the host had it hidden.
+		if ( !entity.IsValid() || entity.IsHidden == hidden && !entity.IsProxy )
 			return;
 		entity.IsHidden = hidden;
 		foreach ( var part in Parts( entity ).ToArray() )
@@ -502,7 +516,7 @@ static class Doom3EntityEvents
 		// Decided from what it is rather than remembered, as nothing remembered at run time survives the map's scene being
 		// saved and loaded again.
 		if ( entity.Components.Get<Rigidbody>() is { } body && entity.SimulatesHere )
-			body.MotionEnabled = !hidden;
+			body.MotionEnabled = !hidden && entity.Components.Get<Doom3Damageable>( FindMode.EverythingInSelf ) is not { IsStill: true };
 		entity.Components.Get<Doom3Door>()?.HiddenChanged();
 		entity.Components.Get<Doom3Actor>()?.HiddenChanged();
 	}

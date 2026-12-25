@@ -487,6 +487,17 @@ public abstract class IdTech4Mount : BaseGameMount
 		return (Count( "numFrames" ), Count( "frameRate" ));
 	} );
 
+	/// <summary>How many seconds a cutscene's md5camera runs, from its header, or 0 if it's missing (see <see cref="Doom3CameraAnim"/>).</summary>
+	internal float CameraLength( string path )
+	{
+		if ( string.IsNullOrEmpty( path ) || !Files.Has( path ) )
+			return 0;
+		var data = Files.Read( path );
+		var text = System.Text.Encoding.ASCII.GetString( data.AsSpan( 0, Math.Min( data.Length, 2048 ) ) );
+		int Count( string key ) => System.Text.RegularExpressions.Regex.Match( text, $@"\b{key}\s+(\d+)" ) is { Success: true } m ? int.Parse( m.Groups[1].Value ) : 0;
+		return Doom3CameraAnim.LengthOf( Count( "numFrames" ), Count( "numCuts" ), Count( "frameRate" ) );
+	}
+
 	readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyDictionary<string, string>> sequences = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>

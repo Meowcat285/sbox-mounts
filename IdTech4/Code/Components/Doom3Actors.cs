@@ -318,6 +318,7 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 				continue;
 			try
 			{
+				Thinking = actor;
 				actor.Think( now, previous, this );
 			}
 			catch ( Exception ex )
@@ -325,8 +326,12 @@ public sealed class Doom3Actors : GameObjectSystem<Doom3Actors>
 				failed( $"{actor.GameObject?.Name}'s thinking", ex );
 			}
 		}
+		Thinking = null;
 		thinking.Clear();
 	}
+
+	/// <summary>The one whose turn it is in this frame, whose script may call another's.</summary>
+	internal Doom3Actor Thinking { get; private set; }
 
 	/// <summary>Whether anyone has an entity for an enemy (its enemy list, 0x10012090).</summary>
 	internal bool HasEnemies( ScriptEntity of )

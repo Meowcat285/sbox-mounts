@@ -6576,6 +6576,130 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5f: the base game's bosses (2026-12-24; committed)
+
+The Vagary, the guardian with its seekers and spawner, the sabaoth and the cyberdemon can be fought and beaten, alone, by several players and across saves. The maps start each fight and go on after it.
+Moveables whose model only the map has (brush models, the Vagary's rocks) have a body on every map.
+
+#### In the original
+
+Read from base gamex86.dll unless marked as run (dhewm3), from Doom3.exe or as from the maps.
+
+- **Vagary**: `vagary_ChooseObjectToThrow` 0x100be980, `vagary_ThrowObjectAtEnemy` 0x100bed20, the flight tried 0x100c6bd0. A thrown moveable hurts from then on; what the game posts 2.5 s later switches it on again, not off (0x10057f20).
+- **What only boss scripts ask**: `getJointPos` 0x10020220, `findActorsInBounds` 0x100c26a0, `setOwner` 0x1001f5d0, `getProjectileState` 0x10089350, `locateEnemy` 0x100c24b0, `canReachEnemy` 0x100c2910, `triggerSmokeParticle` 0x100bfba0 and 0x100b42d0, `canBecomeSolid` 0x100c0400, velocities 0x1001cac0, 0x1001cb00 and 0x1001cb20.
+- **Big monsters** (`big_monster`, 0x100bdb19): their box stops nobody and is stopped by nobody. `af_push_moveables` (0x100b36c0) has their parts push things and players away.
+- **Sliding** (0x100bb0c0, only the sabaoth): it faces the way it gets and then turns (0x100bb5f7, 0x100bb5fe). Run: a player in its lane stops it, it keeps facing along the lane and claws.
+- **Where an enemy can be reached**: a player is where the areas last had them (0x10074250, 0x10074340), so big monsters come to one who stands where they don't fit.
+- **Moveables**: Spawn 0x100595d0, `noimpact`/`notPushable` 0x10059c50, activation 0x1005a4a0, `curve_Nurbs` 0x10059e60. Run: every one is dropped to the floor as it spawns.
+- **Script objects**: actors have theirs from the spawn (0x100122b0), the constructor runs when they first think. The seekers write into the guardian's before it does.
+- **idCameraAnim**: activated 0x1001b8d0, targets when it stops 0x1001b170. As it's looked through, each cut takes it a frame further (0x1001b2e0), so it runs (frames - cuts - 1) / rate. Its Think (0x1001b220) alone would run longer. Run: 17.917 s for admin's 436 frames with 5 cuts at 24.
+- **SetCamera** (0x10038940) removes monsters that have an enemy, and missiles, as a cutscene starts.
+- **info_player_teleport** (0x10055380, 0x10050dc0).
+- **Lights**: key `light` is the size when there's no `light_radius` (0x1004d3bd).
+- **Shaking**: sound shaders' `shakes` (Doom3.exe 0x4f6660, 0x4f51f0) shake the view (0x10087fa0, 0x100882b6).
+- **From the maps and scripts**: the guardian can't be hurt. With its three seekers dead its spawner can be, while it makes new ones. The spawner's death is the guardian's. The cyberdemon is a `finalBoss`: only the soul cube hurts it, 1000 of its 4000 each time. Health: Vagary 1300, seeker 70, spawner 1360, sabaoth 1750.
+
+#### What was built
+
+- `Doom3Actor.Bosses.cs` (new): the natives above, big monsters, pushing with the body, choosing and throwing.
+- `Doom3CameraAnim.cs` (new): a cutscene's camera without its view, which activates its targets when it would end; and the player teleports.
+- `MapLoader.cs`, `ModelLoader.cs`: hulls and mass for moveables with map-made models; actors without a skeleton (the spawner); lights of classes of their own (the seekers'); `light` as a size.
+- `Doom3Damageable.cs`, `Doom3Entity.cs`, `Doom3PostedEvents.cs`, `Doom3EntityEvents.cs`: moveables that stay still until they're let go, velocities by scripts and activation.
+- `Doom3Actor.*.cs`, `Doom3Actors.cs`, `ActorScript.cs`, `ActorModel.cs`, `MonsterAreas.cs`: the rest of the bosses' moves, smoke, owner and saves.
+- `Doom3Projectile.cs`: a missile is something that scripts can ask about, and pushes players.
+- `Doom3SoundEmitter.cs`, `Doom3ViewKick.cs`: shaking by sounds.
+- `Doom3Vitals.cs`: a moveable hurts only by its `def_damage`, not by the engine's impact too.
+- `MonsterPrefabs.cs`: the Vagary and the cyberdemon are in the spawn menu. The guardian and the sabaoth need the seekers and path corners of their maps.
+- The save version stays 7, with new optional values.
+
+**Where the game's rules were mapped onto s&box's:**
+- A teleport moves every player, side by side, as the way behind is often shut for good.
+- A cutscene's camera runs its time without a view. Players can move meanwhile, and nothing is removed or stands still.
+- A seeker that sees a player brings the guardian and the other seekers to that one, if nobody has seen theirs for a second.
+- The parts of a body that push are its hitboxes.
+- The shaking is each player's own, by what they hear.
+- Monsters walk through pickups.
+
+#### Defects found and fixed
+
+- A client that joined during the guardian's fight saw one of three seekers (`SetHidden` did nothing for parts that came hidden in the snapshot).
+- With several players the guardian could stand still, being after another player than its seekers saw.
+- The sabaoth, stopped by a player, turned aside.
+- The soul cube threw an exception and wasn't launched when a living monster had no enemy, as the cyberdemon has while it looks for the player. Older than this package.
+- Cameras with cuts ran too long (0.45 s on admin), as their length was first taken from Think alone.
+- Looking for an area with a reach of 0 never ended.
+
+#### Changes in play, not only for bosses
+
+- Sounds with `shakes` (142 shaders) shake the view everywhere.
+- Monsters walk through pickups.
+- Monsters that go by the map's areas go to where a player was last near one.
+- Cutscene cameras activate their targets and `info_player_teleport` moves players, on every map. Those with `visualFx` (delta3) don't yet.
+- 13 lights have their size from `light` (3 on alphalabs2, 1 on delta2a, 9 on site3).
+- Moveables of maps have bodies, can be pushed and shot around, and don't hurt by the engine's impact damage.
+- The soul cube can be launched while a monster has no enemy.
+
+#### Checked
+
+**On the final code:**
+- Build: 0 errors, 79 CS1573 warnings, no shader file changed.
+- Each fight from its trigger to its end, alone. The bosses' health was mostly taken by a script, not by weapons:
+  - hell1: the guardian starts 18.70 s after the trigger (dhewm3 18.67); seekers die and come again, the spawner can be hurt, dies, the guardian goes and its figure falls. Picture looked at.
+  - cpuboss: beams, balls (4 a hit, 180 to 190 for the blast) and claws; death, camera, BFG shown, player moved.
+  - alphalabs4: starts through `trigger_relay_291`, throws, claws, dies, the exit door opens.
+  - hellhole: starts by its trigger, 5000 plain damage does nothing, four soul cubes kill it, both teleports follow.
+- Cutscene cameras against dhewm3: admin (17.93 s against 17.92, with the teleport and the pinky after it), all 8 of hellhole's intro within 0.02 s, both of alphalabs4 within 0.03 s.
+
+**Before the last two changes.** Those are the cameras' length, which decides when a camera's end starts what follows, and the soul cube's exception. Neither was run again with several players or across a save. Everything else below ran on what is now the final code, unless it says otherwise.
+- Several players: hell1 (host and a client), cpuboss and alphalabs4 (host and two), hellhole (late joiner). Clients start the fights, are hit, hurt the bosses with their weapons, kill the sabaoth, and the cyberdemon with four soul cubes. Late joiners see each fight right. A level change in the middle of the guardian's fight. The runs on cpuboss and the client's kill of the cyberdemon came before the last fixes to sliding, to late joiners and to whom the seekers call.
+- Saves in each fight (before those fixes too): the Vagary with a rock in the air, the guardian with seekers alive and with the spawner active, the sabaoth, the wounded cyberdemon. A version 7 save of the code before (alphalabs2) loads.
+- dhewm3 records against the mount (before those fixes too, except for the sabaoth's lane): attacks' rhythm, damage and shots of the guardian, sabaoth and cyberdemon; the sabaoth's lane.
+- Moveables: caverns2 53 of 53 with bodies, delta1 61 of 61, hell1 23 of 23, all asleep. Light ones move, 3073 kg ones don't, a moved one is back after loading. Loads took 10 and 11 s. Physics 0.51 ms on caverns2 (0.43 before) and 0.43 on delta1 (0.44 before).
+- Work per frame on the CPU, small window: hellhole 3.4 to 5.2 ms, hell1 6.2 (7.8 with the spawner active), cpuboss 3.6 to 4.1, alphalabs4 4.3 to 4.8 (4.7 before the fight).
+- Spawn menu on flatgrass: both fight and die. The soul cube also killed ordinary monsters.
+- Zombie, imp, lost soul, archvile, pinky and hell knight on alphalabs1, mars_city1's airlock, and an idle flatgrass (no content, no log lines).
+- Pictures of each boss in an attack and of the Vagary and sabaoth dead; the cyberdemon's volley beside dhewm3's: same place, pose and size, the mount's muzzle flash is whiter and the figure lighter.
+
+#### Not checked, assumptions
+
+- The grabber on moveables: `Grabbable` says yes, but the weapon needs Resurrection of Evil's content.
+- The cyberdemon under low ceilings. The Vagary on a Sandbox map with Sandbox's props: it takes only Doom 3's moveables and barrels.
+- The exit GUIs of cpuboss and hellhole weren't pressed. The music's fade after the Vagary wasn't listened to.
+- Of the cutscene cameras on maps without a boss only admin's was compared.
+- `s_quadraticFalloff` is taken to be on for the shaking.
+- The soul cube's fix wasn't run with a client.
+
+#### Open defects
+
+- The game drops moveables to the floor as they spawn (28 of 74 on caverns2, 26 of 69 on delta1, 5 of 23 on hell1, by 1.5 to 18 units). Here they stay at the map's height, asleep, until touched.
+- A player who dies in the sabaoth's arena comes back behind its locked door.
+- The sabaoth's ball in the air isn't in a save, as no missile is.
+- `curve_Nurbs` moveables (8) don't follow their curve. 2 `nonsolid` ones weren't looked into.
+- The cyberdemon spawned from the menu stands sideways, as some others do.
+
+**Missing in each fight because cutscenes aren't there:**
+- Vagary: the intro isn't seen; the player is in the room for its 22.7 s with whatever else is there.
+- Guardian: the intro (16.7 s) and the death aren't seen from the camera; its figures play them in the arena.
+- Sabaoth: only the death's camera (8.3 s).
+- Cyberdemon: intro and death aren't seen. After it the credits aren't either, as their screen is only seen through a camera, so the game's end isn't reached.
+
+#### Put to the user
+
+- Teleports move all players together. Is that right?
+- During a cutscene players stay in play and can be hurt, and monsters aren't removed. Leave it until Phase 6?
+- Should the view shake in multiplayer and on every map as it does now?
+- Should moveables be dropped to the floor at the map's load, as in the game?
+- The cyberdemon from the menu dies only by the soul cube. Keep that on Sandbox maps?
+
+#### For later packages
+
+- Phase 6: the cameras' views, what they freeze and remove, `trigger_fade` for players, the credits and `endGame`.
+- Players who come back behind a locked arena; missiles in saves; `visualFx` teleporters.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings); no shader changed and no test process was left. Nothing was sent back.
+Counted in the maps' and defs' files for it: the only light classes besides `light` are the seekers' and RoE's `envirosuit_light`, neither placed in a map; only the cyberdemon and its two scene figures are `big_monster` or have `af_push_moveables`. `info_player_teleport` is in 24 maps, 16 of the base game and 8 of RoE, so 5h should set them off.
+The addresses in the dll weren't checked again, and it ran nothing in the game: the results are the subagent's.
+
 ### Package 5e: characters, sentry bot, the alphalabs2 scientist (2026-12-24; committed)
 
 Characters talk with moving mouths, tell their names on the HUD, walk their paths, make way and cower. The sentry leads and fights, alphalabs2's scientist leads with his lamp. Placed corpses lie as the maps have them.
@@ -7450,7 +7574,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
    - **5d1, on the ground (done 2026-12-23):** trites, maggots, pinkies, wraiths, both commandos, chainsaw zombies, revenants, mancubi, hell knights. The big ones go by the game's own areas instead of a navmesh of their own.
    - **5d2, the rest (done 2026-12-24):** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters (done 2026-12-24).** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
-6. **5f, base bosses.** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
+6. **5f, base bosses (done 2026-12-24).** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
 7. **5g, Resurrection of Evil's.** Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
 8. **5h, a sweep.** Every campaign map run with its monsters awake: script errors, unanswered natives, frame time, what's stuck.
 

@@ -161,8 +161,8 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	}
 
 	/// <summary>
-	/// Its script object is made when it first thinks, not when it spawns (0x1000f970; see <see cref="Doom3Entity"/>'s
-	/// ConstructScriptObject for the others).
+	/// Its script object's constructor runs when it first thinks, not when it spawns (0x1000f970; see
+	/// <see cref="Doom3Entity.ConstructScriptObject"/> for the others).
 	/// </summary>
 	void Construct()
 	{

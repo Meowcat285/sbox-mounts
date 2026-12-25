@@ -30,7 +30,7 @@ public sealed partial class Doom3Actor
 		// Outside of its own thinking the animations it's given start with the frame being run.
 		script.Now = Scripts.EventTime;
 		bool answered = script.TryCall( ref c ) || TryCall( ref c ) || TryCallSenses( ref c ) || TryCallMove( ref c ) || TryCallAttack( ref c ) || TryCallLook( ref c )
-			|| TryCallTalk( ref c );
+			|| TryCallTalk( ref c ) || TryCallBoss( ref c );
 		// While it thinks this is done once, at the end.
 		if ( answered && lastThink != script.Now )
 			Publish();
@@ -62,6 +62,8 @@ public sealed partial class Doom3Actor
 				return true;
 			// 0x100c24b0
 			case "locateEnemy":
+				if ( Doom3Actors.Get( Scene )?.Thinking is { } teller && teller != this )
+					HearOfEnemy( teller );
 				if ( EnemyObject is { } located )
 				{
 					enemyReachableAt = StandsAt( located ) ?? FloorUnder( located ) ?? enemyReachableAt;
@@ -345,6 +347,7 @@ public sealed partial class Doom3Actor
 			case "fire_missile_at_target":
 				FireAt( argument, Scripts.Find( command.Arguments.Count > 1 ? command.Arguments[1] : "", GameObject )?.Script, false );
 				break;
+			case "triggersmokeparticle": RestartSmoke( argument ); break;
 			case "jump": SetFlag( "AI_JUMP", true ); break;
 			case "enableeyefocus": movesEyes = true; break;
 			case "disableeyefocus": movesEyes = false; break;

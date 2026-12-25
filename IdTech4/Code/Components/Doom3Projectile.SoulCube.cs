@@ -124,7 +124,7 @@ public sealed partial class Doom3Projectile
 				continue;
 			if ( npc.Components.Get<Doom3Actor>() is { } monster )
 			{
-				if ( !IsAttacker( Doom3EntityEvents.ObjectOf( monster.Enemy ), owner ) )
+				if ( Doom3EntityEvents.ObjectOf( monster.Enemy ) is not { } enemy || !IsAttacker( enemy, owner ) )
 					continue;
 			}
 			else if ( npc.Senses is { } senses && !senses.VisibleHostiles.Any( x => x == owner || x.IsDescendant( owner ) || owner.IsDescendant( x ) ) )

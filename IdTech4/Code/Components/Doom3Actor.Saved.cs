@@ -69,6 +69,7 @@ public sealed partial class Doom3Actor
 			enemyGoal = enemyReachableAt = enemyAt;
 			enemyEyes = EnemyObject is { } fought ? EyesOf( fought ) - fought.WorldPosition : default;
 		}
+		(lastNearAreas, lastNearAreasAt) = (EnemyObject, enemyReachableAt);
 		// The ways are looked for again from where it is.
 		moveWay.Made = enemyWay.Made = int.MinValue / 2;
 		(obstacle, roundUntil, nextLook) = (null, 0, 0);
@@ -152,6 +153,7 @@ public sealed partial class Doom3Actor
 	/// <summary>What it does with its hands, its missile and its eyes. A save from before it could fight has none of these.</summary>
 	void KeepAttack( Doom3StateFields state )
 	{
+		owner = Known( state, "owner", owner );
 		touchAttack = state.Value( "touchAttack", touchAttack );
 		HeldAt = state.Value( "heldAt", HeldAt );
 		lookedAt = Known( state, "lookedAt", lookedAt );

@@ -87,17 +87,17 @@ public sealed partial class Doom3Actor
 				HoldMissile( c.String( 0 ) );
 				return true;
 			case "attackMissile":
-				c.Return( FireAt( c.String( 0 ), enemy, true ) );
+				c.Return( FireAt( c.String( 0 ), enemy, true )?.Script );
 				return true;
 			// 0x100befd0: at whatever has the name, its cone regardless.
 			case "fireMissileAtTarget":
-				c.Return( FireAt( c.String( 0 ), Scripts.Find( c.String( 1 ), GameObject )?.Script, false ) );
+				c.Return( FireAt( c.String( 0 ), Scripts.Find( c.String( 1 ), GameObject )?.Script, false )?.Script );
 				return true;
 			// 0x100c3e50: from a place, and in a direction, that the script gives.
 			case "launchMissile":
 			{
 				var way = c.Vector( 1 );
-				c.Return( Fire( c.Vector( 0 ), Rotation.From( new Angles( way.x, way.y, way.z ) ).Forward ) );
+				c.Return( Fire( c.Vector( 0 ), Rotation.From( new Angles( way.x, way.y, way.z ) ).Forward )?.Script );
 				return true;
 			}
 
@@ -320,11 +320,11 @@ public sealed partial class Doom3Actor
 	Vector3 Muzzle( string joint ) => !string.IsNullOrEmpty( joint ) && TryGetJointNow( joint, out var at ) ? at.Position
 		: WorldPosition + Rotation.FromYaw( yaw ).Forward * 14 + Vector3.Up * (Box.Maxs.z * 0.5f);
 
-	/// <summary>One of its attacks with a missile, at somebody or, without one, the way the shot leaves it (0x100c0310). Gives whether it fired.</summary>
-	bool FireAt( string joint, ScriptEntity at, bool withinCone )
+	/// <summary>One of its attacks with a missile, at somebody or, without one, the way the shot leaves it (0x100c0310). Gives the last that it fired.</summary>
+	Doom3Projectile FireAt( string joint, ScriptEntity at, bool withinCone )
 	{
 		if ( missile is null )
-			return false;
+			return null;
 		var muzzle = Muzzle( joint );
 		FlashMuzzle();
 		muzzle = ClearOfWalls( muzzle, Rotation.FromYaw( yaw ).Forward );
@@ -342,20 +342,22 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>One from a place in a direction, neither aimed nor astray.</summary>
-	bool Fire( Vector3 muzzle, Vector3 direction ) => missile is not null && Launch( ClearOfWalls( muzzle, Rotation.FromYaw( yaw ).Forward ), Rotation.LookAt( direction ) );
+	Doom3Projectile Fire( Vector3 muzzle, Vector3 direction ) =>
+		missile is null ? null : Launch( ClearOfWalls( muzzle, Rotation.FromYaw( yaw ).Forward ), Rotation.LookAt( direction ) );
 
-	bool Launch( Vector3 muzzle, Rotation aim )
+	Doom3Projectile Launch( Vector3 muzzle, Rotation aim )
 	{
 		lastAttackTime = script.Now;
 		HeldAt = null;
 		var random = Random.Shared;
+		Doom3Projectile last = null;
 		for ( int i = 0; i < missileCount; i++ )
 		{
 			float wide = MathF.Sin( (missileSpread * random.NextSingle()).DegreeToRadian() ), round = random.NextSingle() * MathF.Tau;
 			var direction = aim.Forward + aim.Up * (wide * MathF.Sin( round )) - aim.Left * (wide * MathF.Cos( round ));
-			Doom3Projectile.Launch( Scene, Entity.Game, missile.Name, muzzle, Rotation.LookAt( direction ), 0, 1, 1, GameObject, null );
+			last = Doom3Projectile.Launch( Scene, Entity.Game, missile.Name, muzzle, Rotation.LookAt( direction ), 0, 1, 1, GameObject, null );
 		}
-		return missileCount > 0;
+		return last;
 	}
 
 	/// <summary>
@@ -427,9 +429,9 @@ public sealed partial class Doom3Actor
 			(head, chest) = (place + eyes, place + (eyes + bounds.Center - at.WorldPosition) * 0.5f);
 		}
 		else
-			return Flies( from, bounds.Center, at, true, missile.Velocity.Length, missile.Gravity, from.z + from.Distance( bounds.Center ) * throwHeight, out direction );
-		return Flies( from, head, at, true, missile.Velocity.Length, missile.Gravity, from.z + from.Distance( head ) * throwHeight, out direction )
-			|| Flies( from, chest, at, true, missile.Velocity.Length, missile.Gravity, from.z + from.Distance( chest ) * throwHeight, out direction );
+			return Flies( from, bounds.Center, at, null, missile.Velocity.Length, missile.Gravity, from.z + from.Distance( bounds.Center ) * throwHeight, out direction );
+		return Flies( from, head, at, null, missile.Velocity.Length, missile.Gravity, from.z + from.Distance( head ) * throwHeight, out direction )
+			|| Flies( from, chest, at, null, missile.Velocity.Length, missile.Gravity, from.z + from.Distance( chest ) * throwHeight, out direction );
 	}
 
 	/// <summary>How high a player's head and chest are, as shares of how high their eyes are: its model stands with those joints at 69 and 60, its eyes being at 68.</summary>
@@ -438,17 +440,17 @@ public sealed partial class Doom3Actor
 	/// <summary>
 	/// Whether something that's let go so fast gets to somebody, and which way for that (PredictTrajectory, 0x100c6bd0):
 	/// straight without gravity, else in the lower of the arcs there that's free and no higher than it may be. What flies is
-	/// its missile, or it itself.
+	/// its missile (null), it itself, or something loose that it throws.
 	/// </summary>
-	bool Flies( Vector3 from, Vector3 to, GameObject target, bool isMissile, float speed, float gravity, float highest, out Vector3 direction )
+	bool Flies( Vector3 from, Vector3 to, GameObject target, GameObject flier, float speed, float gravity, float highest, out Vector3 direction )
 	{
 		var by = to - from;
 		direction = by.Normal;
-		var box = isMissile ? missile.Clip : Box;
+		var box = flier is null ? missile.Clip : flier == GameObject ? Box : flier.GetBounds().Translate( -flier.WorldPosition );
 		if ( box.Translate( from ).Overlaps( BoundsOf( target ) ) )
 			return true;
 		if ( speed <= 0 || gravity <= 0 )
-			return Passes( from, to, target, isMissile ) != Passage.Blocked;
+			return Passes( from, to, target, flier ) != Passage.Blocked;
 
 		// 0x100c63f0
 		float across = by.WithZ( 0 ).Length, square = speed * speed;
@@ -464,7 +466,7 @@ public sealed partial class Doom3Actor
 			var way = (level * along + Vector3.Up * up).Normal;
 			if ( i == 0 )
 				direction = way;
-			if ( !IsArcFree( from, to, target, isMissile, level * along, up, across / along, gravity, highest ) )
+			if ( !IsArcFree( from, to, target, flier, level * along, up, across / along, gravity, highest ) )
 				continue;
 			direction = way;
 			return true;
@@ -473,7 +475,7 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>An arc by pieces: two up to its top and two from there, or two in all for one that only rises or falls (0x100c66e0).</summary>
-	bool IsArcFree( Vector3 from, Vector3 to, GameObject target, bool isMissile, Vector3 across, float up, float seconds, float gravity, float highest )
+	bool IsArcFree( Vector3 from, Vector3 to, GameObject target, GameObject flier, Vector3 across, float up, float seconds, float gravity, float highest )
 	{
 		float top = up / gravity;
 		bool peaks = top > 0 && top < seconds;
@@ -485,7 +487,7 @@ public sealed partial class Doom3Actor
 			var next = i == pieces ? to : from + across * t + Vector3.Up * (up * t - gravity * t * t / 2);
 			if ( i < pieces && next.z > highest )
 				return false;
-			switch ( Passes( at, next, target, isMissile ) )
+			switch ( Passes( at, next, target, flier ) )
 			{
 				case Passage.Blocked: return false;
 				case Passage.Hits: return true;
@@ -497,13 +499,20 @@ public sealed partial class Doom3Actor
 
 	enum Passage { Free, Hits, Blocked }
 
-	/// <summary>Whether its missile or its own box gets from one place to another, or to somebody in between.</summary>
-	Passage Passes( Vector3 from, Vector3 to, GameObject target, bool isMissile )
+	/// <summary>Whether what flies (see <see cref="Flies"/>) gets from one place to another, or to somebody in between.</summary>
+	Passage Passes( Vector3 from, Vector3 to, GameObject target, GameObject flier )
 	{
-		if ( !isMissile )
+		if ( flier == GameObject )
 		{
 			var contact = Sweep( from, to, walksPast );
 			return !contact.Hit ? Passage.Free : IsPartOf( contact.Object, target ) ? Passage.Hits : Passage.Blocked;
+		}
+		if ( flier is not null )
+		{
+			if ( flier.Components.Get<Rigidbody>()?.PhysicsBody is not { } body )
+				return Passage.Blocked;
+			var met = Scene.Trace.Body( body, new Transform( from, flier.WorldRotation ), to ).IgnoreGameObjectHierarchy( flier ).WithoutTags( walksPast ).Run();
+			return !met.Hit ? Passage.Free : IsPartOf( met.GameObject, target ) ? Passage.Hits : Passage.Blocked;
 		}
 		var hit = Doom3Projectile.Hit( Scene, Doom3Projectile.Sweep( Scene, missile, Rotation.LookAt( to - from ), from, to ).IgnoreGameObjectHierarchy( GameObject ) );
 		return !hit.Hit ? Passage.Free : IsPartOf( hit.GameObject, target ) ? Passage.Hits : Passage.Blocked;
@@ -554,7 +563,7 @@ public sealed partial class Doom3Actor
 		float far = by.Length;
 		if ( far > 16 )
 			to -= by / far * 16;
-		return Flies( WorldPosition, to, go, false, speed, Gravity, WorldPosition.z + height, out var direction ) ? direction * speed : Vector3.Zero;
+		return Flies( WorldPosition, to, go, GameObject, speed, Gravity, WorldPosition.z + height, out var direction ) ? direction * speed : Vector3.Zero;
 	}
 
 	/// <summary>How fast it goes from now on, off the floor if that's up.</summary>

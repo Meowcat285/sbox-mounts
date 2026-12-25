@@ -2,7 +2,8 @@ namespace IdTech4;
 
 /// <summary>
 /// The view kick that Doom 3's idPlayerView gives the local player's camera (an fx <c>shake</c> action calls its
-/// DamageImpulse). Each machine kicks its own player's camera; times are game milliseconds.
+/// DamageImpulse), and the shaking by loud sounds (<see cref="Shake"/>). Each machine kicks its own player's camera; times
+/// are game milliseconds.
 /// </summary>
 /// <remarks>
 /// From base gamex86.dll:
@@ -100,14 +101,52 @@ public sealed class Doom3ViewKick : Component, ICameraModifier
 		if ( camera != Scene.Camera || Doom3ScriptSystem.Get( Scene ) is not { } scripts )
 			return;
 		var offset = OffsetAt( scripts.GameTimeAt( Time.NowDouble ) );
+		var shaken = ShakeNow( scripts.GameTime );
 		// With nothing of Doom 3's left it goes, rather than be asked for every frame from now on by a clock that may stand still.
 		if ( !scripts.HasContent )
 		{
 			GameObject.Destroy();
 			return;
 		}
-		if ( offset == Angles.Zero )
+		if ( offset != Angles.Zero )
+			view.Rotation *= Rotation.From( offset );
+		// About the world's axes (0x100882b6)
+		if ( shaken != Angles.Zero )
+			view.Rotation = Rotation.From( shaken ) * view.Rotation;
+	}
+
+	/// <summary>How much this machine hears of what shakes the view, and the frame that it's from.</summary>
+	float shake;
+	double shakeFrame = double.MinValue;
+
+	/// <summary>The angles that the view is shaken by, and the game time that they were thrown for.</summary>
+	Angles shakeAngles;
+	int shakenAt = -1;
+
+	/// <summary>
+	/// An emitter that's heard here plays sounds that shake the view so much this frame. What several do adds up
+	/// (CurrentShakeAmplitudeForPosition, Doom3.exe 0x4f6660).
+	/// </summary>
+	internal static void Shake( Scene scene, float amplitude )
+	{
+		if ( For( scene ) is not { } view )
 			return;
-		view.Rotation *= Rotation.From( offset );
+		if ( view.shakeFrame != Time.NowDouble )
+			(view.shake, view.shakeFrame) = (0, Time.NowDouble);
+		view.shake += amplitude;
+	}
+
+	/// <summary>CalculateShake (0x10087fa0): each game frame each angle is anything up to the amplitude, in degrees, either way.</summary>
+	Angles ShakeNow( int time )
+	{
+		// The camera may move before the sounds do, and then has the last frame's.
+		if ( Time.NowDouble - shakeFrame > 0.1 || Time.NowDouble < shakeFrame )
+			return Angles.Zero;
+		if ( shakenAt != time )
+		{
+			shakenAt = time;
+			shakeAngles = new Angles( Game.Random.Float( -1, 1 ), Game.Random.Float( -1, 1 ), Game.Random.Float( -1, 1 ) ) * shake;
+		}
+		return shakeAngles;
 	}
 }

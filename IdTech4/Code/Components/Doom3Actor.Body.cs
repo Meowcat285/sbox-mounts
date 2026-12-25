@@ -12,7 +12,7 @@ public sealed partial class Doom3Actor
 	internal const float FloorGap = 0.25f;
 
 	/// <summary>What it falls past: it's stopped by the world and its things, not by who else is about.</summary>
-	static readonly string[] fallsPast = ["trigger", "npc", "player", "ragdoll", "playerclip"];
+	static readonly string[] fallsPast = ["trigger", "npc", "player", "ragdoll", "playerclip", ItemPrefabLoader.Tag];
 
 	/// <summary>The joint that a head goes on, unless <c>head_joint</c> says otherwise.</summary>
 	const string DefaultHeadJoint = "Shoulders";
@@ -59,6 +59,9 @@ public sealed partial class Doom3Actor
 			Doom3Actors.Get( Scene )?.Add( this );
 		}
 		hasGravity = Whole( "animate_z" ) == 0;
+		pushesWithBody = Whole( "af_push_moveables" ) != 0;
+		if ( IsBig = Whole( "big_monster" ) != 0 )
+			ApplySolid();
 		SetUpLean();
 		return true;
 	}
@@ -77,7 +80,7 @@ public sealed partial class Doom3Actor
 	{
 		renderer.Sequence.Name = null;
 		renderer.Animation.Graph = model.Graph;
-		renderer.UseAnimGraph = true;
+		renderer.UseAnimGraph = model.Graph is not null;
 		var parameters = new float[model.ParameterCount];
 		Array.Fill( parameters, float.NaN );
 		return parameters;
@@ -293,7 +296,7 @@ public sealed partial class Doom3Actor
 	{
 		bool there = !IsNonSolid && Entity is { IsHidden: false };
 		if ( Hull.IsValid() )
-			Hull.Enabled = there;
+			Hull.Enabled = there && !IsBig;
 		if ( Components.Get<ModelHitboxes>( FindMode.EverythingInSelf ) is { } hitboxes )
 			hitboxes.Enabled = there;
 	}
@@ -302,6 +305,9 @@ public sealed partial class Doom3Actor
 	internal void HiddenChanged()
 	{
 		ApplySolid();
+		// Of one that burst only what's left of it is seen (see ApplyStill).
+		if ( IsStill && Renderer.IsValid() && Components.Get<Doom3Particles>() is not null )
+			Renderer.Enabled = false;
 		if ( bodyParameters is not null )
 			Array.Fill( bodyParameters, float.NaN );
 		if ( headParameters is not null )
@@ -324,11 +330,14 @@ public sealed partial class Doom3Actor
 	/// <summary>Its box in the world.</summary>
 	internal BBox Bounds => Box.Translate( WorldPosition );
 
-	/// <summary>Whether nobody who can be hurt is where it stands (0x100c0400).</summary>
+	/// <summary>
+	/// Whether nobody who can be hurt is where it stands (0x100c0400). The guardian can't, and its seekers appear partly in
+	/// its box.
+	/// </summary>
 	bool HasRoom()
 	{
 		foreach ( var hit in Scene.Trace.Box( Box, WorldPosition, WorldPosition ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "ragdoll" ).RunAll() )
-			if ( hit.GameObject?.GetComponentInParent<IDamageable>() is not null )
+			if ( hit.GameObject?.GetComponentInParent<IDamageable>() is { Health: > 0 } && hit.GameObject.GetComponentInParent<Doom3Actor>() is not { TakesDamage: false } )
 				return false;
 		return true;
 	}

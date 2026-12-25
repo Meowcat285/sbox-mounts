@@ -24,6 +24,7 @@ sealed class Doom3PostedEvents
 	public const string Kill = "<kill>";
 	public const string LevelTrigger = "levelTrigger";
 	public const string PostArrival = "postArrival";
+	public const string SetAngularVelocity = "setAngularVelocity";
 	public const string SetLinearVelocity = "setLinearVelocity";
 	/// <summary>
 	/// The mount's own: the player start's targets, activated by the local player (the game posts <c>activateTargets</c> to
@@ -31,6 +32,8 @@ sealed class Doom3PostedEvents
 	/// be there yet as the map starts (<see cref="Doom3ScriptSystem.ActivateStart"/>).
 	/// </summary>
 	public const string StartTargets = "<startTargets>";
+	/// <summary>The end of a cutscene's camera, which the game finds in the camera's Think instead.</summary>
+	public const string StopCamera = "stop";
 	public const string Timer = "<timer>";
 	public const string TriggerAction = "<triggerAction>";
 
@@ -79,7 +82,9 @@ sealed class Doom3PostedEvents
 		[PostArrival] = [On<Doom3Elevator>( ( elevator, _ ) => elevator.PostArrival() )],
 		[Doom3RadioChatter.ResetRadioHud] = [On<Doom3RadioChatter>( ( radio, player ) => radio.Reset( (GameObject)player ) )],
 		[StartTargets] = [On<Doom3Entity>( ( start, _ ) => Doom3ScriptSystem.Get( start.Scene )?.ActivateStart( start ) )],
+		[SetAngularVelocity] = [On<Doom3Entity>( ( entity, velocity ) => entity.SetAngularVelocity( (Vector3)velocity ) )],
 		[SetLinearVelocity] = [On<Doom3Entity>( ( entity, velocity ) => entity.SetLinearVelocity( (Vector3)velocity ) )],
+		[StopCamera] = [On<Doom3CameraAnim>( ( camera, activator ) => camera.Stop( (GameObject)activator ) )],
 		[Timer] = [On<Doom3TimerTrigger>( ( trigger, _ ) => trigger.Timer() ), On<Doom3Speaker>( ( speaker, _ ) => speaker.Timer() )],
 		[TriggerAction] =
 		[

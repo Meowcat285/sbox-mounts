@@ -67,7 +67,7 @@ public sealed partial class Doom3Actor
 	string areasName;
 
 	/// <summary>What it walks past, though not anybody or anything else.</summary>
-	static readonly string[] walksPast = ["trigger", "ragdoll", MapBuilder.PlayerClipTag, "debris"];
+	static readonly string[] walksPast = ["trigger", "ragdoll", MapBuilder.PlayerClipTag, "debris", ItemPrefabLoader.Tag];
 
 	ActorMove move, savedMove;
 	readonly Way moveWay = new(), enemyWay = new();
@@ -502,7 +502,7 @@ public sealed partial class Doom3Actor
 				return true;
 			// 0x100c2930
 			case "canReachEnemy":
-				c.Return( EnemyObject is { } fought && StandsAt( fought ) is { } below && CanReach( below ) );
+				c.Return( EnemyObject is { } fought && StandsAt( fought, false ) is { } below && CanReach( below ) );
 				return true;
 			// 0x100c2a20
 			case "getReachableEntityPosition":
@@ -587,6 +587,8 @@ public sealed partial class Doom3Actor
 					TurnToward( move.Command == MoveCommand.Wander || ignoresObstacles ? place : GoRound( place, now ) );
 				break;
 		}
+		// One that slides turns the way it gets instead (0x100bb5f7), so it isn't led round what's in its way.
+		var slide = moveType == MoveType.Slide && !Entity.IsBound && move.Command != MoveCommand.Slide ? SlideBy() : Vector3.Zero;
 		Turn( now );
 		// Those that stay where they are only turn.
 		if ( moveType == MoveType.Static || Entity.IsBound )
@@ -604,7 +606,7 @@ public sealed partial class Doom3Actor
 				StopMove( MoveStatus.Done );
 		}
 		else if ( moveType == MoveType.Slide )
-			by = SlideBy();
+			by = slide;
 		else if ( allowsMovement )
 		{
 			by = Rotation.FromYaw( yaw ) * bodyAnimator.MovementBetween( previous, now, bodyModel.RootChannel );
@@ -618,6 +620,7 @@ public sealed partial class Doom3Actor
 		if ( obstacle.IsValid() && obstacle.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndAncestors ) is { MotionEnabled: true } && !IsSomebody( obstacle ) )
 			Kick( Rotation.FromYaw( yaw ).Forward, kickForce, obstacle );
 		HurtByTouch();
+		PushWithBody();
 		CheckBlocked( now );
 		SetFlag( onGroundField, onGround );
 		// 0x100baf39
@@ -869,6 +872,10 @@ public sealed partial class Doom3Actor
 		bool isUpright = by.x == 0 && by.y == 0;
 		var box = Box;
 		var trace = Scene.Trace.Box( box, from, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( past );
+		if ( IsBig )
+			trace = trace.WithoutTags( "npc", "player" );
+		if ( owner is not null && Doom3EntityEvents.ObjectOf( owner ) is { IsValid: true } master )
+			trace = trace.IgnoreGameObjectHierarchy( master );
 		var hit = trace.Run();
 		// Those it's in don't count as tries: among several it would run out of them, and go through a floor.
 		for ( int tries = 0, others = 0; hit.StartedSolid && tries < 4 && others < 32; )

@@ -17,6 +17,8 @@ sealed class MonsterPrefabLoader( string className ) : ResourceLoader<IdTech4Mou
 		"monster_demon_imp", "monster_demon_trite", "monster_demon_maggot", "monster_demon_wraith", "monster_demon_revenant",
 		"monster_demon_pinky", "monster_demon_hellknight", "monster_demon_mancubus", "monster_demon_cherub", "monster_demon_archvile",
 		"monster_flying_lostsoul", "monster_flying_cacodemon",
+		// The guardian and the sabaoth can't be without the seekers and path corners of their maps.
+		"monster_boss_vagary", "monster_boss_cyberdemon",
 	};
 
 	/// <summary>

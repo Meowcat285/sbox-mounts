@@ -217,19 +217,25 @@ sealed class ActorModel
 		.GroupBy( x => x.Joint, x => mesh.Joints[x.Joint].Pose.PointToLocal( x.Position ) )
 		.Select( x => (x.Key, x.ToArray()) ).ToArray();
 
+	/// <summary>What stands for the mesh of an actor whose model has no skeleton.</summary>
+	internal static Md5Mesh NoSkeleton { get; } = new( "MD5Version 10 commandline \"\" numJoints 0 numMeshes 0 joints { }" );
+
 	ActorModel( Rig rig ) => this.rig = rig;
 
 	/// <summary>
-	/// A model declaration as what animates it, made the first time, or null if there's no such model with a skeleton.
+	/// A model declaration as what animates it, made the first time, or null if there's no such model with a skeleton. A
+	/// model file, as the guardian's spawner has, gives one with nothing to animate.
 	/// </summary>
 	/// <param name="game">The mount.</param>
-	/// <param name="name">The name of the declaration.</param>
+	/// <param name="name">The name of the declaration, or a model file.</param>
 	/// <param name="isHead">Whether it's a head that's joined to a body: its animations play on all of it.</param>
 	/// <param name="offset">Where the model is from the origin of what's drawn with it (<c>offsetModel</c>), besides the declaration's own <c>offset</c>.</param>
 	/// <param name="keepsPlace">Whether it stays where it is while the animations of scripted scenes move its model: a head, or one that only plays such (<c>num_cinematics</c>).</param>
 	public static ActorModel Find( IdTech4Mount game, string name, bool isHead, Vector3 offset = default, bool keepsPlace = false )
 	{
 		keepsPlace |= isHead;
+		if ( !isHead && System.IO.Path.HasExtension( name ) )
+			return new ActorModel( new Rig { Mesh = NoSkeleton, Channels = [] } ) { Clips = [], played = [] };
 		if ( game?.Decls is not { } decls || name is null || !decls.Models.TryGetValue( name.ToLowerInvariant(), out var decl ) )
 			return null;
 		var cache = game.Actors;

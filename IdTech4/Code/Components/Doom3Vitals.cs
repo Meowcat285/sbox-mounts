@@ -25,8 +25,18 @@ namespace IdTech4;
 /// still counts for dynamic protection then, where in the game god mode makes it 0 in CalcDamagePoints first.
 /// </para>
 /// </remarks>
-public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>
+public sealed class Doom3Vitals : GameObjectSystem<Doom3Vitals>, IDamageable.IEvents
 {
+	/// <summary>
+	/// The engine hurts whoever is run into at speed. Something loose of a map does so only by its <c>def_damage</c>
+	/// (<see cref="Doom3Damageable"/>): what a Vagary throws takes 9 of a Marine (dhewm3), not 27 more.
+	/// </summary>
+	void IDamageable.IEvents.OnDamaging( IDamageable.DamageEvent e )
+	{
+		if ( !e.Cancelled && e.DamageInfo is { } info && info.Tags.Has( "impact" ) && info.Attacker?.GetComponentInParent<Doom3Damageable>() is not null )
+			e.Cancelled = true;
+	}
+
 	/// <summary>
 	/// The game's <c>g_skill</c>. Only the host's counts: damage and the rest are worked out there. Kept in saves, as the
 	/// game's are (SaveGame, base 0x10039a1e; a load sets it, 0x1003e9dd).

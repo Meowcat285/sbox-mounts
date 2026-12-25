@@ -53,6 +53,12 @@ public sealed class Doom3Damageable : Component, Component.IDamageable, Componen
 	/// <summary>Whether it damages what it hits at spawn (no <c>damageWhenActive</c>).</summary>
 	[Property] public bool SpawnCanDamage { get; set; } = true;
 
+	/// <summary>
+	/// Whether nothing that runs into it moves it (<c>noimpact</c> or <c>notPushable</c>, 0x10059c50), so it stays as the map
+	/// has it, in the air too, until it's activated or a script gives it a velocity.
+	/// </summary>
+	[Property] public bool StartsStill { get; set; }
+
 	/// <summary>Seconds after a pending explosion is posted (Damage's PostEventMS 400).</summary>
 	internal const double SplashDelay = 0.4;
 
@@ -87,6 +93,21 @@ public sealed class Doom3Damageable : Component, Component.IDamageable, Componen
 
 	/// <summary>Whether it damages what it hits (<c>enableDamage</c>).</summary>
 	public bool CanDamage { get => canDamage; set => canDamage = value; }
+
+	/// <summary>Whether it has moved since (see <see cref="StartsStill"/>).</summary>
+	bool letGo;
+
+	internal bool IsStill => StartsStill && !letGo;
+
+	/// <summary>Has its body move, if this machine moves it.</summary>
+	internal void LetMove( Rigidbody body )
+	{
+		if ( !IsStill )
+			return;
+		letGo = true;
+		if ( Entity is { SimulatesHere: true, IsHidden: false } )
+			body.MotionEnabled = true;
+	}
 
 	string IDoom3Saved.StateName => "damage";
 
@@ -404,8 +425,11 @@ public sealed class Doom3Damageable : Component, Component.IDamageable, Componen
 		bool off = state.Value( "off", !takesDamage );
 		bool damageOff = state.Value( "damageOff", canDamage != SpawnCanDamage );
 		int saved = state.Value( "phase", (int)phase );
+		bool moved = state.Value( "letGo", letGo );
 		if ( !state.IsReading )
 			return;
+		if ( moved && Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is { } body )
+			LetMove( body );
 		health = SpawnHealth - lost;
 		takesDamage = !off;
 		canDamage = damageOff ? !SpawnCanDamage : SpawnCanDamage;

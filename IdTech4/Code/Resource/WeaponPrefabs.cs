@@ -20,6 +20,12 @@ abstract class ItemPrefabLoader : ResourceLoader<IdTech4Mount>
 	/// <summary>Smaller than this and they're hard to see and fall through floors.</summary>
 	const float MinSize = 2;
 
+	/// <summary>
+	/// What lies there to be picked up, which monsters walk through: in dhewm3 a sabaoth's floor stays level over a hidden
+	/// BFG and a pack of cells.
+	/// </summary>
+	internal const string Tag = "doom3item";
+
 	PrefabFile prefab;
 
 	/// <summary>What it's called, and the path of its model.</summary>
@@ -46,7 +52,7 @@ abstract class ItemPrefabLoader : ResourceLoader<IdTech4Mount>
 		{
 			Game.ActiveScene.Enabled = false;
 			var root = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
-			root.Tags.Add( "removable" );
+			root.Tags.Add( "removable", Tag );
 			var model = modelUrl is null ? null : Model.Load( modelUrl );
 			if ( model is { IsError: false } )
 			{

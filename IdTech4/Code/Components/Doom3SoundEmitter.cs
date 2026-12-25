@@ -448,6 +448,7 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 			return;
 		var listener = Scene.Camera.IsValid() ? Scene.Camera.WorldPosition : (Vector3?)null;
 		var position = WorldPosition;
+		float shaken = 0;
 		foreach ( var slot in state.Slots )
 		{
 			playing.TryGetValue( slot, out var p );
@@ -465,6 +466,8 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 				continue;
 			}
 			var (sample, loop, offset) = at.Value;
+			if ( slot.Parms.Shakes > 0 )
+				shaken += mount.SoundRange( sample, offset ) * Shaking( slot.Parms, global ? 0 : listener.Value.Distance( position ) / UnitsPerMeter );
 			if ( p is not null && (p.Sample != sample || p.Loop != loop) )
 			{
 				p.Handle?.Stop();
@@ -525,6 +528,19 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 				Seeks++;
 			}
 		}
+		if ( shaken > 0 )
+			Doom3ViewKick.Shake( Scene, MathF.Atan( shaken ) / (MathF.PI / 4) );
+	}
+
+	/// <summary>
+	/// How much of a sound shakes the view of who hears it from so far, in meters (Doom3.exe 0x4f51f0 as the sound world's
+	/// 0x4f6660 calls it): its <c>shakes</c> times its volume without a fade, full up to its least distance and falling to
+	/// nothing at its greatest, by the square (<c>s_quadraticFalloff</c>, on by default).
+	/// </summary>
+	static float Shaking( SoundParms parms, float distance )
+	{
+		float falloff = distance <= parms.MinDistance ? 1 : 1 - (distance - parms.MinDistance) / (parms.MaxDistance - parms.MinDistance);
+		return falloff <= 0 ? 0 : parms.Shakes * SoundEmitterState.Gain( parms.Volume ) * falloff * falloff;
 	}
 
 	/// <summary>

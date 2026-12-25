@@ -108,7 +108,7 @@ sealed class MonsterAreas
 	/// </summary>
 	int AreaNear( Vector3 place, float reach, IReadOnlyList<BBox> blocks, bool flies, out Vector3 at )
 	{
-		for ( float across = 0; across <= reach; across += reach / 4 )
+		for ( float across = 0; across <= reach; across += MathF.Max( reach / 4, 1 ) )
 			for ( int i = 0; i < (across == 0 ? 1 : 8); i++ )
 			{
 				var side = across == 0 ? Vector3.Zero : new Vector3( i is 0 or 4 or 5 ? 1 : i is 1 or 6 or 7 ? -1 : 0, i is 2 or 4 or 6 ? 1 : i is 3 or 5 or 7 ? -1 : 0, 0 ) * across;
@@ -123,6 +123,9 @@ sealed class MonsterAreas
 		at = place;
 		return 0;
 	}
+
+	/// <summary>Whether there's an area with a floor at a place, or up to so far beside it.</summary>
+	public bool IsNear( Vector3 place, float reach ) => AreaNear( place, reach, [], false, out _ ) != 0;
 
 	/// <summary>
 	/// Whether a straight move stays in the areas and off ledges (PredictPath's trace through them, 0x100c7460). It may start

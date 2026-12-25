@@ -144,8 +144,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	internal ScriptEntity ScriptIfMade => script;
 
 	/// <summary>
-	/// The classes that don't make their script object when they spawn: idActor and what derives from it (idAI, idAI_Vagary,
-	/// idPlayer), idWeapon and idTestModel. Their scripts are AI, player and weapon business (later phases).
+	/// The classes that don't start their script object's constructor when they spawn: idActor and what derives from it (idAI,
+	/// idAI_Vagary, idPlayer), idWeapon and idTestModel. They have the object from the start all the same (0x100122b0), so
+	/// that others' scripts can use it: hell1's seekers tell the guardian of themselves before it first thinks, and it calls
+	/// its spawner as soon as it has made it.
 	/// </summary>
 	/// <remarks>
 	/// Their vtable slot 45 (which idEntity::Spawn asks before constructing, 0x10023fe5) is 0x1000e290, returning false,
@@ -163,7 +165,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// </summary>
 	internal void ConstructScriptObject()
 	{
-		if ( constructed || !Doom3EntitySync.IsAuthority || Scene.IsEditor || constructsLater.Contains( SpawnClass ?? "" ) )
+		if ( constructed || !Doom3EntitySync.IsAuthority || Scene.IsEditor )
 			return;
 		var name = Doom3EntityEvents.Value( this, "scriptobject" );
 		if ( string.IsNullOrWhiteSpace( name ) || Doom3ScriptSystem.Get( Scene ) is not { } system || system.RuntimeFor( this ) is not { } runtime )
@@ -174,7 +176,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			Log.Warning( $"Script object '{name}' not found on entity '{EntityName}'." );
 			return;
 		}
-		runtime.Construct( Script, type, system.WorldOf( GameObject ) );
+		if ( constructsLater.Contains( SpawnClass ?? "" ) )
+			Script.SetObject( type );
+		else
+			runtime.Construct( Script, type, system.WorldOf( GameObject ) );
 	}
 
 	/// <summary>Null as well for one that a client was sent and that doesn't have its properties yet (see <see cref="OnRefresh"/>).</summary>
@@ -564,8 +569,9 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 	/// <item>idStaticEntity (0x10052fd0): one with a <c>hide</c> key (any value) is shown if it's hidden and hidden if it's
 	/// not; then its shader parms 4, 5 and 7 change (see <see cref="Doom3ShaderParms.StaticActivated"/>).</item>
 	/// <item>idLight (0x1004eda0): see <see cref="Doom3Light.Activate"/>.</item>
-	/// <item>idMoveable and idBarrel (0x1005a4a0): shown, its physics woken (unless <c>notPushable</c>) and given its
-	/// <c>init_velocity</c>, after <c>init_velocityDelay</c> seconds if that's set. <c>init_avelocity</c> isn't done.</item>
+	/// <item>idMoveable and idBarrel (0x1005a4a0): shown, its physics woken (<c>notPushable</c> only keeps later impacts
+	/// from it) and given its <c>init_velocity</c> and <c>init_avelocity</c>, each after its <c>...Delay</c> in seconds if
+	/// that's set. The way it takes with <c>curve_Nurbs</c> (0x10059e60) isn't done.</item>
 	/// <item>idAFEntity_Generic and idAFEntity_WithAttachedHead (0x100076c0): shown. The game then throws them by the same
 	/// keys, but here they're scenery (<see cref="PlacedFigure"/>).</item>
 	/// </list>
@@ -586,15 +592,10 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				break;
 			case "idMoveable" or "idBarrel":
 				Doom3EntitySync.Hide( this, false );
-				if ( Components.Get<Rigidbody>() is { } body && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( this, "notPushable" ), true ) == 0 )
+				if ( WakeBody() is not null )
 				{
-					var velocity = Doom3EntityEvents.Vector( Doom3EntityEvents.Value( this, "init_velocity" ) );
-					float delay = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( this, "init_velocityDelay" ), false );
-					body.Sleeping = false;
-					if ( delay == 0 )
-						body.Velocity = velocity;
-					else
-						Doom3ScriptSystem.Get( Scene )?.Post( this, delay, Doom3PostedEvents.SetLinearVelocity, velocity );
+					Launch( "init_velocity", Doom3PostedEvents.SetLinearVelocity );
+					Launch( "init_avelocity", Doom3PostedEvents.SetAngularVelocity );
 				}
 				break;
 			case "idAFEntity_Generic" or "idAFEntity_WithAttachedHead":
@@ -612,13 +613,39 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 				activatable.Activate( activator );
 	}
 
-	/// <summary>Wakes its physics and gives it a velocity, for the posted event (see <see cref="Activate(GameObject)"/>).</summary>
-	internal void SetLinearVelocity( Vector3 velocity )
+	/// <summary>One of a moveable's velocities for when it's activated, now or after the key's delay.</summary>
+	void Launch( string key, string name )
+	{
+		var velocity = Doom3EntityEvents.Vector( Doom3EntityEvents.Value( this, key ) );
+		float delay = Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( this, $"{key}Delay" ), false );
+		if ( delay == 0 )
+			Doom3PostedEvents.Run( this, name, velocity );
+		else
+			Doom3ScriptSystem.Get( Scene )?.Post( this, delay, name, velocity );
+	}
+
+	/// <summary>Has its body move (see <see cref="Doom3Damageable.StartsStill"/>) and wakes it. Gives the body, or null if it has none.</summary>
+	Rigidbody WakeBody()
 	{
 		if ( Components.Get<Rigidbody>( FindMode.EverythingInSelf ) is not { } body )
-			return;
+			return null;
+		Components.Get<Doom3Damageable>( FindMode.EverythingInSelf )?.LetMove( body );
 		body.Sleeping = false;
-		body.Velocity = velocity;
+		return body;
+	}
+
+	/// <summary>Wakes its physics and gives it a velocity (idEntity's event, 0x1001cac0, and see <see cref="Activate(GameObject)"/>).</summary>
+	internal void SetLinearVelocity( Vector3 velocity )
+	{
+		if ( WakeBody() is { } body )
+			body.Velocity = velocity;
+	}
+
+	/// <summary>The same for how it spins, in radians a second (0x1001cb00).</summary>
+	internal void SetAngularVelocity( Vector3 velocity )
+	{
+		if ( WakeBody() is { } body )
+			body.AngularVelocity = velocity;
 	}
 
 	/// <summary>
@@ -719,6 +746,14 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			return;
 		if ( Sandbox.Game.ActiveScene is { } scene )
 			Doom3EntitySync.Get( scene )?.Receive( data );
+	}
+
+	/// <summary>Every machine puts its own players at a place of the map (<see cref="Doom3PlayerTeleport"/>).</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	internal static void MovePlayers( Vector3 place, float yaw )
+	{
+		if ( Sandbox.Game.ActiveScene is { } scene )
+			Doom3LevelChange.Get( scene )?.MovePlayers( place, yaw );
 	}
 
 	string IScriptEventHandler.Kind => string.IsNullOrEmpty( SpawnClass ) ? Key( "classname" ) ?? "?" : SpawnClass;

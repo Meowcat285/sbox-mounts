@@ -120,10 +120,14 @@ public sealed class ActorScript
 
 	ScriptThread MakeThread() => runtime.CreateHostThread( Entity.Name, owner );
 
-	/// <summary>Its script object made anew, and its constructor on the script's thread, run with the next <see cref="UpdateState"/>.</summary>
+	/// <summary>
+	/// Its script object's constructor on the script's thread, run with the next <see cref="UpdateState"/>. The object is
+	/// usually there already, with what other scripts have put in it.
+	/// </summary>
 	public void Construct( ScriptObjectType type )
 	{
-		Entity.SetObject( type );
+		if ( Entity.ObjectType != type )
+			Entity.SetObject( type );
 		Started = true;
 		if ( type.FindMethod( "init" ) is { } init )
 			runtime.SetFunction( Main.Thread ??= MakeThread(), init, Entity );

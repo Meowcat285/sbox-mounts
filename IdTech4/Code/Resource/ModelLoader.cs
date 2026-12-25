@@ -250,13 +250,16 @@ sealed class ModelLoader( string path, ModelSkins skins, ModelProp prop ) : Weak
 		{
 			var points = solid.SelectMany( x => x.Surface.Positions ).Distinct().ToArray();
 			var largest = surfaces.Select( x => (x.Indices.Length, Decl: Host.Decls.FindMaterial( x.Material )) ).OrderByDescending( x => x.Length ).Select( x => x.Decl ).FirstOrDefault( x => x?.SurfaceType is not null );
-			PhysicsBodyBuilder.HullSimplify? simplify = points.Length > MaxHullPoints ? new PhysicsBodyBuilder.HullSimplify { Method = PhysicsBodyBuilder.SimplifyMethod.IVR } : null;
-			builder.AddBody( prop.Mass, Surface.FindByName( SurfaceTypes.For( largest ) ) ).AddHull( points, simplify: simplify );
+			builder.AddBody( prop.Mass, Surface.FindByName( SurfaceTypes.For( largest ) ) ).AddHull( points, simplify: SimplifyOf( points.Length ) );
 			return;
 		}
 
 		AddMeshBodies( builder, solid );
 	}
+
+	/// <summary>How a hull of so many points is made simpler, if it has to be.</summary>
+	internal static PhysicsBodyBuilder.HullSimplify? SimplifyOf( int points ) =>
+		points > MaxHullPoints ? new PhysicsBodyBuilder.HullSimplify { Method = PhysicsBodyBuilder.SimplifyMethod.IVR } : null;
 
 	/// <summary>
 	/// The surfaces of a model without a prop's hull that it collides with: those whose material isn't non-solid, and only

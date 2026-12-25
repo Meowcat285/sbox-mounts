@@ -508,7 +508,20 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 
 	void Place( Doom3Entity world, List<PlayerController> players )
 	{
-		if ( players.Count == 0 || Start( world ) is not { } start )
+		if ( players.Count > 0 && Start( world ) is { } start )
+			Place( players, start.WorldPosition, start.WorldRotation.Yaw() );
+	}
+
+	/// <summary>On every machine, as the host says so: its own players go to a place in the map, unless they're between maps.</summary>
+	internal void MovePlayers( Vector3 place, float yaw )
+	{
+		if ( !holding )
+			Place( LocalPlayers().ToList(), place, yaw );
+	}
+
+	void Place( List<PlayerController> players, Vector3 start, float yaw )
+	{
+		if ( players.Count == 0 )
 			return;
 		// Every machine numbers the players the same way, by their connections, so two machines never put theirs on one spot.
 		var connections = Connection.All.OrderBy( x => x.Id ).ToList();
@@ -517,7 +530,6 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 		var slots = players.Select( ( x, i ) => Slot( x, i ) ).ToList();
 		// For everyone connected, not only this machine's, as the list can depend on how many it's for.
 		var spots = Spots( start, Math.Max( connections.Count, slots.Max() + 1 ) );
-		float yaw = start.WorldRotation.Yaw();
 		for ( int i = 0; i < players.Count; i++ )
 		{
 			var player = players[i];
@@ -576,10 +588,9 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 	/// engine pushes them apart. Players don't count, so machines agree on the list as long as what moves in the map (a lift
 	/// under the start, say) is in the same place on each.
 	/// </summary>
-	List<Vector3> Spots( SpawnPoint start, int count )
+	List<Vector3> Spots( Vector3 origin, int count )
 	{
 		const int step = 8, reach = 32;
-		var origin = start.WorldPosition;
 		// With no floor near the start (hellhole's is in the air), players start in the air beside it too.
 		var first = Trace( origin + Vector3.Up * 16, origin - Vector3.Up * 64 );
 		var floor = first.Hit && !first.StartedSolid ? first.EndPosition : origin;
@@ -629,7 +640,7 @@ public sealed class Doom3LevelChange : GameObjectSystem<Doom3LevelChange>, Compo
 	{
 		if ( Start( world ) is not { Priority: > 0 } start )
 			return;
-		foreach ( var place in Spots( start, SpawnPlaces ) )
+		foreach ( var place in Spots( start.WorldPosition, SpawnPlaces ) )
 		{
 			if ( place.WithZ( 0 ).Distance( start.WorldPosition.WithZ( 0 ) ) < 1 )
 				continue;
