@@ -6576,6 +6576,114 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5g1: things drop to the floor, and Resurrection of Evil's ordinary monsters (2026-12-25; committed)
+
+Moveables lie on the floor when a map starts. Sounds shake the view only in a Doom 3 map. Outside one, any weapon hurts a final boss.
+Resurrection of Evil's vulgars, forgottens, bruisers, jumping trites, hazmat zombies and its own imps, wraiths and guards fight, in its maps and from the spawn menu.
+Bodies with embers, slime and lava are drawn. The mount can't read Maya models, so scenery of RoE is missing (see Open defects).
+
+#### In the original
+
+Read from the dlls unless marked as run (dhewm3).
+
+- **Moveables**: `nodrop` 0x10059c18, `dropToFloor` and `testSolid` 0x10126940, the fall 0x1012b6d0: one in something solid stays (0x1012b708), others go down by up to 128 units a frame (0x1012b747) and then lie still (0x1012b7f5 to 0x1012b88d). d3xp has the same code (0x100643e5, 0x101411f0, about 0x10145f80).
+- **Items**: `dropToFloor` 0x1004a3ae and 0x1004c960, 64 units at most. Only PDAs and RoE's artifact tablet have it. Items with physics (0x1004c030) aren't dropped, they fall.
+- **A ragdoll's start clears all animations of its body** (idAF's Start 0x10004950, 0x10002680, the call at 0x100026a6), so a volley ends with whoever fires it. Run: the bruiser.
+- **`gravityDir`** (d3xp 0x100d6127, 0x100d4e17): 0 0 0 on `monster_dummy_target` and the Maledict. Run: erebus2's targets hang at z 0.25.
+- **RoE's final boss** is hurt by `projectile_helltime_killer` only (0x100153b3).
+- **`deform particle`**, run: a lit surface with it is drawn, with the particles added (erebus6's bodies, erebus5's slime, hell's lava).
+- **Run**: flying forgottens warn about a missing 'teleport' animation in the game too, and forgotten2 about 'pain'.
+- **No mesh was shipped** for hellgrowth, fem2 and lostsoul2, and no map has them. The `*_xray` zombies differ only by a skin for the x-ray machine's screen.
+
+#### What was built
+
+- `Doom3FloorDrop.cs` (new), `Doom3Entity.cs`: the drop, on the host as the world starts. `MapLoader.cs`: items with physics start awake.
+- `Doom3SoundEmitter.cs`, `Doom3Actor.Damage.cs`: the user's two other decisions.
+- `MapLoader.cs`, `IdTech4Mount.cs`: a monster's GUI on a surface its joint moves, by its skin (the bruiser's face).
+- `Doom3Actor.Events.cs`: a body's frame commands end as its ragdoll starts.
+- `Doom3Actor.Body.cs`: no gravity with a `gravityDir` of 0 0 0.
+- `IdTech4Mount.cs`: lit materials with `deform particle` are drawn. Their particles aren't.
+- `MonsterPrefabs.cs`: vulgar, bruiser, flying forgotten and jumping trite are listed, `*_xray` and forgotten2 aren't.
+
+**Where the game's rules were mapped onto s&box's:**
+- Things fall by the shape of their collider, not by the game's box or hull, all at once at the start and not over frames.
+- A dead monster's animations stay, as clients pose the ragdoll from them. Only what their frames do is left out.
+
+#### Defects found and fixed
+
+- A bruiser or imp killed in the middle of an attack still fired. All monsters.
+- erebus2's targets for the turrets fell to the floor (344 units).
+- The bruiser had no face.
+- Bodies to harvest showed only their helmets. Slime (89 surfaces on erebus5, 2 on erebus6) and lava (hell, d3xpdm1) weren't drawn. Older than this package.
+
+#### Changes in play, not only for these monsters
+
+- Moveables stand lower on every map, by up to 18 units. Items with physics fall at the start.
+- Sounds no longer shake the view outside Doom 3 maps.
+- Any weapon hurts the cyberdemon outside Doom 3 maps.
+- A monster that dies while it attacks doesn't finish the attack.
+- Slime, lava and bodies are seen, as above.
+
+#### Checked
+
+**On the final code:**
+- Build with `--no-incremental`: 0 errors, 79 CS1573 warnings, no shader file changed.
+- erebus6's bodies and erebus5's slime beside dhewm3's: the same but for the embers. hell's lava is drawn, the rocks round it aren't (Maya models).
+- Host and client on phobos3: a vulgar, a bruiser and a forgotten fight the client. Animations start at most 17 ms apart, the same number of shots, hits on the client. The bruiser's face is on both machines, alive and dead. The client killed a vulgar and a forgotten with the crowbar.
+- A second client joined during a fight. All 157 loose things of phobos3 and, after a level change, all 133 of phobos4 are where the host has them (0.03 units at most) on both clients. A joining client has them only once it has finished loading.
+- One save in a fight with vulgar, bruiser, forgotten, jumping trite, hazmat zombie and RoE's imp: places, health, enemies and shots come back and the fight goes on.
+- Burning away of vulgar and bruiser and the forgotten's end, pictures looked at.
+- Spawn menu: 56 monsters listed for RoE; vulgar and forgotten fight and die on flatgrass.
+- Zombie, imp, lost soul, archvile, pinky and hell knight on alphalabs1; mars_city1's airlock; the cyberdemon's start on hellhole, where 200 plain damage does nothing and the soul cube takes 100; an idle flatgrass (nothing there, no log lines of ours).
+
+**Before the last edits** (drawing of `deform particle` surfaces, forgotten2 off the list), which don't touch them:
+- phobos2 (triggers up to number 51), phobos4 (all 16) and erebus6 (30 of 36) walked through. No shot after death (bruiser, 2 of 2). erebus2's turrets and targets where dhewm3 has them.
+- Spawn menu on flatgrass: vulgar, bruiser, forgotten, jumping trite and RoE's imp hit the player and die. The hazmat zombie walked up and died, but 9 s weren't enough for it to hit.
+- phobos2's sentry leads off. erebus3's dying marine speaks and dies.
+
+**Before the changes to frame commands and gravity too, not run again:**
+- Attacks, timing, shots, pain and death against dhewm3 for all classes. States and rhythm match, with the random choices the game has.
+- The drop against dhewm3 on 9 maps, with today's code for it: 0 to 5 things a map differ, most by 1 to 2 units. The largest is a foam cup on mars_city1 (stays at 206, dhewm3's falls to 168). 1 to 3 ms a load, 16 ms at worst (166 things on phobos2). A moved chair is back after loading, a version 7 save loads.
+- erebus2 (48 triggers) and erebus3 (54) walked through: that was with the frame commands' change, without gravity's.
+- The shake: 0 on flatgrass beside a cyberdemon, 1.33 on hellhole. Plain hits hurt and kill the cyberdemon on flatgrass.
+- Pictures of each class beside dhewm3's.
+
+#### Not checked, assumptions
+
+- **Performance against the code before wasn't measured.** The user's game took 6 cores while it ran, and the figures swung too far to use (load of phobos2 13 to 72 s). Scripts are ready: `pf1.sh`, `pcrowd.cs`, `old_mount`, `new_mount`.
+- That the bruiser is hurt by its own rockets, as dhewm3's is (1 to 5).
+- Damage numbers go through the same rule as the other monsters'; they weren't worked out again.
+- The jumping trite, hazmat zombie, forgotten2 and guards weren't fought by a client.
+- erebus6's flashlight sentry, char_hazmat and the soldiers weren't followed to the end.
+- erebus4, erebus5, phobos1, delta maps of RoE weren't walked through.
+
+#### Open defects
+
+- **Maya models (`.ma`) aren't read.** RoE places 41 different ones, 66 times: 24 on hell, 8 on d3xpdm1, 4 each on erebus3 and erebus6, 2 on erebus2, 1 on erebus1 (cavsolar_lamp is on three maps). Seen on hell: the final arena (`hell_end*.ma`) is lava without ground, so players fall. The other maps are from their map files, not looked at. Older than this package.
+- Particles of `deform particle` surfaces (embers, bubbles, sparks) aren't there.
+- Harvesting: `idAFEntity_Harvest` and `idHarvestable` do nothing. The bodies lie there.
+- The x-ray machine's screen on erebus3 doesn't show the skeletons.
+- In two cut-off rooms (phobos2 -2213 1984, phobos1 564 -480) monsters walk where dhewm3's can't find a way.
+- Natives that maps ask for and that aren't there: `toggleBloom`, `setBloomParms` (erebus1), `disableWeapon`, `enableWeapon` (phobos1).
+
+**Shaking by fx, looked at, not changed:** fx with `shake` (teleporters, hell teleport, the vulgar's arrival, earthquake, the hell knight's steps) shake the view outside Doom 3 maps too. Each is limited by its distance and at most one starts in 150 ms. Whoever can start such an fx over and over can keep the view of those near it shaking. Read in our code, not tried.
+
+#### Put to the user
+
+- Should fx also shake the view only in Doom 3 maps, like sounds?
+
+#### For later packages
+
+- **5g2 needs the Maya models first** (package 5g1b): the Maledict's arena has no ground without them.
+- Natives of the hunters', helltime's and Maledict's scripts: `setDamageCap` (d3xp 0x10010e50), `setDamageGroupScale`, `setDamageGroupScaleAll`, `getDamageGroupScale`, `avoidObstacles`, `getWaitState`, `setWaitState`, `startEmitter`, `stopEmitter`, `setPowerupTime`, `stopHelltime`, `setGravity`, `projectileCreateProjectile`, `projectileLaunchProjectile`, `VecToOrthoBasisAngles`, `setEnemy`, `getWeaponEntity`.
+- testChargeAttack 0x100dd5c0, chargeAttack 0x100da930, getJumpVelocity 0x100da010, setGui 0x10022b30.
+- The Maledict has a `gravityDir` of 0 0 0, which works now. The hunters' materials with `deform particle` are drawn now; `invul_1_new2` is unlit and still isn't.
+- erebus2's four forgottens of the helltime scene appear and fight, without helltime.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings); no shader changed and no test process was left. Nothing was sent back.
+Checked in the files: a loaded save puts things back after the drop, not before it. Of the monsters with a ragdoll only the sabaoth has a frame command (its cry) in a death animation, so ending a dead body's frame commands takes nothing else away. The numbers of Maya models were counted again.
+The addresses in the dlls weren't checked again, and it ran nothing in the game: the results are the subagent's. **The performance comparison is owed**, for when the user's PC is free.
+
 ### Package 5f: the base game's bosses (2026-12-24; committed)
 
 The Vagary, the guardian with its seekers and spawner, the sabaoth and the cyberdemon can be fought and beaten, alone, by several players and across saves. The maps start each fight and go on after it.
@@ -7575,7 +7683,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
    - **5d2, the rest (done 2026-12-24):** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters (done 2026-12-24).** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses (done 2026-12-24).** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
-7. **5g, Resurrection of Evil's.** Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
+7. **5g, Resurrection of Evil's** (split: 5g1, the ordinary monsters, done 2026-12-25; 5g1b, Maya models; 5g2, hunters, Maledict, grabber). Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
 8. **5h, a sweep.** Every campaign map run with its monsters awake: script errors, unanswered natives, frame time, what's stuck.
 
 5d to 5g may be split once 5c shows how much of each class the shared natives cover.

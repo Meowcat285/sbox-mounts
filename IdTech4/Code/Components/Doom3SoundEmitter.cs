@@ -528,7 +528,8 @@ public sealed class Doom3SoundEmitter : Component, IDoom3Animated, IDoom3Saved
 				Seeks++;
 			}
 		}
-		if ( shaken > 0 )
+		// Only in a Doom 3 map: elsewhere anybody could shake everybody's view with something from the spawn menu, over and over.
+		if ( shaken > 0 && Scripts is { HasWorld: true } )
 			Doom3ViewKick.Shake( Scene, MathF.Atan( shaken ) / (MathF.PI / 4) );
 	}
 

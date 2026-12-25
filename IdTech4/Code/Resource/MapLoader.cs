@@ -1721,14 +1721,16 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = model;
 		collider.Elasticity = Math.Clamp( Number( value( "bouncyness" ), 0.6f ), 0, 1 );
-		AddMoveablePhysics( go ).MassOverride = mass;
+		AddMoveablePhysics( go, value ).MassOverride = mass;
 	}
 
 	/// <summary>What has a prop roll around as the game's rigid bodies do.</summary>
-	static Rigidbody AddMoveablePhysics( GameObject go )
+	static Rigidbody AddMoveablePhysics( GameObject go, Func<string, string> value )
 	{
 		var body = go.AddComponent<Rigidbody>();
-		body.StartAsleep = true;
+		// Moveables lie still from the start (Doom3FloorDrop). Items with physics fall by it: their Spawn neither drops them
+		// nor puts them to rest (0x1004c030 to 0x1004c4c0), whatever "nodrop" says.
+		body.StartAsleep = value( "spawnclass" ) is not ("idMoveableItem" or "idMoveablePDAItem");
 		// The game's rigid bodies lose 1% of their speed and spin a tic, in the air too: dhewm3 records give the carton box
 		// linear_friction and angular_friction 0.6 (no moveable def sets them), and a thrown one went 949 -> 940 -> 930
 		// and 19.33 -> 19.13 -> 18.93 rad/s. Inferred for the other rigid-body classes.
@@ -1992,35 +1994,69 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		{
 			if ( Decls.FindMaterial( surface.Material ) is not { IsGui: true } decl )
 				continue;
-			var path = decl.GuiSurf switch
-			{
-				"entity" => value( "gui" ),
-				"entity2" => value( "gui2" ),
-				"entity3" => value( "gui3" ),
-				{ } named when named.EndsWith( ".gui" ) => named,
-				_ => null
-			};
-			if ( string.IsNullOrWhiteSpace( path ) || GuiPlacement( surface ) is not { } placement )
+			if ( GuiOf( decl.GuiSurf, value ) is not { } path || GuiPlacement( surface ) is not { } placement )
 				continue;
 
 			go ??= Place( entity, IsStatic( entity ) );
-			var child = new GameObject( go, true, $"gui {++count}" );
-			child.LocalTransform = placement;
-			var panel = child.AddComponent<WorldPanel>();
-			panel.PanelSize = Doom3Gui.PanelSize;
-			panel.Lighting = false;
-			var gui = child.AddComponent<Doom3Gui>();
-			gui.Mount = mount.Ident;
-			gui.GuiPath = GameFiles.Normalize( path );
-			// Players' views go past the screens of items (a PDA's): GUI focus skips entities with inv_item (0x10071afd).
-			gui.Interactive = PlayerItems.Atoi( value( "inv_item" ) ) == 0;
-			// Scripts number an entity's GUIs by their key; a GUI its material names isn't one of them.
-			gui.Slot = decl.GuiSurf switch { "entity" => 1, "entity2" => 2, "entity3" => 3, _ => 0 };
-			// All of the keys for GUIs, for what interaction will need; they read only gui_parm keys.
-			gui.Parms = entity.Values.Where( x => x.Key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
-				.ToDictionary( x => x.Key.ToLowerInvariant(), x => x.Value );
+			AddGui( entity, go, ++count, decl.GuiSurf, path, value ).LocalTransform = placement;
 		}
 		return go;
+	}
+
+	/// <summary>
+	/// The same for a monster, whose surfaces its joints move: the bruiser's face is a screen, which its skin gives the material
+	/// with <c>guiSurf</c>.
+	/// </summary>
+	void AddActorGuis( MapEntity entity, GameObject go, string mesh, Func<string, string> value )
+	{
+		if ( GuiOf( "entity", value ) is null && GuiOf( "entity2", value ) is null && GuiOf( "entity3", value ) is null )
+			return;
+		int count = 0;
+		var skin = Decls.Skins.GetValueOrDefault( DeclName.Normalize( SkinOf( value( "skin" ), value( "model" ) ) ?? "" ) );
+		foreach ( var surface in mount.GuiScreens( mesh, skin ) )
+		{
+			if ( GuiOf( surface.GuiSurf, value ) is not { } path )
+				continue;
+			var child = AddGui( entity, go, ++count, surface.GuiSurf, path, value );
+			child.LocalScale = surface.Placement.Scale;
+			var follower = child.AddComponent<Doom3JointFollower>();
+			follower.Joint = surface.Joint;
+			follower.Offset = surface.Placement.WithScale( 1 );
+		}
+	}
+
+	/// <summary>The file of the GUI that a material's <c>guiSurf</c> shows on an entity, or null if it has none.</summary>
+	static string GuiOf( string guiSurf, Func<string, string> value )
+	{
+		var path = guiSurf switch
+		{
+			"entity" => value( "gui" ),
+			"entity2" => value( "gui2" ),
+			"entity3" => value( "gui3" ),
+			{ } named when named.EndsWith( ".gui" ) => named,
+			_ => null
+		};
+		return string.IsNullOrWhiteSpace( path ) ? null : path;
+	}
+
+	/// <summary>An object under an entity's that a GUI is drawn at, to be put where its surface is.</summary>
+	GameObject AddGui( MapEntity entity, GameObject go, int count, string guiSurf, string path, Func<string, string> value )
+	{
+		var child = new GameObject( go, true, $"gui {count}" );
+		var panel = child.AddComponent<WorldPanel>();
+		panel.PanelSize = Doom3Gui.PanelSize;
+		panel.Lighting = false;
+		var gui = child.AddComponent<Doom3Gui>();
+		gui.Mount = mount.Ident;
+		gui.GuiPath = GameFiles.Normalize( path );
+		// Players' views go past the screens of items (a PDA's): GUI focus skips entities with inv_item (0x10071afd).
+		gui.Interactive = PlayerItems.Atoi( value( "inv_item" ) ) == 0;
+		// Scripts number an entity's GUIs by their key; a GUI its material names isn't one of them.
+		gui.Slot = guiSurf switch { "entity" => 1, "entity2" => 2, "entity3" => 3, _ => 0 };
+		// All of the keys for GUIs, for what interaction will need; they read only gui_parm keys.
+		gui.Parms = entity.Values.Where( x => x.Key.StartsWith( "gui_", StringComparison.OrdinalIgnoreCase ) )
+			.ToDictionary( x => x.Key.ToLowerInvariant(), x => x.Value );
+		return child;
 	}
 
 	/// <summary>How far in front of its surface a GUI is drawn, so that what's on the same plane doesn't show through.</summary>
@@ -2178,6 +2214,8 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 		if ( isActor && (found.IsSkinned ? SkinnedMeshOf( found.Path ) : ActorModel.NoSkeleton) is { } actorMesh )
 		{
 			AddActor( entity, go, (SkinnedModelRenderer)renderer, actorMesh, value );
+			if ( found.IsSkinned )
+				AddActorGuis( entity, go, found.Path, value );
 			actors[go] = (actorMesh, found.Offset + (new MapEntity( new() { ["offset"] = value( "offsetModel" ) ?? "" } ).Vector( "offset" ) ?? Vector3.Zero));
 			return go;
 		}
@@ -2194,7 +2232,7 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				return go;
 			}
 			go.AddComponent<ModelCollider>().Model = model;
-			AddMoveablePhysics( go );
+			AddMoveablePhysics( go, value );
 			physicsProps.Add( go );
 			return go;
 		}

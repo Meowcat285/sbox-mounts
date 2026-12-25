@@ -17,6 +17,7 @@ sealed class MonsterPrefabLoader( string className ) : ResourceLoader<IdTech4Mou
 		"monster_demon_imp", "monster_demon_trite", "monster_demon_maggot", "monster_demon_wraith", "monster_demon_revenant",
 		"monster_demon_pinky", "monster_demon_hellknight", "monster_demon_mancubus", "monster_demon_cherub", "monster_demon_archvile",
 		"monster_flying_lostsoul", "monster_flying_cacodemon",
+		"monster_demon_vulgar", "monster_demon_trite_jump", "monster_demon_d3xp_bruiser", "monster_flying_forgotten",
 		// The guardian and the sabaoth can't be without the seekers and path corners of their maps.
 		"monster_boss_vagary", "monster_boss_cyberdemon",
 	};
@@ -32,6 +33,10 @@ sealed class MonsterPrefabLoader( string className ) : ResourceLoader<IdTech4Mou
 		&& decls.ValueOf( entity, "turn_rate" ) != "0"
 		// No map has it: the others are made from it, and it's a skeleton without a head.
 		&& !entity.Name.Equals( "monster_zombie_base", StringComparison.OrdinalIgnoreCase )
+		// One for scenes only, without the animations of a charge, a bite or pain.
+		&& !entity.Name.Equals( "monster_flying_forgotten2", StringComparison.OrdinalIgnoreCase )
+		// The same zombies again, which only have another skin for the screen of an x-ray machine.
+		&& string.IsNullOrEmpty( decls.ValueOf( entity, "skin_xray" ) )
 		&& decls.Models.GetValueOrDefault( (decls.ValueOf( entity, "model" ) ?? "").ToLowerInvariant() ) is { } model
 		&& decls.Resolve( model ).Mesh is { } mesh && game.Files.Has( mesh );
 

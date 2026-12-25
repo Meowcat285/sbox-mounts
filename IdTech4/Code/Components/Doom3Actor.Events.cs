@@ -297,13 +297,16 @@ public sealed partial class Doom3Actor
 	// ---- The commands of animations' frames
 
 	/// <summary>
-	/// What the animations' frames between two times do (0x100cf861).
+	/// What the animations' frames between two times do (0x100cf861). The game's ragdoll clears its body's animations as it
+	/// starts (idAF's Start, 0x100026a6), so a volley ends with whoever fires it. Here they stay, as clients pose the ragdoll
+	/// from them, and only do nothing any more.
 	/// </summary>
 	void RunCommands( int from, int to )
 	{
 		// Here rather than at the end, which one that throws doesn't get to.
 		commands.Clear();
-		bodyAnimator.Commands( from, to, commands );
+		if ( !IsDead || !HasRagdoll )
+			bodyAnimator.Commands( from, to, commands );
 		if ( headAnimator is not null )
 			headAnimator.Commands( from, to, commands );
 		foreach ( var command in commands )

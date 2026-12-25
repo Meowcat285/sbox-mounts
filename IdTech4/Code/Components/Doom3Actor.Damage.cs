@@ -128,10 +128,13 @@ public sealed partial class Doom3Actor
 			&& Doom3EntityEvents.LeadingNumber( decls.ValueOf( def, "special_damage" ), true ) != 0;
 	}
 
-	/// <summary>What hurts a final boss: the soul cube, or in RoE the one projectile that its dll names (d3xp 0x100153b3).</summary>
-	bool HurtsBoss( in DamageInfo info ) => Entity.Mount == "d3xp"
+	/// <summary>
+	/// What hurts a final boss: the soul cube, or in RoE the one projectile that its dll names (d3xp 0x100153b3). Anything does
+	/// with no Doom 3 map there, where nobody can be expected to have those.
+	/// </summary>
+	bool HurtsBoss( in DamageInfo info ) => Scripts is not { HasWorld: true } || (Entity.Mount == "d3xp"
 		? "projectile_helltime_killer".Equals( Doom3Damage.Projectile, StringComparison.OrdinalIgnoreCase )
-		: info.Tags.Has( Doom3SoulCube.DamageTag );
+		: info.Tags.Has( Doom3SoulCube.DamageTag ));
 
 	/// <summary>
 	/// It cries out, at most once in <c>pain_delay</c>, by the health it has left; and flinches, unless its script or its

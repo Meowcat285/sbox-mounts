@@ -630,7 +630,7 @@ public abstract class IdTech4Mount : BaseGameMount
 		return found;
 	} );
 
-	readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<GuiScreenSurface>> guiScreens = new( StringComparer.OrdinalIgnoreCase );
+	readonly System.Collections.Concurrent.ConcurrentDictionary<(string Mesh, SkinDecl Skin), IReadOnlyList<GuiScreenSurface>> guiScreens = new();
 
 	/// <summary>
 	/// A skinned mesh's GUI surfaces (materials with <c>guiSurf</c>), each with the joint that moves it and where its GUI's
@@ -638,15 +638,17 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// The weapons' view models have them: <c>guiSurf entity</c> shows the weapon's <c>gui</c>, a file the material's own
 	/// (the PDA's genericmap.gui). Every GUI surface of the game's skinned meshes is a quad moved by one joint. Empty if none.
 	/// </summary>
-	internal IReadOnlyList<GuiScreenSurface> GuiScreens( string path ) => guiScreens.GetOrAdd( path, x =>
+	/// <param name="path">The mesh's file.</param>
+	/// <param name="skin">The skin it's drawn with, whose materials count, or null.</param>
+	internal IReadOnlyList<GuiScreenSurface> GuiScreens( string path, SkinDecl skin = null ) => guiScreens.GetOrAdd( (path?.ToLowerInvariant(), skin), x =>
 	{
 		var found = new List<GuiScreenSurface>();
-		if ( string.IsNullOrEmpty( x ) || !Files.Has( x ) )
+		if ( string.IsNullOrEmpty( x.Mesh ) || !Files.Has( x.Mesh ) )
 			return found;
 		Md5Mesh mesh;
 		try
 		{
-			mesh = new Md5Mesh( Files.ReadText( x ) );
+			mesh = new Md5Mesh( Files.ReadText( x.Mesh ) );
 		}
 		catch ( Exception ex ) when ( ex is InvalidDataException or IndexOutOfRangeException )
 		{
@@ -654,7 +656,8 @@ public abstract class IdTech4Mount : BaseGameMount
 		}
 		foreach ( var surface in mesh.Surfaces )
 		{
-			if ( surface.Weights is not { } weights || Decls.FindMaterial( surface.Material ) is not { IsGui: true } decl || surface.Positions.Length == 0 )
+			var material = x.Skin is null ? surface.Material : ModelSkins.Map( x.Skin, surface.Material );
+			if ( surface.Weights is not { } weights || Decls.FindMaterial( material ) is not { IsGui: true } decl || surface.Positions.Length == 0 )
 				continue;
 			int joint = weights.Where( w => w.Length > 0 ).Select( w => w.MaxBy( y => y.Weight ).Joint ).GroupBy( j => j ).MaxBy( g => g.Count() )?.Key ?? 0;
 			var pose = mesh.Joints[joint].Pose;
@@ -1033,7 +1036,9 @@ public abstract class IdTech4Mount : BaseGameMount
 	/// <summary>The material by a name that a model gives it, or null if nothing's seen of it.</summary>
 	internal Material FindMaterial( string name )
 	{
-		if ( Decls.FindMaterial( name ) is not { IsInvisible: false, IsSky: false } decl || decl.Deform == DeformKind.Particle )
+		// Particles come from a surface with that deform. An unlit one is there only for them, but a lit one (lava, slime, a
+		// body with embers) is seen itself too.
+		if ( Decls.FindMaterial( name ) is not { IsInvisible: false, IsSky: false } decl || decl is { Deform: DeformKind.Particle, IsLit: false } )
 			return null;
 		return BuildMaterial( decl );
 	}

@@ -280,6 +280,7 @@ public sealed class Doom3Entity : Component, IScriptEventHandler
 			saveState?.Restore();
 			// After a load has said which skill, before scripts see the map.
 			Doom3SkillFilter.Apply( this, saveState?.MapSkill ?? Doom3Vitals.Skill );
+			Doom3FloorDrop.Apply( this );
 			Doom3ScriptSystem.Get( Scene )?.StartMap( this );
 			Doom3LevelChange.Get( Scene )?.MapStarted( this );
 		}

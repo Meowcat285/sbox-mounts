@@ -58,7 +58,8 @@ public sealed partial class Doom3Actor
 			// A client who changes level builds it enabled, before it has its head
 			Doom3Actors.Get( Scene )?.Add( this );
 		}
-		hasGravity = Whole( "animate_z" ) == 0;
+		// Resurrection of Evil's targets for its turrets hang where they are: a gravityDir of 0 0 0 (d3xp gamex86.dll 0x100d6127).
+		hasGravity = Whole( "animate_z" ) == 0 && !(Key( "gravityDir" ) is { } gravity && Doom3EntityEvents.Vector( gravity ).IsNearlyZero());
 		pushesWithBody = Whole( "af_push_moveables" ) != 0;
 		if ( IsBig = Whole( "big_monster" ) != 0 )
 			ApplySolid();
