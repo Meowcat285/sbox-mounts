@@ -146,10 +146,10 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		SetUpAttack();
 		SetUpSmoke();
 		SetUpTalk();
-		// hide, teleport and trigger_anim have it wait to be triggered, unseen (0x100be1a0)
-		if ( scenes == 0 && !IsDead )
+		// num_cinematics, hide, teleport and trigger_anim have it wait to be triggered, unseen (0x100be076..0x100be162)
+		if ( !IsDead )
 		{
-			if ( Entity.IsHidden || Whole( "teleport" ) != 0 || !string.IsNullOrEmpty( Key( "trigger_anim" ) ) )
+			if ( scenes > 0 || Entity.IsHidden || Whole( "teleport" ) != 0 || !string.IsNullOrEmpty( Key( "trigger_anim" ) ) )
 				Hide();
 			else
 			{
@@ -205,7 +205,7 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 	/// <param name="system">Which knows who can be seen from where.</param>
 	internal void Think( int now, int previous, Doom3Actors system )
 	{
-		if ( stopped && moveType == MoveType.Dead || !SetUpHost() || Doom3Entity.IsGone( GameObject ) )
+		if ( (stopped || isGrabbed) && moveType == MoveType.Dead || !SetUpHost() || Doom3Entity.IsGone( GameObject ) )
 			return;
 		using var profile = ScopeThink.Start();
 		script.Now = now;
@@ -410,6 +410,23 @@ public sealed partial class Doom3Actor : Component, IDoom3ScriptEvents, IDoom3Ac
 		if ( go.Components.Get<Doom3Actor>( FindMode.EverythingInSelf ) is { } actor )
 			return actor.IsDead;
 		return go.Components.Get<IDamageable>( FindMode.EverythingInSelfAndDescendants ) is { Health: <= 0 };
+	}
+
+	/// <summary>The living player nearest to it, or null.</summary>
+	internal ScriptEntity NearestPlayer()
+	{
+		if ( Doom3Actors.Get( Scene ) is not { } system )
+			return null;
+		GameObject nearest = null;
+		float distance = float.MaxValue;
+		foreach ( var player in system.Players )
+		{
+			if ( !player.IsValid() || player.WorldPosition.DistanceSquared( WorldPosition ) is var away && away >= distance
+				|| player.Components.Get<IDamageable>( FindMode.EverythingInSelfAndDescendants ) is { Health: <= 0 } )
+				continue;
+			(nearest, distance) = (player.GameObject, away);
+		}
+		return system.EntityOf( nearest );
 	}
 
 	/// <summary>0x100bcb80.</summary>

@@ -209,6 +209,53 @@ sealed class ActorModel
 		return nearest;
 	}
 
+	/// <summary>
+	/// The joint that moves the mesh the most where a line first meets it as it's posed now, or null if it misses. For what
+	/// has no bodies of its own to hit: the game's shots meet the drawn mesh.
+	/// </summary>
+	public string JointAlong( SkinnedModelRenderer renderer, Vector3 from, Vector3 direction )
+	{
+		var joints = rig.Mesh.Joints;
+		var places = new Transform[joints.Count];
+		for ( int i = 0; i < places.Length; i++ )
+			if ( !renderer.TryGetBoneTransform( joints[i].Name, out places[i] ) )
+				return null;
+		int nearest = -1;
+		float distance = float.MaxValue;
+		var posed = new List<Vector3>();
+		foreach ( var surface in rig.Mesh.Surfaces )
+		{
+			posed.Clear();
+			for ( int i = 0; i < surface.Positions.Length; i++ )
+			{
+				var at = Vector3.Zero;
+				foreach ( var (joint, weight) in surface.Weights[i] )
+					at += places[joint].PointToWorld( joints[joint].Pose.PointToLocal( surface.Positions[i] ) ) * weight;
+				posed.Add( at );
+			}
+			for ( int i = 0; i < surface.Indices.Length; i += 3 )
+			{
+				var (a, b, c) = (posed[surface.Indices[i]], posed[surface.Indices[i + 1]], posed[surface.Indices[i + 2]]);
+				var (ab, ac) = (b - a, c - a);
+				var across = Vector3.Cross( direction, ac );
+				float size = Vector3.Dot( ab, across );
+				if ( MathF.Abs( size ) < 1e-6f )
+					continue;
+				var toStart = from - a;
+				float u = Vector3.Dot( toStart, across ) / size;
+				var side = Vector3.Cross( toStart, ab );
+				float v = Vector3.Dot( direction, side ) / size;
+				float along = Vector3.Dot( ac, side ) / size;
+				if ( u < 0 || v < 0 || u + v > 1 || along < 0 || along >= distance )
+					continue;
+				distance = along;
+				int corner = u > v && u > 1 - u - v ? 1 : v > 1 - u - v ? 2 : 0;
+				nearest = surface.Weights[surface.Indices[i + corner]].MaxBy( x => x.Weight ).Joint;
+			}
+		}
+		return nearest < 0 ? null : joints[nearest].Name;
+	}
+
 	/// <summary>The vertices that each joint moves the most, from that joint.</summary>
 	static (int Joint, Vector3[] Vertices)[] MovedVertices( Md5Mesh mesh ) => mesh.Surfaces
 		.SelectMany( x => x.Positions.Zip( x.Weights ) )
@@ -401,6 +448,9 @@ sealed class ActorModel
 		GraphBuilder.Node Play( string parameter )
 		{
 			var time = b.Fraction( parameters[parameter] );
+			// The engine blends between neighbors: a space of one place has none, and would leave the reference pose.
+			if ( clips.Count == 1 )
+				return b.TimeControlledClip( clips[0], time );
 			var choice = b.BlendSpace( b.Floor( parameters[parameter] ), false );
 			for ( int i = 0; i < clips.Count; i++ )
 				choice.Add( i, b.TimeControlledClip( clips[i], time ) );

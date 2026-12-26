@@ -106,8 +106,79 @@ public sealed partial class Doom3Actor
 				if ( c.Entity( 0 )?.Handler is Doom3Entity thrown && thrown.IsValid() )
 					ThrowAtEnemy( thrown, c.Float( 1 ) );
 				return true;
+
+			// The box it stands with, wherever that is, not its model's.
+			case "getSize":
+				c.Return( Box.Size );
+				return true;
+			case "getMins":
+				c.Return( Box.Mins );
+				return true;
+			case "getMaxs":
+				c.Return( Box.Maxs );
+				return true;
+
+			// ---- Resurrection of Evil's, by d3xp's gamex86.dll
+			// 0x10010e50
+			case "setDamageCap":
+				damageCap = (int)c.Float( 0 );
+				return true;
+			case "setDamageGroupScale":
+				ScaleZone( c.String( 0 ), c.Float( 1 ) );
+				return true;
+			case "setDamageGroupScaleAll":
+				ScaleZone( null, c.Float( 0 ) );
+				return true;
+			// 0x10014cc0: the first of its joints', 0 for no such group.
+			case "getDamageGroupScale":
+			{
+				var asked = c.String( 0 );
+				c.Return( bodyModel.Mesh.Joints.Select( x => zones.GetValueOrDefault( x.Name ) ).FirstOrDefault( x => asked.Equals( x.Zone, StringComparison.OrdinalIgnoreCase ) ).Scale );
+				return true;
+			}
+			// 0x100d8e90
+			case "avoidObstacles":
+				ignoresObstacles = c.Float( 0 ) != 1;
+				return true;
+			case "startEmitter":
+				StartEmitter( c.String( 0 ), c.String( 1 ), c.String( 2 ) );
+				return true;
+			case "stopEmitter":
+				StopEmitter( c.String( 0 ) );
+				return true;
 		}
 		return false;
+	}
+
+	/// <summary>The particle systems that its script or its animations have going on its joints, by the names that end them again.</summary>
+	readonly Dictionary<string, int> emitters = new( StringComparer.Ordinal );
+
+	/// <summary>
+	/// A particle system on one of its joints until it's stopped (d3xp 0x100d6e40): as in the game an entity of its own, bound
+	/// to the joint and let go from now on. One of the name that's still there goes on as it is.
+	/// </summary>
+	void StartEmitter( string name, string joint, string particle )
+	{
+		if ( Doom3Spawner.Get( Scene ) is not { } spawner || emitters.TryGetValue( name, out int known ) && Doom3EntitySync.Get( Scene )?.EntityOf( known ) is { IsValid: true } )
+			return;
+		if ( !TryGetJointNow( joint, out var at ) )
+			at = WorldTransform;
+		var keys = Doom3Fx.KeysAt( at );
+		keys["classname"] = "func_emitter";
+		keys["model"] = particle;
+		keys["start_off"] = "1";
+		keys["bind"] = Entity.EntityName;
+		keys["bindToJoint"] = joint;
+		if ( spawner.SpawnKeys( Entity, keys, Entity.Game ) is not { } made )
+			return;
+		emitters[name] = made.Number;
+		made.Activate( GameObject );
+	}
+
+	void StopEmitter( string name )
+	{
+		if ( emitters.Remove( name, out int number ) && Doom3EntitySync.Get( Scene )?.EntityOf( number ) is { IsValid: true } made )
+			made.Remove();
 	}
 
 	int JointNumber( string name )

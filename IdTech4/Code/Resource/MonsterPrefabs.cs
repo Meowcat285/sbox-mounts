@@ -20,6 +20,8 @@ sealed class MonsterPrefabLoader( string className ) : ResourceLoader<IdTech4Mou
 		"monster_demon_vulgar", "monster_demon_trite_jump", "monster_demon_d3xp_bruiser", "monster_flying_forgotten",
 		// The guardian and the sabaoth can't be without the seekers and path corners of their maps.
 		"monster_boss_vagary", "monster_boss_cyberdemon",
+		// So can't Resurrection of Evil's helltime hunter (places to appear at), its invulnerability hunter (rods) nor the Maledict.
+		"monster_hunter_berserk",
 	};
 
 	/// <summary>

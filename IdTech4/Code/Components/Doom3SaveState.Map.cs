@@ -153,6 +153,7 @@ public sealed partial class Doom3SaveState
 			["made"] = made,
 			["entities"] = records,
 			["globals"] = new JsonArray( scripts.GlobalParms.Select( x => (JsonNode)x ).ToArray() ),
+			["grabDistance"] = scripts.GrabDistance,
 			["scripts"] = threads,
 			["events"] = scripts.PostedEvents.Write( world ),
 			// The map's objectives and the PDA's mission objective, when they aren't what a map starts with.
@@ -530,6 +531,8 @@ public sealed partial class Doom3SaveState
 				Discard( entities.GetValueOrDefault( number ) );
 			// Before the lights whose colour reads them.
 			scripts.RestoreGlobals( globals );
+			// Not in a save from before the map's script could change it
+			scripts.GrabDistance = (float?)map["grabDistance"] ?? Doom3Weapon.GrabDefaultDistance;
 			foreach ( var (number, entity) in entities )
 				if ( !gone.Contains( number ) )
 					RestoreEntity( sync, spawner, entity, states.GetValueOrDefault( number ) ?? SavedOf( entity, guis ), records.GetValueOrDefault( number ) ?? [] );

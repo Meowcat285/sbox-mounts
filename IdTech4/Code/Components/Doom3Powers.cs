@@ -183,13 +183,16 @@ public sealed class Doom3Powers : GameObjectSystem<Doom3Powers>, IDamageable.IEv
 	/// On the host: every player's powers end now, with helltime's stop sound, as on a level change (the game carries no
 	/// powerup to the next map; dhewm3, erebus1 to erebus2 with berserk on).
 	/// </summary>
-	internal void EndAll()
+	internal void EndAll() => End( -1 );
+
+	/// <summary>On the host: one power ends now for everybody, or all of them by a negative number.</summary>
+	internal void End( int number )
 	{
 		if ( !Networking.IsHost )
 			return;
 		foreach ( var powers in owned.Values )
 			for ( int i = 0; i < powers.Ends.Length; i++ )
-				if ( powers.Ends[i] > 0 )
+				if ( powers.Ends[i] > 0 && (number < 0 || i == number) )
 					powers.Ends[i] = float.Epsilon;
 		UpdateHost();
 	}

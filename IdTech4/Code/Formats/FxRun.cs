@@ -81,7 +81,8 @@ public struct FxRandom
 /// (attachlight never makes one); then its fade. Sound (4, 0x10030ab4), decal (2, 0x10030b46) and shake (5, 0x10030ba6) go
 /// once per start of the fx. Particle (1), model (3) and attachentity (7) (0x10030ef4): the slot's model is made if it has
 /// none, else a trackorigin one is moved; then its fade. Launch (8, 0x100310b0): once, on the server only. Shockwave (9)
-/// isn't in the jump table (0x100311fc, types 0..8) and does nothing.</item>
+/// isn't in the jump table (0x100311fc, types 0..8) and does nothing; in Resurrection of Evil, whose fx alone have any, it
+/// goes as a launch does (d3xp 0x10034e6c).</item>
 /// </list>
 /// <para>The fade (0x1002fe30): with fadeIn or fadeOut (fadeIn wins), frac = (time − actual start) / (that × 1000), at most
 /// 1; the model's parms 0 to 2 become frac (fade in) or 1 − frac, the light's colour that times the action's colour.</para>
@@ -285,7 +286,7 @@ public sealed class FxRun
 					world.PlaceModel( slot, a );
 				Fade( a, held, slot, world, timeMs, actualStart );
 				break;
-			case FxActionType.Launch:
+			case FxActionType.Launch or FxActionType.Shockwave:
 				if ( isClient )
 					held.Launched = true;
 				else if ( !held.Launched )

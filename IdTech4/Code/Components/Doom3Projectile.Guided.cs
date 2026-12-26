@@ -176,7 +176,7 @@ public sealed partial class Doom3Projectile
 		for ( int i = shootable.Count - 1; i >= 0; i-- )
 		{
 			// One that goes off takes others with it
-			if ( i >= shootable.Count || shootable[i] is not { } other || other.Scene != scene || other.exploded )
+			if ( i >= shootable.Count || shootable[i] is not { } other || other.Scene != scene || other.exploded || other.IsCaught )
 				continue;
 			var at = other.WorldPosition;
 			float distance = at.Distance( origin );

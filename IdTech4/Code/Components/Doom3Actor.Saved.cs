@@ -46,6 +46,7 @@ public sealed partial class Doom3Actor
 		if ( walks )
 			KeepWalk( state );
 		KeepAttack( state );
+		KeepBoss( state );
 		// Of a save from before anyone talked, as its keys have it.
 		TalkState = state.Value( "talkState", TalkState );
 		talkTarget = Known( state, "talksTo", talkTarget );
@@ -169,6 +170,25 @@ public sealed partial class Doom3Actor
 		}
 	}
 
+	/// <summary>What its script has changed of how it's hurt and what it has going on it.</summary>
+	void KeepBoss( Doom3StateFields state )
+	{
+		damageCap = state.Value( "damageCap", damageCap + 1 ) - 1;
+		ignoresObstacles = state.Value( "ignoresObstacles", ignoresObstacles );
+		var scales = state.List( "zoneScales", scalesChanged ? zones : null, x => new JsonArray( x.Key, x.Value.Zone, x.Value.Scale ),
+			x => new KeyValuePair<string, (string Zone, float Scale)>( (string)x[0], ((string)x[1], (float)x[2]) ) );
+		var going = state.List( "emitters", emitters.Count > 0 ? emitters : null, x => new JsonArray( x.Key, x.Value ),
+			x => new KeyValuePair<string, int>( (string)x[0], (int)x[1] ) );
+		if ( !state.IsReading )
+			return;
+		scalesChanged = scales is not null;
+		foreach ( var (joint, zone) in scales ?? [] )
+			zones[joint] = zone;
+		emitters.Clear();
+		foreach ( var (name, number) in going ?? [] )
+			emitters[name] = number;
+	}
+
 	/// <summary>An entity that it knows, by its number; null for one that's not there any more.</summary>
 	ScriptEntity Known( Doom3StateFields state, string name, ScriptEntity entity )
 	{
@@ -190,6 +210,8 @@ public sealed partial class Doom3Actor
 		var current = state.Value( "state", script.State );
 		var ideal = state.Value( "idealState", script.IdealState );
 		var waits = state.Value( "waitsFor", script.WaitsFor );
+		// A save from before anything else waited has no other: its thread is held.
+		bool held = !state.Value( "waitsFreely", script.WaitsFor.Length > 0 && !script.IsHeld );
 		var prefix = state.Value( "prefix", script.Prefix );
 		var pain = state.Value( "painAnim", script.PainAnimation );
 		bool allows = state.Value( "allowPain", script.AllowPain );
@@ -199,6 +221,7 @@ public sealed partial class Doom3Actor
 		if ( state.IsReading )
 		{
 			(script.Started, script.State, script.IdealState, script.WaitsFor) = (started, current ?? "", ideal, waits ?? "");
+			script.IsHeld = held;
 			(script.Prefix, script.PainAnimation, script.AllowPain, script.NoPainUntil, script.Now) = (prefix ?? "", pain ?? "", allows, until, now);
 			script.Main.Number = thread;
 		}

@@ -1120,6 +1120,18 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				behavior = damageable;
 				break;
 			}
+			case "idDamagable" when go is not null:
+			{
+				var breakable = go.AddComponent<Doom3Breakable>();
+				breakable.SpawnHealth = PlayerItems.Atoi( value( "health" ) ?? "5" );
+				breakable.Count = PlayerItems.Atoi( value( "count" ) ?? "1" );
+				breakable.Pause = Number( value( "wait" ), 0.1f );
+				breakable.Cycles = Flag( value( "cycle" ) );
+				breakable.States = PlayerItems.Atoi( value( "numstates" ) ?? "1" );
+				breakable.ForcedState = Number( value( "forcestate" ), 0 );
+				behavior = breakable;
+				break;
+			}
 			case "idRotater" when go is not null:
 				behavior = AddRotater( go, value );
 				break;
@@ -1220,6 +1232,21 @@ sealed class MapBuilder( IdTech4Mount mount, string prefix, Proc proc, Collision
 				var fx = go.AddComponent<Doom3Fx>();
 				fx.Fx = value( "fx" );
 				behavior = fx;
+				break;
+			}
+			case "idShockwave":
+			{
+				go ??= Place( entity, false );
+				var wave = go.AddComponent<Doom3Shockwave>();
+				wave.Duration = PlayerItems.Atoi( value( "duration" ) ?? "1000" );
+				wave.StartSize = Number( value( "startsize" ), 8 );
+				wave.EndSize = Number( value( "endsize" ), 512 );
+				wave.Magnitude = Number( value( "magnitude" ), 100 );
+				wave.Height = Number( value( "height" ), 0 );
+				wave.DamageSize = Number( value( "player_damage_size" ), 20 );
+				wave.DamageDef = value( "def_player_damage" );
+				wave.StartsOn = Flag( value( "start_on" ) );
+				behavior = wave;
 				break;
 			}
 			case "idCameraAnim":

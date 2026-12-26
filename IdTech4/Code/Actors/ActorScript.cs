@@ -88,8 +88,11 @@ public sealed class ActorScript
 	public string State { get; set; } = "";
 	public string IdealState { get; set; }
 
-	/// <summary>What <c>waitAction</c> waits for a <c>finishAction</c> of, or empty.</summary>
+	/// <summary>What a <c>finishAction</c> is awaited of (<c>waitAction</c>, <c>setWaitState</c>), or empty.</summary>
 	public string WaitsFor { get; set; } = "";
+
+	/// <summary>Whether its thread stands still until then, which it only does for a <c>waitAction</c> of its own.</summary>
+	public bool IsHeld { get; set; }
 
 	/// <summary>Goes before animations' names, if there's one called that (0x10010860).</summary>
 	public string Prefix { get; set; } = "";
@@ -171,8 +174,9 @@ public sealed class ActorScript
 				WaitsFor = "";
 				runtime.SetFunction( Main.Thread ??= MakeThread(), Entity.ObjectType.FindMethod( next ), Entity );
 			}
-			if ( WaitsFor.Length > 0 )
+			if ( IsHeld && WaitsFor.Length > 0 )
 				return;
+			IsHeld = false;
 			runtime.RunHostThread( Thread );
 		}
 		while ( IdealState is not null && ++changes < MaxStateChanges );
@@ -480,7 +484,17 @@ public sealed class ActorScript
 			case "waitAction":
 				WaitsFor = c.String( 0 );
 				if ( c.Thread == Thread )
+				{
+					IsHeld = true;
 					ScriptRuntime.Halt( c.Thread );
+				}
+				return true;
+			// Resurrection of Evil's (d3xp 0x10010e70, 0x10014d40): whoever asks goes on, and looks itself whether it's over.
+			case "setWaitState":
+				WaitsFor = c.String( 0 );
+				return true;
+			case "getWaitState":
+				c.Return( WaitsFor );
 				return true;
 			// 0x10011c50
 			case "finishAction":

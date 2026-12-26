@@ -78,8 +78,7 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		if ( !Doom3EntitySync.IsAuthority )
 			return null;
 		var className = args.GetValueOrDefault( "classname" ) ?? "";
-		var world = thread?.Owner as Doom3Entity ?? OnlyWorld();
-		var mount = world?.Game ?? Sandbox.Mounting.Directory.GetAll().Select( x => Sandbox.Mounting.Directory.Get( x.Ident ) as IdTech4Mount ).FirstOrDefault( x => x?.CompiledScripts == runtime.Program );
+		var (world, mount) = WhereSpawned( runtime, thread );
 		if ( mount?.Decls.Entities.GetValueOrDefault( className.ToLowerInvariant() ) is null )
 		{
 			runtime.Host.Warning( thread, $"Unknown classname '{className}'." );
@@ -97,6 +96,22 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 		entity.ConstructScriptObject();
 		return entity;
 	}
+
+	/// <summary>The map that a thread spawns into, if there is one, and the game its entityDefs are from.</summary>
+	(Doom3Entity World, IdTech4Mount Mount) WhereSpawned( ScriptRuntime runtime, ScriptThread thread )
+	{
+		var world = thread?.Owner as Doom3Entity ?? OnlyWorld();
+		return (world, world?.Game ?? Sandbox.Mounting.Directory.GetAll().Select( x => Sandbox.Mounting.Directory.Get( x.Ident ) as IdTech4Mount ).FirstOrDefault( x => x?.CompiledScripts == runtime.Program ));
+	}
+
+	/// <summary>
+	/// <c>sys.spawn</c> of a projectile, which isn't an entity of the map's here and is nothing until the script launches it
+	/// (<see cref="Doom3Projectile.Unlaunched"/>); null for any other entityDef.
+	/// </summary>
+	internal ScriptEntity SpawnProjectile( ScriptRuntime runtime, ScriptThread thread, string className ) =>
+		Doom3EntitySync.IsAuthority && WhereSpawned( runtime, thread ).Mount is { } mount
+			&& mount.FindProjectile( className ) is { SpawnClass: "idProjectile" or "idGuidedProjectile" }
+			? Doom3Projectile.Unlaunched( Scene, mount, className ) : null;
 
 	/// <summary>Has the clients build what was just made, unless the engine sends it to them.</summary>
 	internal void Sent( Doom3Entity entity, Dictionary<string, string> keys )
@@ -139,17 +154,20 @@ public sealed class Doom3Spawner : GameObjectSystem<Doom3Spawner>
 	/// On the host: an item of a class made for a player, who takes it at once (an idItem spawned with an <c>owner</c>, base
 	/// gamex86.dll 0x1004a518, is touched by that player). What the player can't take isn't left lying.
 	/// </summary>
-	internal void GiveTo( GameObject player, string className )
+	/// <returns>Whether it's something that all players carry together (<see cref="Doom3Item.Shared"/>), so that they all have it now.</returns>
+	internal bool GiveTo( GameObject player, string className )
 	{
 		var at = player.WorldPosition;
 		var made = SpawnKeys( null, new() { ["classname"] = className, ["origin"] = FormattableString.Invariant( $"{at.x} {at.y} {at.z}" ) } );
 		if ( made is null )
-			return;
+			return false;
 		var item = made.GameObject;
-		if ( item.Components.Get<Doom3Item>() is { } gives )
-			gives.Activate( player );
+		var gives = item.Components.Get<Doom3Item>();
+		bool isShared = gives is { Shared: not Doom3Item.SharedKind.None };
+		gives?.Activate( player );
 		if ( made.IsValid() && !Doom3Entity.IsGone( item ) )
 			made.Remove();
+		return isShared;
 	}
 
 	/// <summary>The only map's worldspawn in the scene, or null if there's none or several.</summary>

@@ -46,7 +46,9 @@ public sealed partial class Doom3Actor
 				c.Return( enemy );
 				return true;
 			case "setEnemy":
-				SetEnemy( c.Entity( 0 ) );
+				// The $player1 that a map's script sets on one of those (map_erebus6_berzerk) is its own scripts' too.
+				SetEnemy( c.Entity( 0 )?.Handler is Doom3PlayerScript && Doom3PlayerScript.IsNearestFor( c.Target ) && c.Thread.Self != c.Target
+					? NearestPlayer() ?? c.Entity( 0 ) : c.Entity( 0 ) );
 				return true;
 			case "clearEnemy":
 				ClearEnemy();
@@ -354,6 +356,15 @@ public sealed partial class Doom3Actor
 			case "jump": SetFlag( "AI_JUMP", true ); break;
 			case "enableeyefocus": movesEyes = true; break;
 			case "disableeyefocus": movesEyes = false; break;
+			// These three are idAI's own events in Resurrection of Evil (d3xp 0x10207018): nothing else that's animated has them.
+			case "start_emitter" when command.Arguments.Count > 2:
+				StartEmitter( argument, command.Arguments[1], command.Arguments[2] );
+				break;
+			case "stop_emitter": StopEmitter( argument ); break;
+			// 0x100cc2c0: at the joint, but bound to the monster itself.
+			case "trigger_fx" when command.Arguments.Count > 1:
+				Doom3Fx.StartFx( Entity, command.Arguments[1], TryGetJointNow( argument, out var joint ) ? joint : WorldTransform );
+				break;
 			default: Doom3FrameCommands.Run( Entity, command ); break;
 		}
 	}

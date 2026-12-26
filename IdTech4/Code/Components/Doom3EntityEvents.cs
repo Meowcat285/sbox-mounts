@@ -35,9 +35,10 @@ static class Doom3EntityEvents
 		{
 			var args = c.Thread.SpawnArgs;
 			args["classname"] = c.String( 0 );
-			var spawned = Doom3Spawner.Get( system.Scene )?.Spawn( runtime, c.Thread, args );
+			var spawner = Doom3Spawner.Get( system.Scene );
+			var spawned = spawner?.SpawnProjectile( runtime, c.Thread, c.String( 0 ) ) ?? spawner?.Spawn( runtime, c.Thread, args )?.Script;
 			args.Clear();
-			c.Return( spawned?.Script );
+			c.Return( spawned );
 		} );
 		// 0x101411f0: the entity's spawnArgs merged into the calling thread's (idDict::Copy, 0x101504f0: what's there already
 		// is kept unless the entity has it). Its spawnArgs are its keys over its entityDef's.
@@ -230,6 +231,14 @@ static class Doom3EntityEvents
 				c.Return( Doom3ScriptSystem.Get( entity.Scene )?.Find( name, go )?.Script );
 				return true;
 			}
+			// Resurrection of Evil's (d3xp 0x10022570): any of its targets, but the one named if there are others.
+			case "randomTarget":
+			{
+				var but = c.String( 0 );
+				bool hasOthers = entity.TargetEntities().Skip( 1 ).Any();
+				c.Return( AnyTarget( entity, x => !hasOthers || !string.Equals( x.EntityName, but, StringComparison.OrdinalIgnoreCase ) ) );
+				return true;
+			}
 			// 0x1001f850: the spawnArg (map key, else the entityDef's), "" when there's none.
 			case "getKey":
 				c.Return( Value( entity, c.String( 0 ) ) ?? "" );
@@ -300,6 +309,10 @@ static class Doom3EntityEvents
 			// RoE's: only names it, and the entity's next activation plays it (dhewm3, erebus1's generators).
 			case "setAnimation" when entity.SpawnClass == "idAnimated":
 				Doom3EntitySync.SetKey( entity, "anim", c.String( 0 ) );
+				return true;
+			// 0x1001fcb0
+			case "setSkin" when go.Components.Get<Doom3Animated>( FindMode.EverythingInSelf ) is { } animated:
+				animated.SetSkin( c.String( 0 ) );
 				return true;
 			// 0x1001cc30: spawnArgs.Set and nothing else.
 			case "setKey":

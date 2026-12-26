@@ -21,9 +21,8 @@ namespace IdTech4;
 /// </para>
 /// <para>
 /// Not done (nothing is drawn or done for them): decals (assumed not to show on the mount's surface
-/// shader with the engine's decals; not tried), the shake's push on physics objects (RadiusPush), shockwave (not in base
-/// gamex86.dll's switch), idTeleporter's teleport, binding to joints of a map's characters (the whole entity is taken, as
-/// elsewhere in the mount), and surfaces of a spectrum other than 0 (a light of another spectrum, such as the teleporter's
+/// shader with the engine's decals; not tried), the shake's push on physics objects (RadiusPush), idTeleporter's
+/// teleport, binding to joints of a map's characters (the whole entity is taken, as elsewhere in the mount), and surfaces of a spectrum other than 0 (a light of another spectrum, such as the teleporter's
 /// <c>lights/spectrumlight</c>, lights nothing here, as on the game's maps). attachlight makes no light, as in the game;
 /// attachentity goes through the model case as in the game (its data names an entity, which is no model file, so nothing
 /// is drawn).
@@ -622,7 +621,8 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoo
 	/// (0x10030ba6): in a Doom 3 map, each machine kicks its own player's view if it's nearer than the shake's distance (a
 	/// strict test of the squares, so a distance of 0 kicks nobody: dhewm3 gave fx/earthquake and fx/hkwalk no view kick);
 	/// with <c>ignoreMaster</c> in multiplayer, not the player it's bound to. Launch (0x100310b0): the projectile from the
-	/// fx entity's origin along its forward axis, on the host. Decals aren't done.
+	/// fx entity's origin along its forward axis, on the host. Shockwave (d3xp 0x10034e6c): an entity of that class there
+	/// (<see cref="Doom3Shockwave"/>), on the host too. Decals aren't done.
 	/// </summary>
 	void IFxWorld.OneShot( int index, FxAction action, bool stale )
 	{
@@ -641,6 +641,13 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoo
 				if ( Doom3EntitySync.IsAuthority && Game is { } mount )
 					Doom3Projectile.Launch( Scene, mount, action.Data, WorldPosition, Rotation.LookAt( WorldRotation.Forward ), 0, 1, 1, null, null );
 				break;
+			case FxActionType.Shockwave:
+			{
+				var keys = KeysAt( new Transform( WorldPosition + action.Offset ) );
+				keys["classname"] = action.Data;
+				Doom3Spawner.Get( Scene )?.SpawnKeys( Entity, keys );
+				break;
+			}
 		}
 	}
 
@@ -737,32 +744,33 @@ public sealed class Doom3Fx : Component, IDoom3Activatable, IDoom3Animated, IDoo
 	/// at the entity, bound to it) calls it: an fx entity spawned with the keys <c>start 1</c> and <c>fx</c>, at the entity's
 	/// origin and axis (the decl's <c>bindto</c> joint's when the entity draws an animated model with it), bound to it unless
 	/// it's the world. It plays once and removes itself 0.1 s after its kill. On the host, through <see cref="Doom3Spawner"/>,
-	/// so every machine builds it and follows it by number.
+	/// so every machine builds it and follows it by number. With <paramref name="at"/> it starts there instead.
 	/// </summary>
-	public static Doom3Entity StartFx( Doom3Entity on, string fx )
+	public static Doom3Entity StartFx( Doom3Entity on, string fx, Transform? at = null )
 	{
 		if ( !Doom3EntitySync.IsAuthority || on is null || !on.IsValid() || string.IsNullOrWhiteSpace( fx ) )
 			return null;
 		var mount = on.Game;
 		var decl = mount?.Decls.FindFx( fx );
-		var position = on.WorldPosition;
-		var rotation = on.WorldRotation;
-		if ( decl?.Joint is { Length: > 0 } joint && on.Components.Get<SkinnedModelRenderer>( FindMode.EverythingInSelfAndDescendants ) is { } skinned
+		var place = at ?? on.WorldTransform;
+		if ( at is null && decl?.Joint is { Length: > 0 } joint && on.Components.Get<SkinnedModelRenderer>( FindMode.EverythingInSelfAndDescendants ) is { } skinned
 			&& skinned.TryGetBoneTransform( joint, out var bone ) )
-			(position, rotation) = (bone.Position, bone.Rotation);
-		var axes = (rotation.Forward, rotation.Left, rotation.Up);
-		var keys = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase )
-		{
-			["classname"] = "func_fx",
-			["start"] = "1",
-			["fx"] = fx,
-			["origin"] = Vec( position ),
-			["rotation"] = $"{Vec( axes.Forward )} {Vec( axes.Left )} {Vec( axes.Up )}",
-		};
+			place = bone;
+		var keys = KeysAt( place );
+		keys["classname"] = "func_fx";
+		keys["start"] = "1";
+		keys["fx"] = fx;
 		if ( !on.IsWorld && on.EntityName is { Length: > 0 } master )
 			keys["bind"] = master;
 		return Doom3Spawner.Get( on.Scene )?.SpawnKeys( on, keys );
 	}
+
+	/// <summary>The keys of an entity to be spawned that say where it is and how it's turned.</summary>
+	internal static Dictionary<string, string> KeysAt( Transform at ) => new( StringComparer.OrdinalIgnoreCase )
+	{
+		["origin"] = Vec( at.Position ),
+		["rotation"] = $"{Vec( at.Rotation.Forward )} {Vec( at.Rotation.Left )} {Vec( at.Rotation.Up )}",
+	};
 
 	static string Vec( Vector3 v ) => FormattableString.Invariant( $"{v.x} {v.y} {v.z}" );
 }

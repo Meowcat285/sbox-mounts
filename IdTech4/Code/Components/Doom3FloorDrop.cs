@@ -32,6 +32,9 @@ static class Doom3FloorDrop
 	/// <summary>Less than this is no way down any more. The game's traces stop a quarter of a unit before what they meet.</summary>
 	const float Still = 0.05f;
 
+	/// <summary>How deep one can be in a surface without being taken to start in it.</summary>
+	const float Margin = 0.25f;
+
 	/// <summary>How many frames one falls at most before it's left where the map has it: there's no floor.</summary>
 	const int MaxFrames = 64;
 
@@ -96,7 +99,7 @@ static class Doom3FloorDrop
 		{
 			var at = entity.WorldPosition;
 			var trace = entity.Scene.Trace.Body( body, at + Vector3.Down * Step ).IgnoreGameObjectHierarchy( entity.GameObject ).WithoutTags( fallsPast ).Run();
-			if ( falling.IsNew && trace.StartedSolid )
+			if ( falling.IsNew && (trace.StartedSolid || IsInSurface( entity )) )
 				return false;
 			falling.IsNew = false;
 			if ( at.z - trace.EndPosition.z < Still )
@@ -109,6 +112,40 @@ static class Doom3FloorDrop
 			foreach ( var collider in off )
 				collider.Enabled = false;
 		}
+	}
+
+	/// <summary>
+	/// Whether an edge of its body goes through a surface. A surface of triangles is something solid for the game's test of
+	/// where one starts, whichever side the body's middle is on, but a sweep that starts across one doesn't say so.
+	/// </summary>
+	static bool IsInSurface( Doom3Entity entity )
+	{
+		foreach ( var collider in entity.Components.GetAll<ModelCollider>( FindMode.EnabledInSelf ) )
+		{
+			if ( collider.Model?.Physics is not { } physics )
+				continue;
+			var world = collider.WorldTransform;
+			foreach ( var hull in physics.Parts.SelectMany( x => x.Hulls ) )
+			{
+				// A little smaller, so that what lies on a floor isn't in it.
+				var center = hull.Bounds.Center;
+				var size = hull.Bounds.Size;
+				var smaller = new Vector3( Inner( size.x ), Inner( size.y ), Inner( size.z ) );
+				foreach ( var edge in hull.GetLines() )
+				{
+					var a = world.PointToWorld( center + (edge.Start - center) * smaller );
+					var b = world.PointToWorld( center + (edge.End - center) * smaller );
+					// A triangle is only met from its front.
+					if ( Meets( a, b ) || Meets( b, a ) )
+						return true;
+				}
+			}
+		}
+		return false;
+
+		static float Inner( float size ) => size > Margin * 4 ? 1 - Margin * 2 / size : 0.5f;
+		bool Meets( Vector3 from, Vector3 to ) =>
+			entity.Scene.Trace.Ray( from, to ).IgnoreGameObjectHierarchy( entity.GameObject ).WithoutTags( fallsPast ).Run().Hit;
 	}
 
 	static void DropItem( Doom3Entity item )

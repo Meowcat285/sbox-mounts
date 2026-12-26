@@ -100,7 +100,11 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 		var figure = Host.Decls.Figures.GetValueOrDefault( actorFigure.Figure ?? "" )
 			?? Host.Decls.Figures.Values.FirstOrDefault( x => decls.Any( y => y.Name == x.Model ) );
 		if ( figure is null )
+		{
+			if ( isActor )
+				AddMeshHitboxes( builder, mesh );
 			return;
+		}
 
 		// Bodies are told by where joints are in a pose of their own.
 		var decl = actorFigure.Model ?? decls.First( x => x.Name == figure.Model );
@@ -186,6 +190,39 @@ sealed class SkinnedModelLoader( string path, ModelSkins skins, IReadOnlyList<Mo
 
 		// A rotation that has Z pointing somewhere.
 		static Rotation Facing( Vector3 up ) => Rotation.FromToRotation( Vector3.Up, up );
+	}
+
+	/// <summary>
+	/// What's hit of an actor without a figure: the game's shots meet the drawn mesh wherever its animation has it, which is
+	/// far from the box it stands with for the Maledict (dhewm3: its origin stays 1000 units under it as it flies). Here each
+	/// joint has a box round the vertices that it moves the most.
+	/// </summary>
+	void AddMeshHitboxes( ModelBuilder builder, Md5Mesh mesh )
+	{
+		var points = new Dictionary<int, List<Vector3>>();
+		foreach ( var surface in mesh.Surfaces )
+		{
+			if ( surface.Weights is null || Host.Decls.FindMaterial( surface.Material ) is not { IsInvisible: false } )
+				continue;
+			for ( int i = 0; i < surface.Positions.Length; i++ )
+			{
+				if ( surface.Weights[i].Length == 0 )
+					continue;
+				int joint = surface.Weights[i].MaxBy( x => x.Weight ).Joint;
+				if ( !points.TryGetValue( joint, out var moved ) )
+					points[joint] = moved = [];
+				moved.Add( mesh.Joints[joint].Pose.PointToLocal( surface.Positions[i] ) );
+			}
+		}
+		if ( points.Count == 0 )
+			return;
+		var hitboxes = builder.AddHitboxSet();
+		var (surfaces, mostly) = BodySurfaces( mesh, points.Keys.ToHashSet() );
+		foreach ( var (joint, moved) in points )
+		{
+			var name = mesh.Joints[joint].Name;
+			hitboxes.AddBox( name, name, BBox.FromPoints( moved ) ).WithSurface( surfaces.GetValueOrDefault( joint, mostly ) );
+		}
 	}
 
 	/// <summary>

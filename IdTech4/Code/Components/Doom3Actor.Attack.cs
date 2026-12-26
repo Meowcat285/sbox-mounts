@@ -167,7 +167,7 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>The box that somebody stops others with: a player's is as wide and high as their controller.</summary>
-	static BBox BoundsOf( GameObject go )
+	internal static BBox BoundsOf( GameObject go )
 	{
 		if ( go.Components.Get<Doom3Actor>( FindMode.EverythingInSelf ) is { } actor )
 			return actor.Bounds;
@@ -176,7 +176,8 @@ public sealed partial class Doom3Actor
 		return go.GetBounds();
 	}
 
-	static bool IsPartOf( GameObject part, GameObject whole ) => part.IsValid() && whole.IsValid() && (part == whole || part.IsDescendant( whole ));
+	/// <summary>Whether what a trace met is somebody: an actor's collider is on a child of it, where a body gives its own object.</summary>
+	internal static bool IsPartOf( GameObject part, GameObject whole ) => part.IsValid() && whole.IsValid() && part.IsAncestor( whole );
 
 	static float AngleBetween( float a, float b ) => new Angles( 0, a - b, 0 ).Normal.yaw;
 

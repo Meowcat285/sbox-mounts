@@ -12,6 +12,18 @@ public sealed partial class Doom3Actor
 	/// <summary>The damage zone of each joint that's in one, and what a hit there is multiplied by (0x10014ca0).</summary>
 	readonly Dictionary<string, (string Zone, float Scale)> zones = new( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>Whether its script has changed what those are multiplied by, which a save then has to keep.</summary>
+	bool scalesChanged;
+
+	/// <summary>
+	/// What no hit takes its health below, or -1 for none (<c>setDamageCap</c>, d3xp 0x10010e50): a boss' script has it come
+	/// to its next phase by that, however hard it's hit.
+	/// </summary>
+	int damageCap = -1;
+
+	/// <summary>How much of the hit being dealt the cap held off. It's felt all the same.</summary>
+	int heldOff;
+
 	/// <summary>Its health, which goes below 0 where the NPC's doesn't.</summary>
 	int health;
 	int painThreshold, painDelay, painDebounce;
@@ -40,10 +52,27 @@ public sealed partial class Doom3Actor
 	}
 
 	/// <summary>
+	/// What hits on a zone's joints are multiplied by from now on (d3xp 0x10014c30), or on every joint, in a zone or not
+	/// (0x10014c90).
+	/// </summary>
+	void ScaleZone( string zone, float scale )
+	{
+		scalesChanged = true;
+		foreach ( var joint in bodyModel.Mesh.Joints )
+		{
+			var had = zones.GetValueOrDefault( joint.Name, ("", 1) );
+			if ( zone is null || had.Zone.Equals( zone, StringComparison.OrdinalIgnoreCase ) )
+				zones[joint.Name] = (had.Zone, scale);
+		}
+	}
+
+	/// <summary>
 	/// Where a hit was. The game goes by the joint of the mesh there, not by the figure's body: dhewm3 has a pistol's hit on
 	/// a maintenance zombie's head at an eyelid's joint, and that head's body is on the neck, which is in no zone. A head
 	/// that's a model of its own is hit through the body's figure, which has one for it. A bullet that a client reports comes
-	/// without its hitbox, but with its bone. What only has its box is hit at the nearest point of its mesh.
+	/// without its hitbox, but with its bone. What has no figure is hit where the shot goes on to meet its mesh, else at
+	/// the nearest point of that. Splash and the like have no joint, so no zone (dhewm3: the berserk hunter's scales of 0
+	/// don't lessen what comes without one).
 	/// </summary>
 	(string Zone, float Scale) ZoneOf( in DamageInfo info )
 	{
@@ -51,8 +80,13 @@ public sealed partial class Doom3Actor
 		var bones = Renderer.Model.Bones.AllBones;
 		if ( joint is null && info.ImpulseOnDeath is { } hit && hit.Bone >= 0 && hit.Bone < bones.Count )
 			joint = bones[hit.Bone].Name;
-		if ( zones.Count == 0 || joint is null && info.ImpulseOnDeath is null )
+		bool isAimed = info.ImpulseOnDeath is not null || info.Tags.Has( "projectile" ) || info.Tags.Has( "melee" ) && Doom3Entity.PlayerOf( info.Attacker ).IsValid();
+		if ( zones.Count == 0 || joint is null && !isAimed )
 			return ("", 1);
+		var direction = (info.Position - info.Origin).Normal;
+		bool hasFigure = Renderer.Model.Physics is { Parts.Count: > 0 };
+		if ( !hasFigure && !direction.IsNearZeroLength && bodyModel.JointAlong( Renderer, info.Position, direction ) is { } met )
+			return zones.GetValueOrDefault( met, ("", 1) );
 		bool isOwnHead = headModel is not null && joint is not null && zones.TryGetValue( joint, out var known ) && known.Zone.Equals( "head", StringComparison.OrdinalIgnoreCase );
 		if ( !isOwnHead )
 			joint = bodyModel.JointAt( Renderer, info.Position, joint ) ?? joint;
@@ -67,7 +101,8 @@ public sealed partial class Doom3Actor
 	{
 		if ( !SetUpHost() )
 			return;
-		if ( !takesDamage || IsDead || Whole( "finalBoss" ) != 0 && !HurtsBoss( e.DamageInfo ) )
+		heldOff = 0;
+		if ( !takesDamage || IsDead || Whole( "finalBoss" ) != 0 && !HurtsBoss( e.DamageInfo ) || IsOwnAsteroid( e.DamageInfo ) )
 		{
 			e.Cancelled = true;
 			return;
@@ -83,13 +118,24 @@ public sealed partial class Doom3Actor
 			amount = (amount + 1) / 2;
 		if ( amount <= 0 )
 			e.Cancelled = true;
+		// 0x100155e8 in d3xp
+		if ( damageCap >= 0 && health - amount < damageCap )
+		{
+			int taken = Math.Max( health - damageCap, 0 );
+			(heldOff, amount) = (amount - taken, taken);
+		}
 		e.AcceptedDamage = amount;
 	}
+
+	/// <summary>The Maledict isn't hurt by the asteroids it has fall (d3xp 0x1001546b).</summary>
+	bool IsOwnAsteroid( in DamageInfo info ) => Doom3Damage.Of( info )?.Name?.ToLowerInvariant() is "damage_maledict_asteroid" or "damage_maledict_asteroid_splash"
+		&& "monster_boss_d3xp_maledict".Equals( Key( "classname" ), StringComparison.OrdinalIgnoreCase );
 
 	internal void Damaged( Component.IDamageable.DamageEvent e )
 	{
 		if ( script is null )
 			return;
+		int felt = (int)e.AcceptedDamage + heldOff;
 		health -= (int)e.AcceptedDamage;
 		if ( health <= 0 )
 		{
@@ -99,7 +145,7 @@ public sealed partial class Doom3Actor
 		script.Now = Scripts.EventTime;
 		if ( !script.Started )
 			Construct();
-		bool hurts = Pain( (int)e.AcceptedDamage, ZoneOf( e.DamageInfo ).Zone );
+		bool hurts = Pain( felt, ZoneOf( e.DamageInfo ).Zone );
 		SetFlag( painField, hurts );
 		SetFlag( "AI_DAMAGE", true );
 		nextBlink = script.Now;
@@ -268,6 +314,41 @@ public sealed partial class Doom3Actor
 		health = 0;
 		npc.Health = 0;
 	}
+
+	/// <summary>Whether a grabber took it and hasn't let go yet, on the host: until then its script does nothing about its death.</summary>
+	bool isGrabbed;
+
+	/// <summary>
+	/// Whether Resurrection of Evil's grabber takes it: only a living one that thinks, whose class after its first eight
+	/// letters is one of these (d3xp 0x1004bd20), without the <c>noGrab</c> key.
+	/// </summary>
+	internal bool CanBeGrabbed
+	{
+		get
+		{
+			const int prefix = 8;
+			if ( IsDead || IsDormant || Whole( "noGrab" ) != 0 || Key( "classname" ) is not { Length: > prefix } name )
+				return false;
+			var kind = name.AsSpan( prefix );
+			const StringComparison any = StringComparison.OrdinalIgnoreCase;
+			return kind.StartsWith( "flying_lostsoul", any ) || kind.StartsWith( "demon_trite", any )
+				|| kind.Equals( "flying_forgotten", any ) || kind.Equals( "demon_cherub", any ) || kind.Equals( "demon_tick", any );
+		}
+	}
+
+	/// <summary>A grabber takes it, on the host: it dies by its holder's hand. Gives whether it did (see <see cref="Doom3Weapon"/>'s remarks).</summary>
+	internal bool Grab( GameObject by, GameObject weapon )
+	{
+		if ( !SetUpHost() || Monster is not { } npc )
+			return false;
+		const float suicide = 9999;
+		using ( Doom3Damage.Using( Entity.Game.FindDamage( "damage_suicide" ) ) )
+			((Component.IDamageable)npc).OnDamage( new DamageInfo( suicide, by, weapon ) { Position = WorldPosition } );
+		return isGrabbed = IsDead;
+	}
+
+	/// <summary>The grabber lets it go, on the host.</summary>
+	internal void LetGo() => isGrabbed = false;
 
 	/// <summary>Whether it's dead without a ragdoll: it stays as it was, and nothing touches it any more.</summary>
 	[Sync( SyncFlags.FromHost ), Change( nameof( ApplyStill ) )] internal bool IsStill { get; private set; }

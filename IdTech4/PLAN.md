@@ -6576,6 +6576,147 @@ The campaigns were made for one player. These rules say what the mount does with
 - **Fallback if the AI natives turn out too large:** simple per-class `BaseNpc` behaviour first, real scripts later.
 - **Verify** against dhewm3 reference behaviour (black box) on a few encounters.
 
+### Package 5g2: Resurrection of Evil's hunters, the Maledict, the grabber on monsters (2026-12-25; committed)
+
+The helltime, invulnerability and berserk hunters and the Maledict fight from the maps' own triggers to what follows their deaths, alone and with a client.
+The grabber takes the monsters the game lets it take and catches projectiles.
+Rocks that begin inside the ground stay there.
+On the way, older faults in cutscenes, skins, animations and hits came up. Their fixes change other maps too (see Changes in play).
+
+#### In the original
+
+Read from d3xp's gamex86.dll unless marked as base or run (dhewm3).
+
+- **Damage** 0x100152b0: a `finalBoss` is hurt only by `projectile_helltime_killer` (0x100153b3). The Maledict isn't hurt by `damage_maledict_asteroid` and `_splash` (0x1001546b), but is by `_catch`. `setDamageCap` 0x10010e50, applied at 0x100155e8.
+- **Zones**: `setDamageGroupScale` 0x10014c30, `...All` 0x10014c90, `getDamageGroupScale` 0x10014cc0. Run: chaingun at the berserk hunter's heart in berserk 600 a hit, elsewhere 0.
+- **Other natives**: `setWaitState` 0x10010e70, `getWaitState` 0x10014d40 (nobody is held), `waitAction` 0x100d85b0 (only the calling thread waits), `avoidObstacles` 0x100d8e90, `randomTarget` 0x10022570, `startEmitter` 0x100d6e40, `stopEmitter` 0x100d7280, `stopHelltime` 0x10084350, `enableWeapon` 0x100841b0, `disableWeapon` 0x10084250, `giveInventoryItem` 0x1008a110, `selectWeapon` 0x10077860, `VecToOrthoBasisAngles` 0x1015ca50, `setSkin` 0x1001fcb0, projectile create 0x100a0710 and launch 0x1009c710, guided `setEnemy` 0x1009e550, `grabberGrabDistance` 0x100b53c0.
+- **Frame commands** `start_emitter`, `stop_emitter`, `trigger_fx` (0x100e9f07, 0x100e9f88, 0x100ea04f) are events of idAI only.
+- **Path tests** (PredictPath 0x100e11a0): a wall slid along is in the way (0x100e15d8).
+- **idShockwave** 0x1005e7b0, 0x1005e890, and fx action 9 at 0x10034e6c. **idDamagable** about 0x1005fefa, 0x1005ff40, 0x10060250.
+- **Killer ball**: passes everything until it's caught (0x1009d4e9).
+- **Grabber** 0x1004d4bd to 0x1004d5f5: nearer than 96, slower than 1500, not `noGrab` (0x100316f2). Living monsters only of the classes at 0x1004bd20: lost soul, trite, forgotten, cherub, tick. Catching 0x100a0520, throwing 0x1004c0f1. Run: a ball is at 72 units after 0.25 s and leaves with its speed plus 1000. An imp's fireball does 150, a revenant's rocket 250.
+- **Characters of a scene**: `num_cinematics`, `hide`, `teleport` and `trigger_anim` hide one until it's triggered (base 0x100be076 to 0x100be162).
+- **Cameras**: the extension is always replaced by `md5camera` (0x1001f11d).
+- **Moveables** in something solid stay (base 0x1012b708).
+- **Run**: whole fights with all three hunters and the Maledict, erebus1's introduction, hell's ending. Phases, attacks and times are the reference for "Checked".
+
+#### What was built
+
+- `ScriptRuntime.Natives.cs`, `Doom3Actor.Bosses.cs`, `Doom3EntityEvents.cs`, `Doom3PlayerScript.cs`, `Doom3Spawner.cs`, `Doom3Powers.cs`, `ActorScript.cs`: the natives above.
+- `Doom3Actor.Damage.cs`, `ActorModel.cs`, `SkinnedModelLoader.cs`: caps, zone scales, and hits on monsters without a figure (hunters, Maledict) by their posed mesh.
+- `Doom3Shockwave.cs`, `Doom3Breakable.cs` (new; `func_damagable`: phobos2's rods), `Doom3Fx.cs`, `FxRun.cs`, `MapLoader.cs`.
+- `Doom3Projectile.Caught.cs` (new), `Doom3Weapon.Grabber.cs`, `Doom3Projectile.cs`, `.Guided.cs`: catching, holding and throwing.
+- `ModelSkins.cs`, `Decls.cs`: skins that only scripts, frame commands or `skin_*` keys name.
+- `Doom3Actor.Saved.cs`, `Doom3SaveState.Map.cs`: caps, scales, emitters, waits and the grabber's reach are saved.
+- `Doom3FloorDrop.cs`: whether a thing begins in a surface.
+- `MonsterPrefabs.cs`: the berserk hunter is in the spawn menu. The other three need their maps (named places, rods, `$hell_spot`), so they aren't.
+
+**Where the game's rules were mapped onto s&box's:**
+- `$player1` is the nearest living player in the bosses' scripts and in map_erebus6_berzerk.
+- Map scripts' gives and weapon choices go to every player, each with their own. What all carry together is given once.
+- A grabbed monster dies as it's taken, not as it's let go: the engine's NPC is over once it's a ragdoll. Its death script waits until then.
+- All parts of a held ragdoll are moved alike.
+- Shots that enter a monster without a figure use the joint that moves the mesh most there. Its hitboxes are one box a joint.
+- `toggleBloom` and `setBloomParms` answer and draw nothing: that needs a shader.
+- Cutscenes run without a view, as decided. Everybody can walk about and be hurt in them.
+
+#### Defects found and fixed
+
+All are older than this package.
+
+- **Scene characters were played at map load** instead of when triggered: 37 of them (hell's ending without its Maledict).
+- **71 long cutscene animations had no length**, so they never played nor triggered what follows (phobos2 gave no artifact and opened no doors).
+- **102 cameras named `.camera` had no length**, so whole introductions ran at once.
+- **A model with a single animation stood in its bind pose** (the marine with the launcher in hell's ending).
+- **Skins named only by scripts didn't show**: the berserk hunter never looked berserk, the invulnerability hunter's shell never came.
+- **Monsters without a figure** ignored damage zones and could be missed: the Maledict couldn't be hit.
+- **`IsDescendant` was used the wrong way round**: the host refused to grab any living monster, and monsters didn't see each other as targets of melee and charge.
+- **moveable_caverock1_4 on hell** sank by 71 units.
+- `noGrab` wasn't read.
+
+#### Changes in play, not only for these bosses
+
+- mars_city1: the player waits about 91 s for the reception scene, as its cameras take their time now. erebus1's introduction takes 167.5 s. phobos2's McNeil scene has 11 such cameras.
+- Scene characters on mars_city1, enpro, admin, cpu, mc_underground, caverns2, delta4, erebus1, erebus5, hell and phobos2 are unseen until triggered.
+- Models with one animation play it. Longer cutscene animations of players play and trigger their targets.
+- Zombies and others wear the skins that their keys and scripts name.
+- Monsters hit each other in melee when they fight among themselves. Scripts' tests of a dodge or a step count a wall that would be slid along.
+- About 105 things with `noGrab` can't be grabbed. Projectiles can.
+- `func_damagable` can be broken on alphalabs2 too. recycling1's one isn't solid.
+- What map scripts give and select reaches all players, not only the host.
+- 8 loose things on erebus1 that differed from dhewm3 are 3 now, on hell 2 are 1.
+
+#### Checked
+
+**On the final code:**
+- Build with `--no-incremental`: 0 errors, 79 CS1573 warnings, no shader file changed.
+- With a client on all four fights, each started by the client walking into the map's trigger:
+  - erebus6: the client died, came back, left and joined again during the fight, and saw the right skins. The host finished the hunter **by script damage**. Both got the artifact and were moved. In a run before the change to gives, the client killed it with its chaingun.
+  - erebus2: the client killed the hunter with balls it caught (22 each). Both got the artifact.
+  - phobos2: the client worked the three consoles and broke the three rods with rockets. The hunter's own health was taken **by script damage**. Both were moved and got the artifact.
+  - hell: the client fought with rockets through the first stage. Killed **by script damage**. 33 appearances and disappearances of the ending came within 0.1 s on both machines (the ending was started by its relay).
+- A client grabbed, held and threw a trite and a forgotten, and killed an imp with its own fireball.
+- Alone: erebus2's fight won with caught balls and erebus6's through several phases, both walked into, pictures looked at for erebus2. hell for 86 s with rockets.
+- A save in berserk comes back in berserk with its skin and ends in time. A save in the middle of hell's ending goes on to its end.
+- The scenes after the three hunters' deaths, by pictures through their cameras (the relays were triggered by hand).
+- mars_city1's introduction: 55.0 s between two of its characters, 55.03 in dhewm3. erebus1's: its characters leave at 110.6 and it ends at 167.5 s, as in dhewm3.
+- Triggered by hand, the scene characters of enpro, admin, cpu, mc_underground, caverns2 and erebus5 appear and move. By the map files every hidden scene character but one (`erebus1_cinematic_imp_1`) has something that triggers it. That's from their targets and scripts, not played.
+- The cyberdemon's start on hellhole and the vagary's on alphalabs4 (triggered by hand).
+- Flatgrass without Doom 3 content: no log lines of ours. Mounting takes 0.46 s and 0.41 s.
+- Performance, hell's fight: 3.2 to 4.8 ms of processor time a frame, 99th percentile 5 to 14 ms. Two single frames of 208 and 100 ms.
+- No graphics error in any run.
+
+**Before the last fixes (scene characters, single animations, skins, gives), not run again since:**
+- Whole kills with real weapons, alone: berserk hunter by chaingun, Maledict by rockets (170 each). Invulnerability hunter by rockets in stages 2, 3 and at the end, one step **by script damage**.
+- The attacks, phases, times and damage of the four against dhewm3: the same but for random choices. hell's ending cameras within 20 ms.
+- Saves: helltime hunter in three phases, invulnerability hunter in two, Maledict in two, berserk hunter in the other three. The checkpoints before erebus2, phobos2 and hell by changing the level.
+- The grabber alone: forgotten, trite, cherub, lost soul, fireball, rocket, props, `noGrab` things.
+- The drop against dhewm3 on 12 maps: none worse.
+- A vulgar, bruiser and forgotten, the three artifact powers and the berserk hunter from the spawn menu on flatgrass. alphalabs2's `func_damagable`. mars_city1's airlock.
+- Pictures of phobos2's and hell's fights beside dhewm3's. The skins were in for these.
+- Performance on erebus6 4.69 ms (99th percentile 15.4), erebus2 9.24 (19.7), phobos2 6.33 (12.9).
+
+**Frame times with a client**, measured while a game of the user's ran on the same graphics card: host 4 to 12 ms, client 15 to 25 ms, on hell 22 to 46. The client waited for the graphics card; the mount's own update was below 1 ms.
+
+#### Not checked, assumptions
+
+- Two clients at once: a game of the user's was running.
+- phobos2's McNeil scene, and most of the maps whose long cutscene animations play now (hellknight on delta4 among them).
+- A checkpoint before erebus6's fight.
+- Ticks weren't grabbed.
+- A monster dies when taken. A lost soul dies at once instead of after half a second. A held projectile isn't hurt by explosions. Bodies that still move aren't taken.
+- A caught killer ball goes after 10 s. Whether a ball passes everything isn't saved.
+- `hideWhenBroken` isn't read; no map uses it.
+
+#### Open defects
+
+- hell's ending: the artifact's glow is missing in the hand and the skull's smoke is too high. `bindToJoint` on animated scenery takes the whole entity (`MapLoader.Bind`).
+- hell's sky is black (`idPortalSky`). The invulnerability hunter's white glow is missing (`deform particle`). The light in erebus2's portal is whiter than dhewm3's. Fire on hell is browner.
+- erebus2: moveable_pickaxe_3 and moveable_jackhammer_1 are thrown about, at up to 9900 units a second, by small monsters that walk into them against a wall. No code of the mount sets that speed; the engine's push does. Not in this package's code. Not compared with the code before it.
+- Single long frames on hell (100 to 621 ms) in a fight. They came with attacks used for the first time, so probably loading. Not profiled.
+- `Doom3Projectile.IsAttacker` has the same reversed `IsDescendant`. No effect was seen; left alone.
+- A client's "focus" on a screen is refused if the host sees the client more than 144 units away, and isn't asked again until the client looks away. Seen only after teleports.
+- A player who joins after an artifact was given doesn't get it.
+- Natives still missing: `setGravity` (dead code in erebus2's script) and `setPowerupTime` (d3xp 0x10091b10, the suit on erebus5).
+
+#### Put to the user
+
+- mars_city1 now makes the player wait about 91 s and erebus1 167.5 s, without a view of the scene until Phase 6. Is that right for now, or should such scenes be cut short until then?
+- Bosses can be shot in their introductions, as players aren't held: 2300 to 2600 off the berserk hunter, 1500 off the invulnerability hunter. Leave it until Phase 6?
+- The helltime scene's forgotten hurts players during it. Same question.
+- A player who comes back or joins during a fight starts at the map's start. erebus6 and phobos2 bring everybody along after the fight, hell doesn't.
+
+#### For later packages
+
+- Cutscenes: joints of animated scenery as parents (above), bloom, holding players and monsters.
+- `deform particle` and `idPortalSky`, both listed already.
+- erebus5: `setPowerupTime`.
+
+**Review by the main session:** read the whole diff and built it (0 errors, 79 warnings); no shader changed, no test process and no file of the tests was left in the game's folder. Nothing was sent back.
+Two small things go to 5h: `IsAttacker` above, and `Doom3Weapon.HostGrab`, which adds a ragdoll's parts without clearing those of one that was destroyed in the grip.
+Until the user answers, the scenes keep the original's length and bosses can be hurt in their introductions.
+It ran nothing in the game: the results are the subagent's.
+
 ### Package 5g1b: Maya models (2026-12-25; committed)
 
 Resurrection of Evil's 41 Maya models (`.ma`) are read. They are drawn, solid and walked on like the others. The Maledict's arena on hell has its ground.
@@ -7761,7 +7902,7 @@ Run as Phases 1 to 4: I plan and review, one Opus subagent per package writes an
    - **5d2, the rest (done 2026-12-24):** flyers (cacodemon, lost soul, cherub), archviles, turrets.
 5. **5e, characters (done 2026-12-24).** `character` with heads, talking, triggers and names on the HUD; the sentry bot; followers; the scientist of alphalabs2.
 6. **5f, base bosses (done 2026-12-24).** Vagary (with hulls and masses for map-model moveables, package 4c's open defect), Guardian and seekers, Sabaoth, Cyberdemon.
-7. **5g, Resurrection of Evil's** (split: 5g1, the ordinary monsters, done 2026-12-25; 5g1b, Maya models, done 2026-12-25; 5g2, hunters, Maledict, grabber). Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
+7. **5g, Resurrection of Evil's** (split: 5g1, the ordinary monsters, done 2026-12-25; 5g1b, Maya models, done 2026-12-25; 5g2, hunters, Maledict, grabber, done 2026-12-25). Vulgar, forgotten, bruiser, hunters, Maledict, turrets, `monster_damage`, the grabber on monsters, all with facts from d3xp's dll. The bosses' `$player1.getOrigin()` override (nearest living player) goes in with the first boss that needs it.
 8. **5h, a sweep.** Every campaign map run with its monsters awake: script errors, unanswered natives, frame time, what's stuck.
 
 5d to 5g may be split once 5c shows how much of each class the shared natives cover.

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using IdTech4.Formats;
 
 namespace IdTech4;
@@ -11,11 +12,21 @@ sealed class ModelSkins
 	const string AnyMaterial = "*";
 
 	readonly Dictionary<string, List<SkinDecl>> byModel = [];
+
+	/// <summary>Those that scripts name in full, such as a hunter's while it can be hurt. They don't say for which model.</summary>
+	readonly HashSet<SkinDecl> byScripts = [];
 	readonly Decls decls;
 
-	public ModelSkins( Decls decls )
+	/// <param name="decls">What the game declares.</param>
+	/// <param name="scripts">The text of the game's scripts.</param>
+	public ModelSkins( Decls decls, IEnumerable<string> scripts )
 	{
 		this.decls = decls;
+
+		foreach ( var script in scripts )
+			foreach ( Match match in Regex.Matches( script, "\"(skins[/\\\\][^\"\n]+)\"", RegexOptions.IgnoreCase ) )
+				if ( decls.Skins.TryGetValue( DeclName.Normalize( match.Groups[1].Value ), out var named ) )
+					byScripts.Add( named );
 
 		foreach ( var skin in decls.Skins.Values )
 		{
@@ -27,6 +38,8 @@ sealed class ModelSkins
 		{
 			var (mesh, skin, _, _) = decls.Resolve( model );
 			AddByName( mesh, skin );
+			foreach ( var worn in decls.CommandsOf( model ).Where( x => x.Command == "skin" && x.Arguments.Count > 0 ) )
+				AddByName( mesh, worn.Arguments[0] );
 		}
 
 		foreach ( var entity in decls.Entities.Values )
@@ -36,6 +49,9 @@ sealed class ModelSkins
 				continue;
 			var path = decls.Models.TryGetValue( model.ToLowerInvariant(), out var declared ) ? decls.Resolve( declared ).Mesh : GameFiles.Normalize( model );
 			AddByName( path, decls.ValueOf( entity, "skin" ) );
+			// What it wears once it's dead or gibbed, and whatever its script reads from its keys.
+			foreach ( var key in decls.KeysOf( entity ).Where( x => x.StartsWith( "skin_", StringComparison.OrdinalIgnoreCase ) ) )
+				AddByName( path, decls.ValueOf( entity, key ) );
 		}
 
 		// Weapons' scripts give their models the skins that they name with "skin_", such as the rocket launcher's for how
@@ -78,7 +94,8 @@ sealed class ModelSkins
 
 	/// <summary>The skins that change any of a model's materials.</summary>
 	public IReadOnlyList<SkinDecl> Find( string path, IReadOnlyList<string> materials ) =>
-		byModel.TryGetValue( path, out var skins ) ? skins.Where( x => materials.Any( y => Map( x, y ) != y ) ).OrderBy( x => x.Name, StringComparer.Ordinal ).ToArray() : [];
+		byModel.GetValueOrDefault( path, [] ).Where( x => materials.Any( y => Map( x, y ) != y ) )
+			.Union( byScripts.Where( x => materials.Any( x.Materials.ContainsKey ) ) ).OrderBy( x => x.Name, StringComparer.Ordinal ).ToArray();
 
 	/// <summary>What a skin has in place of a material, or the material itself.</summary>
 	public static string Map( SkinDecl skin, string material ) =>

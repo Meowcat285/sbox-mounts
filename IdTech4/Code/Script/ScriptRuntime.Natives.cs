@@ -175,6 +175,7 @@ public sealed partial class ScriptRuntime
 			var (vector, (forward, right, up)) = (c.Vector( 0 ), AngleVectors( c.Vector( 1 ) ));
 			c.Return( forward * vector.x - right * vector.y + up * vector.z );
 		} );
+		SetSystemNative( "VecToOrthoBasisAngles", static ( ref ScriptCall c ) => c.Return( AnglesWithUp( c.Vector( 0 ) ) ) );
 
 		// Strings. Counts are clamped to the string.
 		SetSystemNative( "strLength", static ( ref ScriptCall c ) => c.Return( (float)c.String( 0 ).Length ) );
@@ -304,5 +305,29 @@ public sealed partial class ScriptRuntime
 			if ( pitch < 0 ) pitch += 360;
 		}
 		return new Vector3( -pitch, yaw, 0 );
+	}
+
+	/// <summary>
+	/// Resurrection of Evil's (d3xp 0x1015ca50, with three of dhewm3's results): the angles whose up is along a unit vector,
+	/// and whose forward is level unless that's steep.
+	/// </summary>
+	public static Vector3 AnglesWithUp( Vector3 up )
+	{
+		Vector3 forward, left;
+		if ( MathF.Abs( up.z ) > 0.7f )
+		{
+			float length = MathF.Sqrt( up.y * up.y + up.z * up.z );
+			left = new Vector3( 0, up.z, -up.y ) / length;
+			forward = new Vector3( length, -up.x * left.z, up.x * left.y );
+		}
+		else
+		{
+			float length = MathF.Sqrt( up.x * up.x + up.y * up.y );
+			if ( length == 0 )
+				return Vector3.Zero;
+			forward = new Vector3( -up.y, up.x, 0 ) / length;
+			left = new Vector3( -forward.y * up.z, forward.x * up.z, length );
+		}
+		return new Vector3( -MathF.Asin( Math.Clamp( forward.z, -1, 1 ) ), MathF.Atan2( forward.y, forward.x ), MathF.Atan2( left.z, up.z ) ) * (180 / MathF.PI);
 	}
 }

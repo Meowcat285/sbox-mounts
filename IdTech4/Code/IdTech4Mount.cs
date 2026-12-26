@@ -222,7 +222,7 @@ public abstract class IdTech4Mount : BaseGameMount
 
 	void AddModels( MountContext context )
 	{
-		var skins = new ModelSkins( Decls );
+		var skins = new ModelSkins( Decls, Files.Paths.Where( x => x.EndsWith( ".script" ) ).Select( Files.ReadText ) );
 		var props = Props = new ModelProps( Decls );
 		foreach ( var path in Files.Paths.Where( GameFiles.IsStaticModel ).ToArray() )
 		{
@@ -481,21 +481,34 @@ public abstract class IdTech4Mount : BaseGameMount
 	{
 		if ( !Files.Has( x ) )
 			return default;
-		var data = Files.Read( x );
-		var text = System.Text.Encoding.ASCII.GetString( data.AsSpan( 0, Math.Min( data.Length, 2048 ) ) );
-		int Count( string key ) => System.Text.RegularExpressions.Regex.Match( text, $@"\b{key}\s+(\d+)" ) is { Success: true } m ? int.Parse( m.Groups[1].Value ) : 0;
-		return (Count( "numFrames" ), Count( "frameRate" ));
+		var header = AnimationHeader( x );
+		return (CountIn( header, "numFrames" ), CountIn( header, "frameRate" ));
 	} );
 
-	/// <summary>How many seconds a cutscene's md5camera runs, from its header, or 0 if it's missing (see <see cref="Doom3CameraAnim"/>).</summary>
+	/// <summary>
+	/// The start of an md5anim or md5camera, with its counts. They come after the command line it was exported with, which is
+	/// up to 3 KB long for those of players in cutscenes.
+	/// </summary>
+	string AnimationHeader( string path )
+	{
+		var data = Files.Read( path );
+		int counts = Math.Max( data.AsSpan().IndexOf( "numFrames"u8 ), 0 );
+		return System.Text.Encoding.ASCII.GetString( data.AsSpan( counts, Math.Min( data.Length - counts, 256 ) ) );
+	}
+
+	static int CountIn( string header, string key ) =>
+		System.Text.RegularExpressions.Regex.Match( header, $@"\b{key}\s+(\d+)" ) is { Success: true } m ? int.Parse( m.Groups[1].Value ) : 0;
+
+	/// <summary>
+	/// How many seconds a cutscene's md5camera runs, from its header, or 0 if it's missing (see <see cref="Doom3CameraAnim"/>).
+	/// Whatever extension it's named with, its file has that one (d3xp gamex86.dll 0x1001f11d): a third are named <c>.camera</c>.
+	/// </summary>
 	internal float CameraLength( string path )
 	{
-		if ( string.IsNullOrEmpty( path ) || !Files.Has( path ) )
+		if ( string.IsNullOrEmpty( path ) || !Files.Has( path = System.IO.Path.ChangeExtension( path, "md5camera" ) ) )
 			return 0;
-		var data = Files.Read( path );
-		var text = System.Text.Encoding.ASCII.GetString( data.AsSpan( 0, Math.Min( data.Length, 2048 ) ) );
-		int Count( string key ) => System.Text.RegularExpressions.Regex.Match( text, $@"\b{key}\s+(\d+)" ) is { Success: true } m ? int.Parse( m.Groups[1].Value ) : 0;
-		return Doom3CameraAnim.LengthOf( Count( "numFrames" ), Count( "numCuts" ), Count( "frameRate" ) );
+		var header = AnimationHeader( path );
+		return Doom3CameraAnim.LengthOf( CountIn( header, "numFrames" ), CountIn( header, "numCuts" ), CountIn( header, "frameRate" ) );
 	}
 
 	readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyDictionary<string, string>> sequences = new( StringComparer.OrdinalIgnoreCase );

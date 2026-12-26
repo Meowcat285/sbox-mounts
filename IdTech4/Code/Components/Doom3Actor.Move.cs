@@ -510,15 +510,15 @@ public sealed partial class Doom3Actor
 				return true;
 			// 0x100c1590
 			case "testAnimMove":
-				c.Return( MovementOf( c.String( 0 ) ) is { } ahead && CanGo( Rotation.FromYaw( idealYaw ) * ahead ) );
+				c.Return( MovementOf( c.String( 0 ) ) is { } ahead && CanGo( Rotation.FromYaw( idealYaw ) * ahead, exactly: true ) );
 				return true;
 			// 0x100c1280
 			case "testAnimMoveTowardEnemy":
-				c.Return( EnemyObject is not null && MovementOf( c.String( 0 ) ) is { } toward && CanGo( Rotation.FromYaw( YawTo( enemyAt ) ) * toward ) );
+				c.Return( EnemyObject is not null && MovementOf( c.String( 0 ) ) is { } toward && CanGo( Rotation.FromYaw( YawTo( enemyAt ) ) * toward, exactly: true ) );
 				return true;
 			// 0x100c1810
 			case "testMoveToPosition":
-				c.Return( CanGo( c.Vector( 0 ) - WorldPosition ) );
+				c.Return( CanGo( c.Vector( 0 ) - WorldPosition, exactly: true ) );
 				return true;
 			// 0x100bf6c0
 			case "allowMovement":
@@ -748,14 +748,19 @@ public sealed partial class Doom3Actor
 	/// Whether it could go so far in one move without being stopped or coming to a drop (PredictPath, 0x100c77a0). By a ledge
 	/// of the map, or outside where its kind can be, it can't go anywhere: who wanders stops there, before a turn takes it over.
 	/// </summary>
-	bool CanGo( Vector3 by, GameObject except = null, bool byAreas = true )
+	/// <remarks>
+	/// To the game a wall that it can't walk up is in its way however it slides along it (0x100e15d8 in d3xp). Asked by
+	/// scripts it's so here (<paramref name="exactly"/>): the helltime hunter's dodge along a step isn't one. Who looks for a
+	/// way on may be turned a little: a wall that only takes a tenth of it doesn't count.
+	/// </remarks>
+	bool CanGo( Vector3 by, GameObject except = null, bool byAreas = true, bool exactly = false )
 	{
 		var to = Step( WorldPosition, by.WithZ( 0 ), out var stopper );
-		if ( stopper.IsValid() && except.IsValid() && (stopper == except || except.IsAncestor( stopper )) )
+		if ( IsPartOf( stopper, except ) )
 			return true;
 		if ( byAreas && moveType != MoveType.Fly && Doom3Navigation.Get( Scene )?.Allows( areasName, WorldPosition, by.WithZ( 0 ) ) == false )
 			return false;
-		if ( (to - WorldPosition).WithZ( 0 ).LengthSquared < by.WithZ( 0 ).LengthSquared * 0.9f )
+		if ( exactly ? (to - WorldPosition - by).WithZ( 0 ).LengthSquared > 1 : (to - WorldPosition).WithZ( 0 ).LengthSquared < by.WithZ( 0 ).LengthSquared * 0.9f )
 			return false;
 		return moveType == MoveType.Fly || !hasGravity || Sweep( to, to + Vector3.Down * MaxDrop, fallsPast ).Hit;
 	}

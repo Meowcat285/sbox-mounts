@@ -36,7 +36,16 @@ namespace IdTech4;
 /// about 14 tics (peak 1269 units/s); with random motion it wanders 1-6 units round the hold point and turns slowly
 /// (1-3 rad/s); the shake's impulses ±360..450 from 2.4 s; dropped with its velocity zeroed and its spin kept; thrown by
 /// an impulse of 1000 × mass along the view at its origin (the carton's bottom), which adds to its velocity and sets it
-/// spinning (10-19 rad/s). Monsters and projectiles (which the game catches and turns back) aren't grabbed yet.
+/// spinning (10-19 rad/s).
+/// <para>
+/// What it takes (0x1004D4BD..0x1004D5F5): moveables, items, projectiles (<see cref="Doom3Projectile.Catch"/>) and, of the
+/// monsters, the living ones of a few classes (<see cref="Doom3Actor.CanBeGrabbed"/>), each unless it has the <c>noGrab</c>
+/// key. Other monsters' bodies aren't taken (dhewm3: the beam on a dead imp and a dead zombie). Such a monster becomes a
+/// ragdoll as it's taken (0x10015030) and gets <c>damage_suicide</c> from the holder when it's let go (0x1004C081). Here it
+/// dies as it's taken, because the engine's NPC is over once its body is a ragdoll; what its script does about its death waits
+/// until it's let go. All of a ragdoll's parts are moved alike, where the game pulls one that the others hang on. Lost
+/// souls have no ragdoll: in the game one hangs in the air until the grabber gives up after half a second, and dies then.
+/// </para>
 /// <para>
 /// Here the same on s&amp;box physics, at its fixed step (50 Hz) rather than the game's 60: the halving and the shake's
 /// impulses are per step, the halving scaled to the step's length.
@@ -58,9 +67,13 @@ public sealed partial class Doom3Weapon
 	/// <summary>What the host holds for this weapon's holder.</summary>
 	[Sync( SyncFlags.FromHost )] public GameObject GrabbedObject { get; set; }
 
-	const float GrabHoldDistance = 72, GrabMaxRadius = 96, GrabMaxSpeed = 1500, GrabThrowSpeed = 1000, GrabThrowNear = 64;
+	/// <summary>How far grabbers reach as the map's script has it (<see cref="Doom3ScriptSystem.GrabDistance"/>), from the host.</summary>
+	[Sync( SyncFlags.FromHost )] internal float MapGrabDistance { get; set; }
+
+	internal const float GrabDefaultDistance = 384, GrabThrowSpeed = 1000;
+	const float GrabHoldDistance = 72, GrabMaxRadius = 96, GrabMaxSpeed = 1500, GrabThrowNear = 64, GrabBeamSize = 6;
 	const float GrabMaxAccel = 120000, GrabDampRadius = 196, GrabDamping = 0.5f, GrabMaxSpin = 12, GrabWanderRate = 0.0151515f;
-	const float GrabShake = 450, GrabShakeFrom = 0.8f, GrabStuckDistance = 64;
+	const float GrabShake = 450, GrabShakeRagdoll = 120, GrabShakeFrom = 0.8f, GrabStuckDistance = 64;
 	const int GrabHoldMs = 3000, GrabStuckMs = 500;
 
 	/// <summary>
@@ -73,8 +86,8 @@ public sealed partial class Doom3Weapon
 	const int GrabCooldownMs = 1000;
 
 	/// <summary>
-	/// The farthest the host lets a holder grab from: the most the game's grabber script asks for (weapon_grabber.script
-	/// calls grabberGrabDistance with 384 and 512), with room for the holder's view having moved on since.
+	/// The farthest the host lets a holder grab from: the most the game's scripts ask for (map_erebus2.script calls
+	/// grabberGrabDistance with 512 for its fight), with room for the holder's view having moved on since.
 	/// </summary>
 	const float GrabHostReach = 512 + 64;
 
@@ -85,13 +98,15 @@ public sealed partial class Doom3Weapon
 	internal static bool GrabberRandomMotion = true;
 
 	int grabberState = -1;
-	float grabDistance = 384;
+	float grabDistance = GrabDefaultDistance;
 	bool grabbing, grabNeedsRelease;
 	int grabEndMs, grabNearMs, grabReleasedMs = int.MinValue / 2;
 	GameObject grabTarget, lastAimed;
 	// The host's side of a hold.
 	bool grabHadGravity = true, grabHadMotion = true, grabShakeUp;
 	float grabHeldSince, grabStep;
+	/// <summary>What it holds of a ragdoll, the first of which stands for all of it; empty for anything else.</summary>
+	readonly List<Rigidbody> grabParts = [];
 	// The last physics step's pull (an acceleration) and that step's length: the game adds it to the velocity after the move.
 	Vector3 grabPull;
 	// This machine's side of the contents change: the object it's made on, the filter and the colliders' flags before.
@@ -129,9 +144,11 @@ public sealed partial class Doom3Weapon
 				grabberState = 0;
 				return;
 			}
-			if ( !attack || reload || timeMs >= grabEndMs )
+			// One that went off in its grip is let go as well (0x1004D2D1).
+			bool gone = grabTarget.Components.Get<Doom3Projectile>() is { CanBeHeld: false };
+			if ( !attack || reload || timeMs >= grabEndMs || gone )
 			{
-				EndGrab( attack == false && !reload && timeMs < grabEndMs );
+				EndGrab( !attack && !reload && !gone && timeMs < grabEndMs );
 				grabReleasedMs = timeMs;
 				grabberState = 3;
 				return;
@@ -198,25 +215,51 @@ public sealed partial class Doom3Weapon
 	GameObject GrabbableAhead()
 	{
 		var eye = Eye;
-		var trace = Scene.Trace.Ray( eye.Position, eye.Position + eye.Forward * grabDistance ).Size( 6 ).WithoutTags( LightPassesTags );
+		float reach = MathF.Max( grabDistance, MapGrabDistance );
+		var trace = Scene.Trace.Ray( eye.Position, eye.Position + eye.Forward * reach ).Size( GrabBeamSize ).WithoutTags( LightPassesTags );
 		if ( Holder is PlayerController player )
 			trace = trace.IgnoreGameObjectHierarchy( player.GameObject );
 		var tr = trace.Run();
+		if ( ProjectileAhead( eye, tr.Hit ? tr.Distance : reach ) is { } missile )
+			return missile.GameObject;
 		if ( !tr.Hit || tr.GameObject is not { } hit )
 			return null;
-		var body = hit.Components.GetInAncestorsOrSelf<Rigidbody>();
-		if ( body is null )
-			return null;
-		return Grabbable( body ) ? body.GameObject : null;
+		if ( hit.Components.GetInAncestorsOrSelf<Doom3Actor>() is { } actor )
+			return actor.CanBeGrabbed ? actor.GameObject : null;
+		return hit.Components.GetInAncestorsOrSelf<Rigidbody>() is { } body && Grabbable( body ) ? body.GameObject : null;
 	}
+
+	/// <summary>
+	/// The nearest projectile that the beam touches before <paramref name="reach"/>, where this machine sees it: traces don't
+	/// meet those. The holder's own are taken too, as in the game.
+	/// </summary>
+	Doom3Projectile ProjectileAhead( Ray eye, float reach )
+	{
+		Doom3Projectile nearest = null;
+		foreach ( var projectile in Scene.GetAllComponents<Doom3Projectile>() )
+		{
+			var to = projectile.SeenAt - eye.Position;
+			float along = Vector3.Dot( to, eye.Forward );
+			if ( along < 0 || along > reach || !projectile.CanBeCaught
+				|| (to - eye.Forward * along).Length > projectile.Reach + GrabBeamSize * 0.5f || !Slow( projectile ) )
+				continue;
+			(nearest, reach) = (projectile, along);
+		}
+		return nearest;
+	}
+
+	/// <summary>Whether a projectile is slow enough to be caught. Only the host knows how fast it is now.</summary>
+	static bool Slow( Doom3Projectile projectile ) => (projectile.IsProxy ? projectile.LaunchVelocity : projectile.Velocity).Length < GrabMaxSpeed;
 
 	/// <summary>Whether the grabber takes a body: small and slow enough, and loose.</summary>
 	static bool Grabbable( Rigidbody body )
 	{
 		var root = body.GameObject;
-		// Monsters, players and projectiles aren't grabbed yet; carried items aren't loose.
+		// Players and the engine's own NPCs aren't grabbed, a projectile is caught instead, and carried items aren't loose.
 		if ( root.Components.GetInAncestorsOrSelf<PlayerController>() is not null || root.Components.GetInAncestorsOrSelf<Sandbox.Npcs.BaseNpc>() is not null
-			|| root.Components.Get<Doom3Projectile>() is not null || root.Components.Get<BaseInventoryItem>() is { Inventory: not null } )
+			|| root.Components.GetInAncestorsOrSelf<Doom3Actor>() is not null
+			|| root.Components.Get<Doom3Projectile>() is not null || root.Components.Get<BaseInventoryItem>() is { Inventory: not null }
+			|| root.Components.Get<Doom3Entity>( FindMode.EverythingInSelf ) is { } entity && Doom3EntityEvents.LeadingNumber( Doom3EntityEvents.Value( entity, "noGrab" ), true ) != 0 )
 			return false;
 		return root.GetBounds().Size.Length * 0.5f < GrabMaxRadius && body.Velocity.Length < GrabMaxSpeed;
 	}
@@ -226,26 +269,54 @@ public sealed partial class Doom3Weapon
 	/// in sight of it. The holder decides what it grabs (see the type's remarks), but a client's word alone would let it pull
 	/// anything from anywhere.
 	/// </summary>
-	bool HostMayGrab( GameObject target, Rigidbody body )
+	bool HostMayGrab( GameObject target )
 	{
-		if ( Holder is not PlayerController player || !Grabbable( body ) )
+		if ( Holder is not PlayerController player )
 			return false;
+		var bounds = target.GetBounds();
+		if ( target.Components.Get<Doom3Projectile>() is { } projectile )
+		{
+			if ( !projectile.CanBeCaught || !Slow( projectile ) )
+				return false;
+			bounds = BBox.FromPositionAndSize( projectile.WorldPosition );
+		}
+		else if ( target.Components.Get<Doom3Actor>() is { } actor )
+		{
+			if ( !actor.CanBeGrabbed )
+				return false;
+		}
+		else if ( target.Components.Get<Rigidbody>() is not { } body || !Grabbable( body ) )
+			return false;
+		else if ( body.PhysicsBody.IsValid() )
+			bounds = body.PhysicsBody.GetBounds();
 		var eye = EyeTransform.Position;
-		var bounds = body.PhysicsBody.IsValid() ? body.PhysicsBody.GetBounds() : target.GetBounds();
 		if ( bounds.ClosestPoint( eye ).Distance( eye ) > GrabHostReach )
 			return false;
 		var tr = Scene.Trace.Ray( eye, bounds.Center ).WithoutTags( LightPassesTags ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
-		return !tr.Hit || tr.GameObject is { } hit && (hit == target || hit.IsDescendant( target ));
+		return !tr.Hit || Doom3Actor.IsPartOf( tr.GameObject, target );
 	}
 
-	/// <summary>The centre of its bounds (the game's GetAbsBounds centre), what the pull and the hold point's distance use.</summary>
-	static Vector3 CenterOf( GameObject go ) =>
-		go.Components.Get<Rigidbody>() is { } body && body.PhysicsBody.IsValid() ? body.PhysicsBody.GetBounds().Center : go.GetBounds().Center;
+	/// <summary>
+	/// The centre of its bounds (the game's GetAbsBounds centre), what the pull and the hold point's distance use: a
+	/// ragdoll's is where its first part is, a projectile's where it's seen.
+	/// </summary>
+	static Vector3 CenterOf( GameObject go )
+	{
+		if ( go.Components.Get<Doom3Projectile>() is { } projectile )
+			return projectile.IsProxy ? projectile.SeenAt : projectile.WorldPosition;
+		if ( go.Components.Get<Doom3Actor>() is not null )
+			return go.Components.Get<ModelPhysics>() is { Bodies.Count: > 0 } ragdoll && ragdoll.Bodies[0].Component is { IsValid: true } part
+				? part.WorldPosition : go.GetBounds().Center;
+		return go.Components.Get<Rigidbody>() is { } body && body.PhysicsBody.IsValid() ? body.PhysicsBody.GetBounds().Center : go.GetBounds().Center;
+	}
 
-	/// <summary>The game's "player standing on it" test: the object's bounds touch a box 8 round the holder's origin, 1 below.</summary>
+	/// <summary>
+	/// The game's "player standing on it" test: the object's bounds touch a box 8 round the holder's origin, 1 below. Not made
+	/// of a ragdoll.
+	/// </summary>
 	bool StandsOn( GameObject go )
 	{
-		if ( Holder is not PlayerController player || !go.IsValid() )
+		if ( Holder is not PlayerController player || !go.IsValid() || go.Components.Get<Doom3Actor>() is not null )
 			return false;
 		var feet = player.WorldPosition;
 		var box = new BBox( feet - new Vector3( 8, 8, 9 ), feet + new Vector3( 8, 8, 8 ) );
@@ -256,16 +327,34 @@ public sealed partial class Doom3Weapon
 	[Rpc.Host( NetFlags.OwnerOnly )]
 	void HostGrab( GameObject target )
 	{
-		if ( !target.IsValid() || target.Components.Get<Rigidbody>() is not { } body || !HostMayGrab( target, body ) || HeldByAnother( target ) )
+		if ( !target.IsValid() || !HostMayGrab( target ) || HeldByAnother( target ) )
 			return;
 		if ( GrabbedObject.IsValid() && GrabbedObject != target )
 			LetGoOnHost( false, default );
-		// StartDrag turns its gravity off for the hold (0x1004CDA3..0x1004CDDB); StopDrag puts it back. Motion too, which a
-		// body asleep as the map placed it has off, so it's let go as it was.
-		if ( GrabbedObject != target )
-			(grabHadGravity, grabHadMotion) = (body.Gravity, body.MotionEnabled);
-		body.MotionEnabled = true;
-		body.Gravity = false;
+		if ( target.Components.Get<Doom3Actor>() is { } actor )
+		{
+			if ( !actor.Grab( Holder.GameObject, GameObject ) || actor.Components.Get<ModelPhysics>() is not { Bodies.Count: > 0 } ragdoll )
+			{
+				actor.LetGo();
+				return;
+			}
+			grabParts.AddRange( ragdoll.Bodies.Select( x => x.Component ).Where( x => x.IsValid() ) );
+			foreach ( var part in grabParts )
+				part.Gravity = false;
+		}
+		else
+		{
+			target.Components.Get<Doom3Projectile>()?.Catch( this, Holder.GameObject );
+			// StartDrag turns its gravity off for the hold (0x1004CDA3..0x1004CDDB); StopDrag puts it back. Motion too, which a
+			// body asleep as the map placed it has off, so it's let go as it was. Of the projectiles only grenades have a body.
+			if ( target.Components.Get<Rigidbody>() is { } body )
+			{
+				if ( GrabbedObject != target )
+					(grabHadGravity, grabHadMotion) = (body.Gravity, body.MotionEnabled);
+				body.MotionEnabled = true;
+				body.Gravity = false;
+			}
+		}
 		grabHeldSince = Time.Now;
 		grabShakeUp = false;
 		grabPull = Vector3.Zero;
@@ -293,10 +382,33 @@ public sealed partial class Doom3Weapon
 	/// <summary>
 	/// The host lets go: gravity back on; thrown, an impulse of 1000 × mass along the view at its origin (so it spins, the
 	/// carton end over end) on top of its velocity; dropped, its velocity zeroed and its spin kept (dhewm3 release records).
+	/// A projectile is thrown however it's let go.
 	/// </summary>
 	void LetGoOnHost( bool thrown, Vector3 forward )
 	{
-		if ( GrabbedObject.IsValid() && GrabbedObject.Components.Get<Rigidbody>() is { } body )
+		foreach ( var part in grabParts )
+		{
+			if ( !part.IsValid() )
+				continue;
+			part.Gravity = true;
+			part.Velocity = thrown ? part.Velocity + grabPull * grabStep + forward.Normal * GrabThrowSpeed : Vector3.Zero;
+		}
+		grabParts.Clear();
+		if ( !GrabbedObject.IsValid() )
+		{
+			(grabPull, GrabbedObject) = (Vector3.Zero, null);
+			return;
+		}
+		GrabbedObject.Components.Get<Doom3Actor>()?.LetGo();
+		if ( GrabbedObject.Components.Get<Doom3Projectile>() is { } projectile )
+		{
+			if ( forward.IsNearZeroLength || !forward.IsFinite )
+				forward = projectile.WorldRotation.Forward;
+			thrown = true;
+			projectile.Velocity += grabPull * grabStep;
+			projectile.Throw( forward.Normal );
+		}
+		if ( GrabbedObject.Components.Get<Rigidbody>() is { } body )
 		{
 			body.Gravity = grabHadGravity;
 			if ( thrown && body.PhysicsBody.IsValid() )
@@ -336,7 +448,7 @@ public sealed partial class Doom3Weapon
 			heldFlags.Add( (collider, trusted ? before : before & ~ColliderFlags.IgnoreTraces) );
 			collider.ColliderFlags |= ColliderFlags.IgnoreTraces;
 		}
-		if ( Holder?.GameObject is not { } holder )
+		if ( Holder?.GameObject is not { } holder || held.Components.Get<Rigidbody>() is null )
 			return;
 		heldFilter = new GameObject( false, "doom3 grabber filter" ) { NetworkMode = NetworkMode.Never };
 		heldFilter.Flags |= GameObjectFlags.NotSaved;
@@ -366,17 +478,23 @@ public sealed partial class Doom3Weapon
 	protected override void OnFixedUpdate()
 	{
 		base.OnFixedUpdate();
-		if ( !Networking.IsHost || !GrabbedObject.IsValid() )
+		if ( !Networking.IsHost )
+			return;
+		MapGrabDistance = Doom3ScriptSystem.Get( Scene )?.GrabDistance ?? GrabDefaultDistance;
+		if ( !GrabbedObject.IsValid() )
 			return;
 		using var _ = ScopeGrabberHold.Start();
-		if ( GrabbedObject.Components.Get<Rigidbody>() is not { } body || !body.PhysicsBody.IsValid() || Holder is not PlayerController )
+		var projectile = GrabbedObject.Components.Get<Doom3Projectile>();
+		var body = grabParts.Count > 0 ? grabParts[0] : GrabbedObject.Components.Get<Rigidbody>();
+		bool isBody = body.IsValid() && body.PhysicsBody.IsValid();
+		if ( !isBody && projectile is null || projectile is { CanBeHeld: false } || Holder is not PlayerController )
 		{
 			LetGoOnHost( false, default );
 			return;
 		}
 		float dt = Time.Delta, tics = dt * 60;
 		grabStep = dt;
-		float mass = body.PhysicsBody.Mass;
+		float mass = isBody ? body.PhysicsBody.Mass : 0;
 		var eye = EyeTransform;
 		var forward = eye.Rotation.Forward;
 		var goal = eye.Position + forward * GrabHoldDistance;
@@ -385,16 +503,18 @@ public sealed partial class Doom3Weapon
 		// The game moves the object by its velocity as the tic starts (after the halving) and adds the tic's force to the
 		// velocity after the move: dhewm3 moved the carton half its recorded velocity a tic (9.5 at 1122 units/s). So the
 		// game's velocity is what moved it last step plus last step's pull, and what moves it this step is that, halved.
-		var velocity = body.Velocity + grabPull * dt;
+		var before = isBody ? body.Velocity : projectile.Velocity;
+		var velocity = before + grabPull * dt;
 
 		// The shake, from 80% of the hold time, up and down by turns (game: once a tic), before the pull.
 		float gone = (Time.Now - grabHeldSince) / (GrabHoldMs / 1000f);
 		if ( gone >= GrabShakeFrom )
 		{
 			grabShakeUp = !grabShakeUp;
-			var shake = new Vector3( 0, 0, (grabShakeUp ? 1 : -1) * GrabShake * gone );
+			var shake = new Vector3( 0, 0, (grabShakeUp ? 1 : -1) * (grabParts.Count > 0 ? GrabShakeRagdoll : GrabShake) * gone );
 			velocity += shake;
-			Turn( body, origin + new Vector3( 0, 1, 0 ), shake * mass );
+			if ( isBody && grabParts.Count == 0 )
+				Turn( body, origin + new Vector3( 0, 1, 0 ), shake * mass );
 		}
 
 		// The pull, from the centre moved by the random motion, at that point (so it turns it).
@@ -406,15 +526,27 @@ public sealed partial class Doom3Weapon
 		float distance = toGoal.Length;
 		float pullDistance = distance > 12 && distance < 32 ? 32 : distance;
 		grabPull = distance > 0.0001f ? toGoal / distance * MathF.Min( 500 * pullDistance + 1000, GrabMaxAccel ) : Vector3.Zero;
-		Turn( body, from, grabPull * mass * dt );
-		if ( distance < GrabDampRadius )
-			velocity *= MathF.Pow( GrabDamping, tics );
-		if ( distance < 16 && body.AngularVelocity.LengthSquared > 64 )
-			body.AngularVelocity *= 0.99999f;
+		float kept = distance < GrabDampRadius ? MathF.Pow( GrabDamping, tics ) : 1;
+		velocity *= kept;
 
 		// Hard stop: flying back past the hold point toward the holder.
 		if ( Vector3.Dot( -forward, velocity ) > 64 && Vector3.Dot( forward, CenterOf( GrabbedObject ) - goal ) < -0.1f )
 			velocity = Vector3.Zero;
+		if ( !isBody )
+		{
+			projectile.MoveCaught( velocity, dt, eye.Rotation );
+			return;
+		}
+		if ( grabParts.Count > 0 )
+		{
+			foreach ( var part in grabParts )
+				if ( part.IsValid() )
+					part.Velocity = velocity + (part.Velocity - before) * kept;
+			return;
+		}
+		Turn( body, from, grabPull * mass * dt );
+		if ( distance < 16 && body.AngularVelocity.LengthSquared > 64 )
+			body.AngularVelocity *= 0.99999f;
 		body.Velocity = velocity;
 		if ( body.AngularVelocity.Length > GrabMaxSpin )
 			body.AngularVelocity = body.AngularVelocity.Normal * GrabMaxSpin;

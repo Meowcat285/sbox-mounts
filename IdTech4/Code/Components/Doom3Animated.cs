@@ -195,6 +195,15 @@ public sealed class Doom3Animated : Component, IDoom3Activatable, IDoom3Animated
 
 	void Send() => Doom3EntitySync.SetKey( Entity, StateKey, string.Create( CultureInfo.InvariantCulture, $"{Playing.Clip} {Playing.Start} {Playing.End} {skin}" ) );
 
+	internal void SetSkin( string name )
+	{
+		if ( !SetUp() )
+			return;
+		skin = name;
+		ApplySkin();
+		Send();
+	}
+
 	void RunCommands( int now )
 	{
 		commands.Clear();
@@ -205,11 +214,7 @@ public sealed class Doom3Animated : Component, IDoom3Activatable, IDoom3Animated
 			if ( Doom3Entity.IsGone( GameObject ) )
 				break;
 			if ( command.Command == "skin" )
-			{
-				skin = command.Arguments.Count > 0 && !command.Arguments[0].Equals( "none", StringComparison.OrdinalIgnoreCase ) ? command.Arguments[0] : "";
-				ApplySkin();
-				Send();
-			}
+				SetSkin( command.Arguments.Count > 0 && !command.Arguments[0].Equals( "none", StringComparison.OrdinalIgnoreCase ) ? command.Arguments[0] : "" );
 			else
 				Doom3FrameCommands.Run( Entity, command );
 		}

@@ -18,7 +18,8 @@ namespace IdTech4;
 /// the game. Its models (with the BFG's second one and tracers, see <see cref="BuildVisuals"/>), trail, detonation
 /// particles and the smoke of a wound are made (see <see cref="UpdateTrail"/>, <see cref="DetonationEffect"/>), and so are
 /// the BFG's beams (Doom3Projectile.Bfg.cs), the soul cube's flight (Doom3Projectile.SoulCube.cs) and that of missiles that
-/// steer, and being shot down (Doom3Projectile.Guided.cs); its debris, decals and angular velocity aren't.
+/// steer, being shot down (Doom3Projectile.Guided.cs) and being caught and thrown back (Doom3Projectile.Caught.cs); its
+/// debris, decals and angular velocity aren't.
 /// </remarks>
 [Title( "Doom 3 Projectile" ), Category( "Doom 3" ), Icon( "rocket" )]
 public sealed partial class Doom3Projectile : Component, Component.ICollisionListener
@@ -137,23 +138,56 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	[Sync( SyncFlags.FromHost )] public bool Gone { get; set; }
 
 	/// <summary>What the scripts of whoever launched it know it by, on the host. A save of the map can't name it.</summary>
-	internal ScriptEntity Script => script ??= new ScriptEntity( Definition, new ScriptEvents( this ) );
+	internal ScriptEntity Script => script ??= new ScriptEntity( Definition, new ScriptEvents { Projectile = this } );
 	ScriptEntity script;
 
-	sealed class ScriptEvents( Doom3Projectile projectile ) : IScriptEventHandler
+	/// <summary>One that a script has spawned to launch itself, on the host: nothing is there before it does.</summary>
+	internal static ScriptEntity Unlaunched( Scene scene, IdTech4Mount mount, string definition ) =>
+		new( definition, new ScriptEvents { Launch = ( from, direction, push, owner ) =>
+			Launch( scene, mount, definition, from, Rotation.LookAt( direction ), 0, 1, 1, owner, null, push ) } );
+
+	sealed class ScriptEvents : IScriptEventHandler
 	{
+		public Doom3Projectile Projectile;
+
+		/// <summary>Launches one that isn't yet.</summary>
+		public Func<Vector3, Vector3, Vector3, GameObject, Doom3Projectile> Launch;
+		GameObject owner;
+		Vector3 at;
+
 		public string Kind => "idProjectile";
 
 		public bool TryCall( ref ScriptCall c )
 		{
 			switch ( c.Name )
 			{
-				// 0x10089350: doom_defs.script's PROJECTILE_LAUNCHED and PROJECTILE_EXPLODED.
+				// 0x10089350: doom_defs.script's PROJECTILE_LAUNCHED and PROJECTILE_EXPLODED (and _CREATED).
 				case "getProjectileState":
-					c.Return( projectile.exploded ? 4f : 2f );
+					c.Return( Launch is not null ? 1f : Projectile.exploded ? 4f : 2f );
 					return true;
 				case "getOrigin" or "getWorldOrigin":
-					c.Return( projectile.IsValid() ? projectile.WorldPosition : Vector3.Zero );
+					c.Return( Projectile.IsValid() ? Projectile.WorldPosition : at );
+					return true;
+				// Resurrection of Evil's: Create (d3xp 0x100a0710), whose direction only turns it until it's launched.
+				case "projectileCreateProjectile":
+					(owner, at) = (Doom3EntityEvents.ObjectOf( c.Entity( 0 ) ), c.Vector( 1 ));
+					return true;
+				// 0x1009c710: Launch with nothing of its fuse gone, at its own speed and power
+				case "projectileLaunchProjectile":
+					if ( Launch is null || Launch( c.Vector( 0 ), c.Vector( 1 ), c.Vector( 2 ), owner ) is not { } launched )
+						return true;
+					(Projectile, Launch) = (launched, null);
+					launched.script = c.Target;
+					return true;
+				// 0x1009e550: whom a guided one goes for
+				case "setEnemy":
+					if ( Projectile?.guided is { } guided )
+						guided.Enemy = Doom3EntityEvents.ObjectOf( c.Entity( 0 ) );
+					return true;
+				case "remove":
+					Launch = null;
+					if ( Projectile.IsValid() )
+						Projectile.GameObject.Destroy();
 					return true;
 			}
 			return false;
@@ -221,7 +255,8 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		projectile.LaunchOrigin = origin;
 		projectile.LaunchVelocity = projectile.Velocity;
 		projectile.DamagePower = damagePower;
-		projectile.Fuse = MathF.Max( description.Fuse - fuseOffset, 0 );
+		projectile.passesAll = PassesAll( definition );
+		projectile.Fuse = projectile.passesAll ? BallLifetime : MathF.Max( description.Fuse - fuseOffset, 0 );
 		if ( IsSoulCube( description ) )
 			projectile.LaunchSoulCube( description, origin, rotation.Forward );
 		else if ( IsGuided( description ) )
@@ -589,6 +624,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	{
 		if ( exploded )
 			return;
+		SeenAt = path.Valid ? path.Position : WorldPosition;
 		modelParms?.Apply( Game );
 
 		// idBFGProjectile::Think (gamex86.dll 0x1008c2d0), while it flies: the ball's angles are (a, a, 0) with
@@ -831,7 +867,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	}
 
 	/// <summary>Whether it flies straight on: no gravity or friction, and it detonates on what it hits rather than bouncing.</summary>
-	bool FliesStraight => LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
+	bool FliesStraight => !IsCaught && LaunchVelocity.Length > 0.01f && Description is { Gravity: <= 0, LinearFriction: <= 0 } straight
 		&& (straight.Bounce <= 0 || straight.DetonateOnWorld && straight.DetonateOnActor) && !IsSoulCube( straight ) && !IsGuided( straight );
 
 	protected override void OnFixedUpdate()
@@ -849,6 +885,15 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 			else
 				GameObject.Destroy();
 			return;
+		}
+
+		if ( IsCaught )
+		{
+			// Its grabber moves it, if that still has it
+			if ( !caughtBy.IsValid() || caughtBy.GrabbedObject != GameObject )
+				Throw( WorldRotation.Forward );
+			else if ( guided is null )
+				return;
 		}
 
 		// The soul cube steers itself and passes through everything (see Doom3Projectile.SoulCube.cs)
@@ -884,14 +929,15 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 	/// <summary>On to a place, or as far as what's in the way, which it goes off on or bounces from.</summary>
 	void Move( ProjectileDescription description, Vector3 velocity, Vector3 end )
 	{
-		SceneTraceResult tr;
-		using ( ScopeSweep.Start() )
+		SceneTraceResult tr = default;
+		if ( !passesAll )
 		{
+			using var _ = ScopeSweep.Start();
 			var trace = Sweep( Scene, description, WorldRotation, WorldPosition, end )
 				.IgnoreGameObjectHierarchy( GameObject );
 			if ( Attacker.IsValid() )
 				trace = trace.IgnoreGameObjectHierarchy( Attacker );
-			tr = Hit( Scene, PastOwn( trace ), true );
+			tr = Hit( Scene, PastOwn( trace ), !IsCaught );
 		}
 		// Where its origin is when its clip model touches (the game's collision endpos)
 		var touch = tr.EndPosition;
@@ -970,7 +1016,7 @@ public sealed partial class Doom3Projectile : Component, Component.ICollisionLis
 		// 0x1008fefb: whatever it is, it gives away who launched it; the engine's NPCs only hear what blows up.
 		Doom3Actors.Alert( Scene, Attacker, position, description.Splash is not null );
 
-		if ( hit is { } tr && description.Damage is { } damage )
+		if ( hit is { } tr && (caughtDamage ?? description.Damage) is { } damage )
 		{
 			// The game's Damage knocks a player back along the projectile's flight (dhewm3 doom3-mp-run, the server's
 			// knockback records of a client's bullets, pellets, plasma, rocket and BFG ball: dir = the shot's direction), and

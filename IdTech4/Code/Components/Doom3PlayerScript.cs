@@ -14,8 +14,8 @@ namespace IdTech4;
 /// campaign scripts only name player1). Here <c>player1</c> is the host's player, or with none the first; every other
 /// player gets the next free slot the first time a script reaches them, and keeps it for the session (by connection).
 /// So a campaign script asking about <c>$player1</c> gets the host's player, and one given a player by a trace or trigger
-/// gets the player who was really there. Triggers' <c>entityname</c> filters still take every player as
-/// <c>player1</c> (<see cref="Doom3TriggerBase"/>), so that a filter for the campaign's player lets any player through.
+/// gets the player who was really there; some bosses' own scripts get the nearest one
+/// (<see cref="IsNearestFor"/>). Triggers' <c>entityname</c> filters still take every player as <c>player1</c> (<see cref="Doom3TriggerBase"/>), so that a filter for the campaign's player lets any player through.
 /// </para>
 /// <para>
 /// Events answered: <c>getHealth</c> and <c>setHealth</c> (idEntity's, base gamex86.dll; <c>enableDamage</c> is only
@@ -25,7 +25,7 @@ namespace IdTech4;
 /// <c>removeInventoryItem</c>, and through the held weapon's script what weapon scripts
 /// ask of their owner. <c>remove</c>, <c>hide</c>, <c>show</c> and binding are ignored (no map script does them to the
 /// player; alphalabs3's crane checks the spawnclass before it removes). Anything else is left unanswered and counted under
-/// <c>idPlayer</c> in the coverage report (Resurrection of Evil's weapon enabling, bloom and powerup events).
+/// <c>idPlayer</c> in the coverage report (Resurrection of Evil's <c>setPowerupTime</c>, for its suit's air).
 /// </para>
 /// </remarks>
 sealed class Doom3PlayerScript : IScriptEventHandler
@@ -38,6 +38,14 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 	/// <see cref="Doom3Spawner.OutsideMapNumbers"/> up, if something was spawned outside any map before.
 	/// </summary>
 	internal static bool IsSaveNumber( int number ) => number is > SaveNumberBase and < Doom3Spawner.OutsideMapNumbers;
+
+	/// <summary>
+	/// The script objects for which <c>$player1</c> is whichever living player is nearest: bosses of Resurrection of Evil that
+	/// turn on, follow and land next to the only player there is.
+	/// </summary>
+	static readonly HashSet<string> nearestFor = ["monster_hunter_helltime", "monster_hunter_invul", "monster_hunter_berserk", "monster_boss_maledict"];
+
+	internal static bool IsNearestFor( ScriptEntity asks ) => asks?.ObjectType is { } type && nearestFor.Contains( type.Name );
 
 	readonly Doom3ScriptSystem system;
 
@@ -78,6 +86,17 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 	GameObject found;
 	double foundAt;
 
+	/// <summary>
+	/// Who gets what a map's script does to this player: every player there is for <c>$player1</c>, the only one the campaign
+	/// knows, with the host's first.
+	/// </summary>
+	GameObject[] Everyone()
+	{
+		var own = Player;
+		return Slot != 1 ? own is null ? [] : [own]
+			: [.. system.Scene.GetAllComponents<PlayerController>().Where( x => x.IsValid() ).Select( x => x.GameObject ).OrderByDescending( x => x == own )];
+	}
+
 	public bool TryCall( ref ScriptCall c )
 	{
 		var go = Player;
@@ -102,10 +121,12 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 				c.Return( 0f );
 				return true;
 			// Resurrection of Evil's (d3xp 0x1008a110, 0x10091ac0): an entity of the class is made for the player, who gets it
-			// whatever it is, and the item of a name goes, where "Pwr Cell" is the power cells' name in every language.
+			// whatever it is, and the item of a name goes, where "Pwr Cell" is the power cells' name in every language. What
+			// all players carry together is given once.
 			case "giveInventoryItem":
-				if ( go is not null )
-					Doom3Spawner.Get( system.Scene )?.GiveTo( go, c.String( 0 ) );
+				foreach ( var player in Everyone() )
+					if ( Doom3Spawner.Get( system.Scene )?.GiveTo( player, c.String( 0 ) ) == true )
+						break;
 				return true;
 			case "removeInventoryItem":
 			{
@@ -113,6 +134,17 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 				if ( string.Equals( item, "Pwr Cell", StringComparison.OrdinalIgnoreCase ) && system.AnyGame is { } named )
 					item = named.Localize( "#str_00101056" );
 				Doom3Progression.Get( system.Scene )?.RemoveItem( item );
+				return true;
+			}
+			// 0x10077860, which erebus1 and erebus2 ask for the pistol and the artifact: a weapon the player carries. Asked by
+			// a map script it's for every player who has it, whatever they hold; a held weapon's own script asks its owner itself.
+			case "selectWeapon":
+			{
+				var definition = c.String( 0 );
+				foreach ( var player in Everyone() )
+					if ( player.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants ) is { } inventory
+						&& inventory.Items.FirstOrDefault( x => x is Doom3Weapon weapon && definition.Equals( weapon.Definition, StringComparison.OrdinalIgnoreCase ) ) is { } chosen )
+						inventory.Switch( chosen );
 				return true;
 			}
 			// What would hide, move or remove the game's own player; no map script does that to the player.
@@ -163,13 +195,48 @@ sealed class Doom3PlayerScript : IScriptEventHandler
 			case "isPowerupActive":
 				c.Return( go is not null && Doom3Powers.Has( go, (int)c.Float( 0 ) ) ? 1f : 0f );
 				return true;
+			// d3xp 0x10084350, as erebus6 begins: nobody's helltime goes on there.
+			case "stopHelltime":
+				Doom3Powers.Get( system.Scene )?.End( Doom3Powers.Helltime );
+				return true;
+			case "getWeaponEntity":
+				c.Return( weapon ??= new ScriptEntity( $"{Script.Name}_weapon", new WeaponEvents { Of = this } ) );
+				return true;
+			// d3xp 0x100841b0, 0x10084250: the player's hands are empty through a cinematic, during which players go on here.
+			case "enableWeapon" or "disableWeapon":
+			// d3xp 0x1007a500, 0x1007a520: a glow over the view, which isn't drawn.
+			case "toggleBloom" or "setBloomParms":
+				return true;
 		}
 		// The rest of what scripts ask of a player is what weapon scripts ask of their owner (getButtons, selectWeapon,
-		// getWeaponEntity, getCurrentWeapon, weaponAvailable…): the held Doom 3 weapon's script answers it where it runs,
-		// which is the weapon owner's machine, so on the host for the host's own player only.
-		if ( go?.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants )?.ActiveItem is Doom3Weapon { Script: { } weapon } )
-			return weapon.Owner.Handler.TryCall( ref c );
-		return false;
+		// getCurrentWeapon, weaponAvailable…): the held Doom 3 weapon's script answers it where it runs, which is the weapon
+		// owner's machine, so on the host for the host's own player only.
+		return HeldScript is { } held && held.Owner.Handler.TryCall( ref c );
+	}
+
+	/// <summary>The script of the Doom 3 weapon in the player's hands, if it runs here.</summary>
+	Weapons.WeaponScript HeldScript =>
+		(Player?.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants )?.ActiveItem as Doom3Weapon)?.Script;
+
+	/// <summary>The player's weapon entity, which in the game is one and the same whatever is in their hands.</summary>
+	ScriptEntity weapon;
+
+	sealed class WeaponEvents : IScriptEventHandler
+	{
+		public Doom3PlayerScript Of;
+
+		public string Kind => "idWeapon";
+
+		public bool TryCall( ref ScriptCall c )
+		{
+			// d3xp 0x100b53c0, from erebus2's map script alone. It goes for everybody's grabber, held now or not.
+			if ( c.Name == "grabberGrabDistance" )
+			{
+				Of.system.GrabDistance = c.Float( 0 );
+				return true;
+			}
+			return Of.HeldScript is { } held && held.Entity.Handler.TryCall( ref c );
+		}
 	}
 
 	/// <summary>A key of the player's entity: its name and spawn class, else the <c>player_doommarine</c> def's.</summary>

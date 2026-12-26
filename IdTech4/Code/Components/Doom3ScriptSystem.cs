@@ -961,6 +961,12 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 	/// </summary>
 	public IReadOnlyList<float> GlobalParms => globalParms;
 
+	/// <summary>
+	/// How far every player's grabber reaches (<c>grabberGrabDistance</c> on the player's weapon, d3xp 0x100b53c0): the
+	/// helltime hunter's fight has it reach further. On the host, whose weapons send it on (<see cref="Doom3Weapon"/>).
+	/// </summary>
+	internal float GrabDistance { get; set; } = Doom3Weapon.GrabDefaultDistance;
+
 	/// <summary>Whether the host changed a global parm since the last message to clients.</summary>
 	internal bool GlobalsChanged { get; set; }
 
@@ -1216,6 +1222,7 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		worlds.Remove( world );
 		// The game clears its global shader parms when a map shuts down (base gamex86.dll 0x1003e40f).
 		Array.Clear( globalParms );
+		GrabDistance = Doom3Weapon.GrabDefaultDistance;
 		GlobalsChanged = false;
 		// The mount's materials that read them go back to 0 for the next map.
 		globalsDirty = true;
@@ -1506,6 +1513,9 @@ public sealed class Doom3ScriptSystem : GameObjectSystem<Doom3ScriptSystem>, ISc
 		if ( (thread?.Owner ?? thread?.Self?.Handler) is Weapons.WeaponScript weapon && string.Equals( name?.TrimStart( '$' ), "player1", StringComparison.OrdinalIgnoreCase ) )
 			return weapon.Owner;
 		var near = (thread?.Self?.Handler as Doom3Entity)?.GameObject;
+		if ( "player1".Equals( name?.TrimStart( '$' ), StringComparison.OrdinalIgnoreCase ) && Doom3PlayerScript.IsNearestFor( thread?.Self )
+			&& near?.Components.Get<Doom3Actor>( FindMode.EverythingInSelf )?.NearestPlayer() is { } fought )
+			return fought;
 		// A map's entity first; then players, $player1 the host's (see Doom3PlayerScript).
 		return Find( name, near )?.Script ?? Players.Find( name?.TrimStart( '$' ) );
 	}

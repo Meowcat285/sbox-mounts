@@ -748,6 +748,9 @@ public sealed class Decls
 			AnimationsOf( chain ).Select( x => (x.Name, x.Paths) ).ToArray());
 	}
 
+	/// <summary>What happens on frames of a model's animations, those that it gets from others included.</summary>
+	public IEnumerable<FrameCommand> CommandsOf( ModelDecl model ) => ChainOf( model ).SelectMany( x => x.FrameCommands.Values ).SelectMany( x => x );
+
 	/// <summary>A model and those that it's based on, from it to the first.</summary>
 	List<ModelDecl> ChainOf( ModelDecl model )
 	{
